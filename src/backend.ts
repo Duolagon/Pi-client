@@ -3198,7 +3198,7 @@ export class DesktopService {
 				const available = await this.multiExecutorsAvailable(settings);
 				const history = this.external.list();
 				const executor = choices.find(id => {
-					const model = settings.executors?.[id]?.model;
+					const model = typeof input.model === "string" && input.model !== "inherit" ? input.model : settings.executors?.[id]?.model;
 					const access = recentModelAccess(history, id, model, model ? this.store.settings.multiProfiles?.observations?.[workerRatingKey(id, model)] : undefined);
 					return available.includes(id) && (!access || access === "confirmed");
 				});

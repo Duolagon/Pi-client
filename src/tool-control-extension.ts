@@ -65,7 +65,7 @@ export const toolSchemas: Record<DesktopModelToolName, JsonSchema> = {
 			type: "array", minItems: 1, maxItems: MAX_AGENT_SCOPE_PATHS, items: boundedText(MAX_AGENT_SCOPE_PATH_LENGTH),
 			description: "Restrict a local read-only agent to these project-relative files or directories. Use distinct scopes for independent reviews. Absolute paths, globs, forks, and external executors are not supported.",
 		},
-		executor: { type: "string", enum: ["pi", ...knownExternalProviders], description: "Engine that runs the agent (default pi). Use AgentExecutors to check local availability." },
+		executor: { type: "string", enum: ["pi", "pi-model", ...knownExternalProviders], description: "Engine that runs the agent. Omit to use the configured implementation executor. Use AgentExecutors to check availability." },
 		fork: { type: "boolean", description: 'Deprecated alias of subagent_type "fork"' },
 		output_schema: { type: "object", description: "Optional inline JSON Schema for the final result of an external executor. Read the validated structured_output field from Agent or TaskOutput." },
 		review_of: { ...taskId, description: "An owned external task ID to review in a new read-only task using its original requirement and diff." },

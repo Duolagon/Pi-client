@@ -415,6 +415,10 @@ test("multi dispatches the default writer, pins continuations and sends the diff
 			reviewer: { executor: "codex", model: "review-model", effort: "medium" }, allowed: ["kimi", "codex"],
 		} });
 		await service.updateConversationMeta(data.parentId, { codingTier: "multi" });
+		const structured = await run(service, "MULTI_STRUCTURED_DEFAULT", "EXTERNAL_STRUCTURED_COMPLETE");
+		assert.ok(contains(structured, '"count":7'));
+		const delegated = service.listExternal(data.parentId)[0];
+		assert.deepEqual([delegated.executor, delegated.model, delegated.effort], ["kimi", "worker-override", "high"]);
 		await run(service, "MULTI_AUTO_WRITE", "PROFILE_WRITE_DONE");
 		const writer = service.listExternal(data.parentId)[0];
 		assert.equal(writer.executor, "kimi");

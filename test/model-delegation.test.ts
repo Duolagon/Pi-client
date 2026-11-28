@@ -492,7 +492,8 @@ test("Agent accepts native inputs: optional subagent_type, \"fork\", model, name
 	await assert.rejects(data.service.handle({ ...context, toolCallId: "remote" }, "Agent", { ...minimal, isolation: "remote" }), /remote' is not supported/);
 	assert.doesNotThrow(() => validateDesktopToolInput("Agent", { ...minimal, mode: "plan", team_name: "red", model: "opus", name: "a", subagent_type: "fork" }));
 	assert.throws(() => validateDesktopToolInput("Agent", { ...minimal, color: "red" }), /Unknown tool input field/);
-	assert.throws(() => validateDesktopToolInput("Agent", { ...minimal, model: "gpt" }), /Invalid model/);
+	assert.throws(() => validateDesktopToolInput("Agent", { ...minimal, executor: "pi", model: "gpt" }), /Invalid model/);
+	await assert.rejects(data.service.handle({ ...context, toolCallId: "local-model" }, "Agent", { ...minimal, model: "gpt" }), /Invalid model/);
 });
 
 test("model precedence is call alias > definition > parent selection, and an unresolvable alias fails", async (t) => {

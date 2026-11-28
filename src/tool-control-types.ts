@@ -292,7 +292,9 @@ export function validateDesktopToolInput(tool: HostToolName, value: unknown): Re
 			throw new Error("Invalid subagent_type");
 		if (input.executor !== undefined && input.executor !== "pi" && !isExternalProvider(input.executor)) throw new Error("Invalid executor");
 		if (input.review_of !== undefined) text(input.review_of, "review_of", 200);
-		const external = isExternalProvider(input.executor) || (input.executor === undefined && input.review_of !== undefined);
+		// An omitted executor is resolved from the active Multi profile by the host.
+		// Local delegation validates its model aliases and supported fields after routing.
+		const external = input.executor !== "pi";
 		if (input.model !== undefined) {
 			if (external) text(input.model, "model", 200);
 			else if (!agentModelValues.includes(input.model as never)) throw new Error("Invalid model (expected sonnet, opus, haiku, fable or inherit)");

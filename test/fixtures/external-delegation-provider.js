@@ -39,9 +39,10 @@ export default function externalDelegationProvider(pi) {
 				else response = fauxAssistantMessage("EXTERNAL_CONTINUE_COMPLETE " + results.map((result) => `${result.toolName}:${result.isError ? "error" : "ok"}:${textOf(result)}`).join("\n"));
 			} else if (text.startsWith("EXTERNAL_APPROVAL ")) {
 				response = !results.length ? tool("Agent", { executor, description: "Native approval", prompt: "WAIT_APPROVAL", subagent_type: "general-purpose", run_in_background: false }) : fauxAssistantMessage("EXTERNAL_APPROVAL_RETURNED " + textOf(results[0]));
-			} else if (text.startsWith("EXTERNAL_STRUCTURED ")) {
+			} else if (text.startsWith("EXTERNAL_STRUCTURED ") || text === "MULTI_STRUCTURED_DEFAULT") {
 				if (!results.length) response = tool("Agent", {
-					executor, description: "Count example results", prompt: "STRUCTURED_OUTPUT", run_in_background: false,
+					...(text === "MULTI_STRUCTURED_DEFAULT" ? { model: "worker-override", effort: "high" } : { executor }),
+					description: "Count example results", prompt: "STRUCTURED_OUTPUT", run_in_background: false,
 					output_schema: { type: "object", properties: { count: { type: "integer" } }, required: ["count"], additionalProperties: false },
 				});
 				else if (results.length === 1 && parsed(results[0]).task_id) response = tool("TaskOutput", { task_id: parsed(results[0]).task_id });
