@@ -139,7 +139,7 @@ export class ExternalAgents {
 		await mkdir(join(this.options.dataDir, "external-events"), { recursive: true, mode: 0o700 });
 		try {
 			const raw = JSON.parse(await readFile(join(this.options.dataDir, "external-agents.json"), "utf8"));
-			if (!raw || raw.version !== 1 || !Array.isArray(raw.tasks) || raw.tasks.length > 500 || !raw.settings || typeof raw.settings !== "object") throw new Error("外部 Agent 存档无效。");
+			if (!raw || raw.version !== 1 || !Array.isArray(raw.tasks) || !raw.settings || typeof raw.settings !== "object") throw new Error("外部 Agent 存档无效。");
 			for (const [id, entry] of Object.entries(raw.settings)) {
 				const input = validateExecutorInput({ ...(entry as object), id });
 				this.settings[input.id] = { enabled: input.enabled ?? true, executable: input.executable ?? undefined };
@@ -310,7 +310,9 @@ export class ExternalAgents {
 			const previous = toolCallId && [...this.tasks.values()].find(({ task }) => task.parentConversationId === owner && task.parentToolCallId === toolCallId);
 			if (previous) return structuredClone(previous.task);
 			this.options.checkBudget?.(input.executor);
-			if (this.tasks.size >= 500 || this.list(owner).filter((task) => active.has(task.status)).length >= 8) throw new Error("外部任务数量已达上限，请先完成或停止已有子任务。");
+			const activeTasks = [...this.tasks.values()].filter(({ task }) => active.has(task.status));
+			if (activeTasks.length >= 500 || activeTasks.filter(({ task }) => task.parentConversationId === owner).length >= 8)
+				throw new Error("外部任务数量已达上限，请先完成或停止已有子任务。");
 			const multiRegistry = usesMultiSettings && !!defaults?.model && input.executor.startsWith("acp-");
 			const executor = (await this.executors({multiInventory:multiRegistry})).find((item) => item.id === input.executor)!;
 			if (!executor.enabled || !executor.available) throw new Error(executor.error ?? "执行器已停用。");

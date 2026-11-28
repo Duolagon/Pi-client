@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { mkdtemp, mkdir, writeFile, readFile, rm, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -134,6 +135,33 @@ async function until<T>(get: () => T | Promise<T>, check: (value: T) => boolean,
 	}
 }
 const terminal = (task: ExternalTask) => ["completed", "cancelled", "failed", "interrupted"].includes(task.status);
+
+test("completed history does not consume active task capacity, including after restart", async () => {
+	const data = await setup();
+	const restored = new ExternalAgents(data.options);
+	const reopened = new ExternalAgents(data.options);
+	try {
+		const first = await data.manager.start({ executor: "codex", description: "History", prompt: "done", subagent_type: "Explore" }, "parent-a");
+		await until(() => data.manager.snapshot(first.id), terminal, "first task");
+		await data.manager.close();
+		const path = join(data.dataDir, "external-agents.json");
+		const archive = JSON.parse(await readFile(path, "utf8"));
+		const record = archive.tasks[0];
+		archive.tasks = Array.from({ length: 500 }, () => ({ ...record, task: { ...record.task, id: "external-" + randomUUID() } }));
+		await writeFile(path, JSON.stringify(archive));
+		await restored.initialize();
+		const next = await restored.start({ executor: "codex", description: "New task", prompt: "continue", subagent_type: "Explore" }, "parent-b");
+		await until(() => restored.snapshot(next.id), terminal, "task 501");
+		await restored.close();
+		await reopened.initialize();
+		assert.equal(reopened.list().length, 501);
+		assert.equal(reopened.snapshot(next.id).status, "completed");
+	} finally {
+		await reopened.close();
+		await restored.close();
+		await data.cleanup();
+	}
+});
 
 test("ACP follow-ups queue for the same native session and both background results survive restart", async () => {
 	const data = await setup();
