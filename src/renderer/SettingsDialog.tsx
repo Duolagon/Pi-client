@@ -24,7 +24,6 @@ import { SmoothCollapse } from "./SmoothCollapse.tsx";
 import { parseForegroundMinutes } from "./settings-input.ts";
 import { MODEL_ROUTING_ROLES, type ModelRoutingRole } from "../agent-types.ts";
 import { MultiProfileEditor } from "./MultiProfileEditor.tsx";
-import { multiAgentDraft, multiAgentFromDraft, type MultiAgentDraft } from "./MultiAgentSettingsFields.tsx";
 
 const ROUTING_LABELS: Record<ModelRoutingRole, { title: string; hint: string }> = {
 	explore: { title: "Explore（检索）", hint: "只读找代码，适合便宜快速的模型" },
@@ -148,7 +147,6 @@ export function SettingsDialog({
 	const [agentTeams, setAgentTeams] = useState<boolean>(settings.agentTeams === true);
 	const initialRouting = routingKeys(settings.modelRouting);
 	const [routing, setRouting] = useState<Record<ModelRoutingRole, string>>(initialRouting);
-	const [multiDraft, setMultiDraft] = useState<MultiAgentDraft>(() => multiAgentDraft(settings.multiAgent));
 	const initialFallback = settings.fallbackModel ? `${settings.fallbackModel.provider}/${settings.fallbackModel.id}` : "";
 	const [fallbackModel, setFallbackModel] = useState(initialFallback);
 	const initialGrailModel = settings.grailModel ? `${settings.grailModel.provider}/${settings.grailModel.id}` : "";
@@ -195,7 +193,7 @@ export function SettingsDialog({
 	const [testResult, setTestResult] = useState<ConnectionTestResult | null>(null);
 	const [makeDefault, setMakeDefault] = useState(false);
 	const [savedMessage, setSavedMessage] = useState("");
-	const [section, setSection] = useState<"connection" | "appearance" | "budget" | "agents" | "routing" | "network">("connection");
+	const [section, setSection] = useState<"connection" | "appearance" | "budget" | "agents" | "routing" | "multi" | "network">("connection");
 	const [navFilter, setNavFilter] = useState("");
 	const connectionDrafts = useRef(new Map<Provider, ConnectionDraft>());
 	const { confirm, confirmation } = useConfirmation();
@@ -223,8 +221,6 @@ export function SettingsDialog({
 	const storedKey = settings.configuredProviders.includes(provider);
 	const hasKey = Boolean(apiKey.trim()) || storedKey || Boolean(keyCommand.trim());
 	const isDefaultProvider = settings.defaultModel?.provider === `desktop-${provider}`;
-	const multiAgent = multiAgentFromDraft(multiDraft);
-	const multiAgentChanged = JSON.stringify(multiAgent) !== JSON.stringify(multiAgentFromDraft(multiAgentDraft(settings.multiAgent)));
 	const generalSettingsChanged =
 		permission !== settings.permission ||
 		theme !== settings.theme ||
@@ -240,7 +236,6 @@ export function SettingsDialog({
 		cronEnabled !== (settings.cronEnabled !== false) ||
 		agentTeams !== (settings.agentTeams === true) ||
 		MODEL_ROUTING_ROLES.some((role) => routing[role] !== initialRouting[role]) ||
-		multiAgentChanged ||
 		fallbackModel !== initialFallback ||
 		grailModel !== initialGrailModel ||
 		grailCostText.trim() !== initialGrailCost ||
@@ -307,9 +302,10 @@ export function SettingsDialog({
 		setMakeDefault(draft?.makeDefault ?? false);
 		clearResult();
 	};
+	const [multiDirty,setMultiDirty] = useState(false);
 	const requestClose = async () => {
 		if (pending) return;
-		if ((generalSettingsChanged || connectionChanged || connectionDrafts.current.size > 0) && !await confirm({
+		if ((multiDirty || generalSettingsChanged || connectionChanged || connectionDrafts.current.size > 0) && !await confirm({
 			title: "放弃未保存的设置更改？", confirmLabel: "放弃更改", destructive: true,
 		})) return;
 		close();
@@ -449,7 +445,6 @@ export function SettingsDialog({
 				}
 				update.modelRouting = next;
 			}
-			if (multiAgentChanged) update.multiAgent = multiAgent;
 			if (fallbackModel !== initialFallback) update.fallbackModel = parseRoutingKey(fallbackModel) ?? null;
 			if (grailModel !== initialGrailModel) update.grailModel = parseRoutingKey(grailModel) ?? null;
 			if (grailCostText.trim() !== initialGrailCost) update.grailMaxCost = grailCost;
@@ -527,7 +522,8 @@ export function SettingsDialog({
 		{ id: "connection" as const, label: "连接与模型", keywords: "api key provider anthropic openai gemini deepseek openrouter base url", icon: Plug },
 		{ id: "appearance" as const, label: "权限与外观", keywords: "theme light dark grail sandbox seatbelt editor output style 主题 沙箱 编辑器", icon: ShieldCheck },
 		{ id: "agents" as const, label: "Agent 与自动化", keywords: "subagent fork concurrent depth cron teams hooks 子agent 并发 定时", icon: Bot },
-		{ id: "routing" as const, label: "模型路由与评审", keywords: "explore plan review fallback grail multi codex claude kimi 路由 备用 鉴定 主控 思考强度", icon: Route },
+		{ id: "multi" as const, label: "Multi 协作方案", keywords: "multi 模型 方案 主控 实现 审查 codex claude kimi deepseek 强度", icon: Bot },
+		{ id: "routing" as const, label: "模型路由与评审", keywords: "explore plan review fallback grail 路由 备用 鉴定 主控 思考强度", icon: Route },
 		{ id: "budget" as const, label: "预算与通知", keywords: "cost budget balance notification web search 预算 余额 通知 联网", icon: Bell },
 		{ id: "network" as const, label: "网络与证书", keywords: "proxy noproxy ca cert agentdir 代理 证书", icon: Globe },
 	];
@@ -558,7 +554,7 @@ export function SettingsDialog({
 				className={`simple-dialog live-settings ${connectionOnly ? "" : "cc-settings-layout"}`.trim()}
 				onSubmit={(event) => {
 					event.preventDefault();
-					void save();
+					if (activeSection !== "multi") void save();
 				}}
 			>
 				{!connectionOnly && (
@@ -1280,6 +1276,7 @@ export function SettingsDialog({
 						</div>
 					</div>
 				)}
+				{(activeSection === "multi" || multiDirty) && <div hidden={activeSection !== "multi"}><MultiProfileEditor settings={settings} apply={apply} onDirty={setMultiDirty} /></div>}
 				{activeSection === "routing" && (
 					<div className="cc-settings-card">
 						<div className="live-settings-intro">
@@ -1405,11 +1402,10 @@ export function SettingsDialog({
 								);
 							})}
 						</fieldset>
-						<MultiProfileEditor settings={settings} apply={apply} draft={multiDraft} setDraft={setMultiDraft} models={models} presets={presets} disabled={pending} />
 					</div>
 				)}
 				</div>
-				<div className="cc-settings-footer">
+				{activeSection !== "multi" && <div className="cc-settings-footer">
 					{savedMessage && <p role="status" className="subtle-note">{savedMessage}</p>}
 					{testResult && (
 						<div
@@ -1467,7 +1463,7 @@ export function SettingsDialog({
 							{saving ? "正在保存…" : connectionOnly ? (testing ? "正在测试…" : "测试并连接") : connectionChanged && useAsDefault ? "保存并使用" : "保存设置"}
 						</button>
 					</div>
-				</div>
+				</div>}
 				</div>
 			</form>
 		</Modal>

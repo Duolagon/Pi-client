@@ -1,11 +1,12 @@
 import { MultiScan } from "./multi-scan.ts";
+import { PiModelAdapter } from "./multi-pi-adapter.ts";
 import { probePiRoute } from "./multi-pi-probe.ts";
 import { classifyExternalError } from "./external-errors.ts";
 import { runCodexController } from "./multi-codex-controller.ts";
 import { CODEX_CONTROLLER } from "./multi-agent.ts";
 import type { Api, Model as PiNativeModel } from "@earendil-works/pi-ai";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
-import { editProfile, loadLibrary, multiResources, ratingKey, validateProfileResources, type MultiCatalog, type MultiResource, type ModelAccess, type ProfileAction } from "./multi-profiles.ts";
+import { editProfile, loadLibrary, multiResources, workerRatingKey, validateProfileResources, type MultiCatalog, type MultiResource, type ModelAccess, type ProfileAction } from "./multi-profiles.ts";
 import { discoverMultiSources, recentModelAccess } from "./multi-discovery.ts";
 import { draftPrompt, mergeDrafts, type ComposerDraft, type Prompt } from "./composer-draft.ts";
 import { QueuedPrompts, type NativeQueue } from "./queued-prompts.ts";
@@ -437,7 +438,7 @@ export interface ServiceOptions {
 	navigationExtension?: string;
 	toolControlExtension?: string;
 	workflowWorker?: string;
-	externalAdapters?: Record<ExternalProvider, ExternalAdapter>;
+	externalAdapters?: Partial<Record<ExternalProvider, ExternalAdapter>>;
 	claudeHelperPath?: string;
 	maxConcurrentTasks?: number;
 	/** Hard cap on extra concurrent processes allowed for slot borrowing across foreground ancestor chains. */
@@ -867,7 +868,18 @@ export class DesktopService {
 			dataDir: options.dataDir, env: { ...process.env, ...options.env }, nodeExecutable: options.executable,
 			networkEnv: () => networkEnvironment(this.store.settings),
 			claudeHelperPath: options.claudeHelperPath ?? join(runtimeDir, "external-claude-helper.mjs"),
-			adapters: options.externalAdapters ?? { codex: new CodexAdapter(), claude: new ClaudeAdapter(), kimi: new KimiAdapter(), antigravity: new AntigravityAdapter() },
+			adapters: { "pi-model": new PiModelAdapter({
+				entry: options.entry ?? join(runtimeDir, "dist/bundle/rpc-entry.js"),
+				extension: options.permissionExtension ?? join(runtimeDir, "permission-extension.mjs"),
+				directory: join(options.dataDir, "model-task-sessions"),
+				offline: () => !!this.store.settings.sandboxOffline,
+				environment: () => {
+					const env = {...process.env, ...options.env, ...networkEnvironment(this.store.settings)};
+					env.PI_CODING_AGENT_DIR = this.store.settings.agentDir ?? options.env?.PI_CODING_AGENT_DIR ?? this.defaultAgentDir();
+					env.PI_DESKTOP_CONNECTIONS = JSON.stringify(this.connectionEnvironment(env, true));
+					return env;
+				},
+			}), ...(options.externalAdapters ?? { codex: new CodexAdapter(), claude: new ClaudeAdapter(), kimi: new KimiAdapter(), antigravity: new AntigravityAdapter() }) },
 			maxConcurrent: options.maxConcurrentTasks ?? 4,
 			project: (id) => this.conversation(id).project,
 			isProjectTrusted: (project) => this.isProjectTrusted(project),
@@ -890,7 +902,8 @@ export class DesktopService {
 				};
 			},
 			cumulativeDiff: async (task, id) => summarizeCheckpoint(await this.git.diffTaskChanges(task.workingDirectory, id, task.id, undefined, MAX_SUMMARY_FILES)),
-			executorModel: (executor, owner) => executor === "codex" || executor === "claude" || executor === "kimi"
+			reviewer: owner => this.multiSettingsFor(owner)?.reviewer,
+			executorModel: (executor, owner) => executor === "pi-model" || executor === "codex" || executor === "claude" || executor === "kimi"
 				? this.multiSettingsFor(owner)?.executors?.[executor] : undefined,
 			usesMultiSettings: (owner) => this.effectiveTier(owner) === "multi",
 			checkBudget: (executor) => {
@@ -3174,13 +3187,13 @@ export class DesktopService {
 		if (request.tool === "Agent" && this.effectiveTier(context.conversationId) === "multi") {
 			const settings = this.multiSettingsFor(context.conversationId);
 			const ordinary = !input.subagent_type || input.subagent_type === "general-purpose";
-			if (!input.executor && ordinary && !input.fork && !input.scope_paths && !input.name && !input.team_name && settings?.implementation) {
+			if ((!input.executor || (input.executor === "pi" && settings?.implementation === "pi-model")) && ordinary && !input.fork && !input.scope_paths && !input.name && !input.team_name && settings?.implementation) {
 				const choices = [settings.implementation, ...(settings.fallbacks ?? [])];
 				const available = await this.multiExecutorsAvailable();
 				const history = this.external.list();
 				const executor = choices.find(id => {
 					const model = settings.executors?.[id]?.model;
-					const access = recentModelAccess(history, id, model, model ? this.store.settings.multiProfiles?.observations?.[ratingKey(id, model)] : undefined);
+					const access = recentModelAccess(history, id, model, model ? this.store.settings.multiProfiles?.observations?.[workerRatingKey(id, model)] : undefined);
 					return available.includes(id) && (!access || access === "confirmed");
 				});
 				if (!executor) throw new Error("方案的实现执行器不可用，请调整 multi 配置。");
@@ -3460,7 +3473,7 @@ export class DesktopService {
 	}
 
 	subscribeExternal(listener: (event: ExternalEvent) => void): () => void { return this.external.subscribe(listener); }
-	externalExecutors(options?: { verifyCompatibility?: boolean }) { return this.external.executors(options); }
+	async externalExecutors(options?: { verifyCompatibility?: boolean }) { return (await this.external.executors(options)).filter(item => item.id !== "pi-model"); }
 	async multiCatalog(mode?: "auto" | "refresh"): Promise<MultiCatalog> {
 		if (!mode) return this.readMultiCatalog();
 		return this.multiScan.catalog(this.active()?.id ?? "", mode === "refresh", () => this.readMultiCatalog(),
@@ -3584,7 +3597,7 @@ export class DesktopService {
 			await this.persist();
 		});
 		await this.refreshMultiTierFiles();
-		return executors;
+		return executors.filter(item => item.id !== "pi-model");
 	}
 	async startExternal(input: ExternalTaskStartInput) { await this.operation; return this.external.start(input, this.conversation(input.conversationId).id); }
 	listExternal(conversationId?: string) { if (conversationId) this.conversation(conversationId); return this.external.list(conversationId); }
@@ -3604,19 +3617,18 @@ export class DesktopService {
 		if (task.status !== "completed" || task.readOnly || !checkpoint)
 			throw new Error("只有完成且保存了改动的任务可启动独立审查。");
 		const settings = this.effectiveTier(task.parentConversationId) === "multi" ? this.multiSettingsFor(task.parentConversationId) : undefined;
-		const reviewer = settings?.reviewer;
+		const reviewer = task.assignedReviewer ?? settings?.reviewer;
 		const preferred = input.executor ?? reviewer?.executor;
 		const history = settings && !input.executor ? this.external.list() : [];
 		const executors = (await this.external.executors()).filter(item => {
 			const id = item.id as MultiExecutorId;
 			const model = id === reviewer?.executor ? reviewer.model : settings?.executors?.[id]?.model;
-			const access = recentModelAccess(history, id, model, model ? this.store.settings.multiProfiles?.observations?.[ratingKey(id, model)] : undefined);
+			const access = recentModelAccess(history, id, model, model ? this.store.settings.multiProfiles?.observations?.[workerRatingKey(id, model)] : undefined);
 			return item.enabled && item.available && item.capabilities.readOnly && (!settings?.allowed || settings.allowed.includes(id)) &&
 				(!access || access === "confirmed");
 		});
-		const executor = preferred ? executors.find(item => item.id === preferred) ??
-			(!input.executor ? settings?.fallbacks?.map(id => executors.find(item => item.id === id)).find(Boolean) : undefined)
-			: executors.find(item => item.id !== task.executor);
+		const executor = preferred ? executors.find(item => item.id === preferred)
+			: executors.find(item => item.id !== task.executor && item.id !== "pi-model") ?? executors.find(item => item.id === task.executor && item.id !== "pi-model");
 		if (!executor) throw new Error("没有可用的独立只读执行器，请启用支持只读模式的执行器。");
 		const diff = await this.git.diffTaskChanges(task.workingDirectory, checkpoint, task.id, undefined, MAX_SUMMARY_FILES);
 		let patch = "";

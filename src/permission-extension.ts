@@ -1200,12 +1200,9 @@ export default function permissions(pi: ExtensionAPI) {
 		if (ref && !sameModel(current, ref)) {
 			const target = ctx.modelRegistry.find(ref.provider, ref.id);
 			if (!target || !await switchTemporarily(current, target)) {
-				if (ref.provider === CODEX_CONTROLLER) {
-					ctx.ui.notify("无法启动指定的 Codex 主控。", "error");
-					ctx.abort();
-					return;
-				}
-				ctx.ui.notify(`Multi 主控模型 ${ref.provider}/${ref.id} 当前不可用，本轮继续使用 ${current.name || current.id}。`, "warning");
+				ctx.ui.notify(`无法启动指定主控 ${ref.id}，本轮已停止。`, "error");
+				ctx.abort();
+				return;
 			}
 		}
 		const level = controller.thinkingLevel;
@@ -1213,8 +1210,10 @@ export default function permissions(pi: ExtensionAPI) {
 		if (level && level !== thinking) {
 			temporaryModel ??= { origin: current, target: current, thinking };
 			pi.setThinkingLevel(level);
-			if (pi.getThinkingLevel() !== level)
-				ctx.ui.notify(`当前主控模型不支持 ${level} 思考强度，本轮使用 ${pi.getThinkingLevel()}。`, "warning");
+			if (pi.getThinkingLevel() !== level) {
+				ctx.ui.notify(`主控无法使用 ${level} 思考强度，本轮已停止。`, "error");
+				ctx.abort();
+			}
 		}
 	});
 	if (fallback || escalationFile || escalations.length || codingTierFile) {
@@ -1412,6 +1411,11 @@ export default function permissions(pi: ExtensionAPI) {
 	});
 	pi.on("tool_call", async (event, ctx) => {
 		try {
+			const worker = process.env.PI_DESKTOP_MODEL_WORKER;
+			if (worker) {
+				if (worker === "review" || !["bash","read","write","edit","grep","find","ls"].includes(event.toolName)) return {block:true,reason:"此工具未向该角色开放。"};
+				if (!await ctx.ui.confirm(event.toolName, JSON.stringify({toolName:event.toolName,input:event.input}))) return {block:true,reason:"宿主未批准此操作。"};
+			}
 			if (forkChild && (event.toolName === "Agent" || event.toolName === "SendMessage" || event.toolName === "AgentSend")) {
 				return { block: true, reason: "Forked agents cannot fork or spawn agents" };
 			}
@@ -1492,7 +1496,7 @@ export default function permissions(pi: ExtensionAPI) {
 				return { block: true, reason: `dontAsk 模式自动拒绝未预授权的操作：${confirmReason}` };
 			const localRules = await fileWriteRuleFeedback(policy, event.toolName, decision.targets);
 			if (localRules) return localRules;
-			if (effectiveAction === "ask") {
+			if (effectiveAction === "ask" && !worker) {
 				const allowed = await ctx.ui.confirm(
 					`允许执行 ${event.toolName}${decision.remoteMutation ? "（远端写入，仅本次）" : ""}？`,
 					`${confirmReason}\n\n${JSON.stringify(event.input, null, 2)}`,

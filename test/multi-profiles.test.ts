@@ -30,8 +30,8 @@ test("three profiles use reachable role-specific routes and model-specific effor
 	assert.equal(extreme.implementation, "kimi");
 	assert.deepEqual(extreme.executors?.kimi, { model: keyModel, effort: "on" });
 	assert.equal(extreme.controller?.model?.id, "planner-pro");
-	assert.deepEqual(extreme.reviewer, { executor: "codex", model: "implementation", effort: "high" });
-	assert.deepEqual(extreme.allowed, ["codex", "kimi"]);
+	assert.deepEqual(extreme.reviewer, { executor: "pi-model", model: "pi-api/planner-pro", effort: "high" });
+	assert.deepEqual(extreme.allowed, ["pi-model", "codex", "kimi"]);
 	validateProfileResources(extreme, catalog);
 	const cheap = recommend(catalog, "平民", { saved: [], ratings: { [ratingKey("codex", "implementation")]: { cost: "low" } } })!;
 	assert.equal(cheap.implementation, "codex");
@@ -42,7 +42,10 @@ test("three profiles use reachable role-specific routes and model-specific effor
 	assert.throws(() => validateProfileResources({ reviewer: { executor: "codex", model: "implementation", effort: "max" } }, catalog), /不支持/);
 	assert.throws(() => parseMultiAgentSettings({ reviewer: { executor: "kimi" } }), /只读/);
 	assert.throws(() => parseMultiAgentSettings({ allowed: ["codex"], implementation: "kimi" }), /允许/);
-	assert.equal(recommend({ ...catalog, sources: [] }, "性价比", library), undefined);
+	const piOnly = recommend({ ...catalog, sources: [] }, "性价比", library)!;
+	assert.equal(piOnly.implementation, "pi-model");
+	assert.equal(piOnly.reviewer?.executor, "pi-model");
+	validateProfileResources(piOnly, {...catalog, sources:[]});
 });
 
 test("named configs survive storage, retain old manual settings and undo an application independently of edits", () => {

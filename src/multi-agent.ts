@@ -6,6 +6,7 @@ const THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "minimal", "low", "med
 const EFFORT = /^[a-z][a-z0-9_-]{0,31}$/;
 /** Suggested native values. Codex and Kimi validate against their model's advertised options. */
 export const EXECUTOR_EFFORTS: Record<MultiExecutorId, readonly string[] | undefined> = {
+	"pi-model": THINKING_LEVELS,
 	codex: ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
 	claude: ["low", "medium", "high", "xhigh", "max"],
 	kimi: undefined,
@@ -62,7 +63,7 @@ export function parseMultiAgentSettings(value: unknown): MultiAgentSettings {
 				next.model = name;
 			}
 			if (effort !== undefined && effort !== null && effort !== "") {
-				const allowed = id === "claude" ? EXECUTOR_EFFORTS.claude : undefined;
+				const allowed = id === "claude" || id === "pi-model" ? EXECUTOR_EFFORTS[id] : undefined;
 				if (typeof effort !== "string" || !EFFORT.test(effort) || (allowed && !allowed.includes(effort))) throw new Error(`${id} 思考强度无效。`);
 				next.effort = effort;
 			}
@@ -111,6 +112,7 @@ export function sanitizeMultiAgentSettings(value: unknown): MultiAgentSettings |
 }
 
 const EXECUTOR_TEXT: Record<MultiExecutorId, string> = {
+	"pi-model": "Pi: runs the selected registered provider and model in an isolated implementation or read-only review task",
 	codex: "codex (OpenAI Codex CLI): strong at focused implementation, refactors and test fixing",
 	claude: "claude (Claude Code): strong at reading large codebases, planning and careful multi-file edits; it also runs read-only Explore/Plan work",
 	kimi: "kimi (Kimi Code): a second opinion and parallel implementer; it cannot run read-only Explore/Plan tasks",

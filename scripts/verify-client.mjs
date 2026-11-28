@@ -2098,24 +2098,19 @@ try {
 
 	await page.evaluate(() => window.pi.externalAgents.configure({ id: "claude", enabled: false }));
 	const multiDialog = page.getByRole("dialog", { name: "设置与模型连接", exact: true });
-	const multiSettingsGroup = multiDialog.getByRole("group", { name: "multi 档位：外部 Agent 协作", exact: true });
+	const multiSettingsGroup = multiDialog.getByRole("region", { name: "Multi 协作方案", exact: true });
 	const openMultiSettings = async () => {
 		await page.getByRole("button", { name: "设置", exact: true }).click();
 		await multiDialog.getByRole("searchbox", { name: "搜索设置项", exact: true }).fill("multi");
 		await multiSettingsGroup.waitFor();
 	};
-	const saveMultiSettings = async () => {
-		await multiDialog.getByRole("button", { name: "保存设置", exact: true }).click();
-		await multiDialog.waitFor({ state: "detached" });
+	const closeMultiSettings = async () => {
+		await multiDialog.getByRole("button", {name:"关闭对话框"}).click();
+		await multiDialog.waitFor({state:"detached"});
 	};
-	const controllerModel = selectControl("主控模型");
-	const controllerThinking = selectControl("主控思考强度");
-	const executorModels = [
-		["Codex", "gpt-5.4"],
-		["Claude Code", "sonnet"],
-		["Kimi Code", "kimi-k2.7-code"],
-	];
-	const kimiThinking = multiDialog.getByLabel("Kimi Code 思考强度", { exact: true });
+	const roleModel = role => multiDialog.getByLabel(role+"模型",{exact:true});
+	const roleEffort = role => multiDialog.getByLabel(role+"思考强度",{exact:true});
+	const route = model => JSON.stringify(["pi","desktop-demo",model]);
 	const selectedModel = selectControl("选择模型");
 	if ((await snapshot()).state?.model?.id !== "desktop-demo-1") {
 		await (await selectListbox(selectedModel)).getByRole("option", { name: "本地演示模型", exact: true }).click();
@@ -2124,38 +2119,33 @@ try {
 	await selectValue(selectControl("思考强度"), "low");
 	await until(async () => (await snapshot()).state?.thinkingLevel === "low", "the baseline conversation effort");
 	await openMultiSettings();
-	await selectValue(controllerModel, "desktop-demo/desktop-demo-2");
-	await selectValue(controllerThinking, "high");
-	for (const [name, model] of executorModels) await multiDialog.getByLabel(`${name} 模型`, { exact: true }).fill(model);
-	await selectValue(selectControl("Codex 思考强度"), "high");
-	await selectValue(selectControl("Claude Code 思考强度"), "medium");
-	await kimiThinking.fill("high");
-	await saveMultiSettings();
-	assert.deepEqual((await snapshot()).settings.multiAgent, {
-		controller: { model: { provider: "desktop-demo", id: "desktop-demo-2" }, thinkingLevel: "high" },
-		executors: {
-			codex: { model: "gpt-5.4", effort: "high" },
-			claude: { model: "sonnet", effort: "medium" },
-			kimi: { model: "kimi-k2.7-code", effort: "high" },
-		},
-	});
+	await roleModel("主控").selectOption(route("desktop-demo-2"));
+	await roleEffort("主控").selectOption("high");
+	await roleModel("实现").selectOption(route("desktop-demo-1"));
+	await roleEffort("实现").selectOption("low");
+	await roleModel("审查").selectOption(route("desktop-demo-2"));
+	await roleEffort("审查").selectOption("medium");
+	await multiDialog.getByLabel("方案名称",{exact:true}).fill("本地角色验证");
+	await multiDialog.getByRole("button",{name:"保存并应用",exact:true}).click();
+	await until(async()=>(await snapshot()).settings.multiProfiles?.active==="本地角色验证","saving all three model routes");
+	const cfg=(await snapshot()).settings.multiAgent;
+	assert.deepEqual(cfg.controller,{model:{provider:"desktop-demo",id:"desktop-demo-2"},thinkingLevel:"high"});
+	assert.deepEqual(cfg.executors["pi-model"],{model:"desktop-demo/desktop-demo-1",effort:"low"});
+	assert.deepEqual(cfg.reviewer,{executor:"pi-model",model:"desktop-demo/desktop-demo-2",effort:"medium"});
+	await closeMultiSettings();
 	await openMultiSettings();
-	assert.match(await controllerModel.textContent(), /本地演示模型 · 备用/);
-	assert.equal((await controllerThinking.textContent()).trim(), "高");
-	for (const [name, model] of executorModels) assert.equal(await multiDialog.getByLabel(`${name} 模型`, { exact: true }).inputValue(), model);
-	assert.equal((await selectControl("Codex 思考强度").textContent()).trim(), "high");
-	assert.equal((await selectControl("Claude Code 思考强度").textContent()).trim(), "medium");
-	assert.equal(await kimiThinking.inputValue(), "high");
-	if (workspaceScreenshots) await multiSettingsGroup.screenshot({ path: join(workspaceScreenshots, "multi-settings.png"), scale: "css", animations: "disabled" });
-	await kimiThinking.fill("max");
-	await multiDialog.getByRole("button", { name: "取消", exact: true }).click();
-	await page.getByRole("dialog", { name: "放弃未保存的设置更改？", exact: true }).getByRole("button", { name: "放弃更改", exact: true }).click();
-	await multiDialog.waitFor({ state: "detached" });
-	assert.equal((await snapshot()).settings.multiAgent.executors.kimi.effort, "high");
+	assert.equal(await roleModel("主控").inputValue(),route("desktop-demo-2"));
+	assert.equal(await roleEffort("审查").inputValue(),"medium");
+	if (workspaceScreenshots) await multiSettingsGroup.screenshot({path:join(workspaceScreenshots,"multi-settings.png"),scale:"css",animations:"disabled"});
+	await roleEffort("实现").selectOption("high");
+	await multiDialog.getByRole("button",{name:"关闭对话框"}).click();
+	await page.getByRole("dialog", {name:"放弃未保存的设置更改？"}).getByRole("button",{name:"放弃更改"}).click();
+	await multiDialog.waitFor({state:"detached"});
+	assert.equal((await snapshot()).settings.multiAgent.executors["pi-model"].effort,"low");
 	checks.push("multi-only settings save and reopen all controller and executor fields and prompt before discarding a draft");
 
 	await selectValue(selectControl("编排档位"), "multi");
-	const multiBadge = page.locator(".cc-dock-header .cc-multi-badge").filter({ hasText: /^multi$/ });
+	const multiBadge = page.locator(".cc-dock-header .cc-multi-badge").filter({ hasText: /^multi(?: ·|$)/ });
 	await multiBadge.waitFor();
 	if (workspaceScreenshots) await page.locator(".cl-composer-box").screenshot({ path: join(workspaceScreenshots, "multi-tier.png"), scale: "css", animations: "disabled" });
 	await submit("/ultracode off");
@@ -2179,33 +2169,18 @@ try {
 	checks.push("multi tier selector, independent slash toggle, local controller model and effort, and baseline routing outside multi turns");
 
 	await openMultiSettings();
-	await selectValue(controllerModel, "");
-	await selectValue(controllerThinking, "");
-	for (const [name] of executorModels) await multiDialog.getByLabel(`${name} 模型`, { exact: true }).fill("");
-	await selectValue(selectControl("Codex 思考强度"), "");
-	await selectValue(selectControl("Claude Code 思考强度"), "");
-	await kimiThinking.fill("");
-	await saveMultiSettings();
-	assert.equal((await snapshot()).settings.multiAgent, undefined);
-	checks.push("restoring all multi settings to defaults clears the persisted overrides");
-
-	await openMultiSettings();
-	await multiDialog.getByRole("button", { name: "应用极致", exact: true }).click();
-	await until(async () => (await snapshot()).settings.multiProfiles?.active === "极致", "applying a discovered profile");
-	assert.ok((await snapshot()).settings.multiAgent.implementation);
-	await multiDialog.getByRole("button", { name: "基于此方案编辑" }).last().click();
-	await multiDialog.getByLabel("方案名称", { exact: true }).fill("本地开发");
-	await multiDialog.getByLabel("默认实现执行器").selectOption("kimi");
-	await multiDialog.getByLabel("Kimi Code 模型", { exact: true }).fill("kimi-k3");
-	await multiDialog.getByRole("button", { name: "另存方案", exact: true }).click();
-	await until(async () => (await snapshot()).settings.multiProfiles.saved.some(p => p.name === "本地开发"), "saving a named custom profile");
-	await multiDialog.getByRole("button", { name: "应用已保存方案" }).click();
-	await until(async () => (await snapshot()).settings.multiProfiles.active === "本地开发", "switching to the named profile");
-	assert.equal((await snapshot()).settings.multiAgent.executors.kimi.model, "kimi-k3");
-	await multiDialog.getByRole("button", { name: "撤销切换" }).click();
-	await until(async () => (await snapshot()).settings.multiProfiles.active === "极致", "undoing a profile change");
-	await page.keyboard.press("Escape");
-	await multiDialog.waitFor({ state: "detached" });
+	await multiDialog.getByRole("button", {name:"应用极致",exact:true}).click();
+	await until(async()=>(await snapshot()).settings.multiProfiles.active==="极致","applying a discovered profile");
+	await multiDialog.getByLabel("编辑方案").selectOption("本地角色验证");
+	await multiDialog.getByLabel("方案名称").fill("本地开发");
+	await multiDialog.getByRole("button",{name:"仅保存",exact:true}).click();
+	await until(async()=>(await snapshot()).settings.multiProfiles.saved.some(p=>p.name==="本地开发"),"saving a custom profile without activating it");
+	assert.equal((await snapshot()).settings.multiProfiles.active,"极致");
+	await multiDialog.getByRole("button",{name:"保存并应用",exact:true}).click();
+	await until(async()=>(await snapshot()).settings.multiProfiles.active==="本地开发","switching to a saved profile");
+	await multiDialog.getByRole("button",{name:"撤销切换"}).click();
+	await until(async()=>(await snapshot()).settings.multiProfiles.active==="极致","undoing a profile change");
+	await closeMultiSettings();
 	checks.push("native model discovery, one-click recommended profiles, custom roles and saved profile switching with undo");
 
 

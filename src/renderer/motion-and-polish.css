@@ -2147,8 +2147,9 @@ button:not(:disabled):active {
 }
 
 /* 2-Column macOS System Settings Center */
+.modal.cc-settings-modal { width: min(860px, calc(100vw - 32px)); }
 .modal.cc-settings-modal .modal-shell {
-	width: min(860px, calc(100vw - 32px));
+	width: 100%;
 	max-width: 860px;
 	height: min(650px, calc(100vh - 44px));
 	max-height: calc(100vh - 44px);

@@ -5,7 +5,7 @@ import type { GitCheckpointDiff, GitRestoreResult } from "./git-types.ts";
 
 export type BuiltinExternalProvider = "codex" | "claude" | "kimi" | "antigravity";
 /** Catalog IDs additionally require membership in the bundled ACP registry at runtime. */
-export type ExternalProvider = BuiltinExternalProvider | `acp-${string}`;
+export type ExternalProvider = BuiltinExternalProvider | "pi-model" | `acp-${string}`;
 export interface ExternalApprovalOption { id: string; label: string; kind?: string }
 export interface ExternalApprovalRequest {
 	id: string;
@@ -96,7 +96,7 @@ export interface ExternalExecutor {
 	error?: string;
 	installCommand?: string;
 	compatibility?: "compatible" | "incompatible" | "unverified";
-	capabilities: { transport: "app-server" | "sdk" | "acp"; continuation: boolean; approvals: boolean; cancellation: boolean; readOnly: boolean; fineGrainedPolicy: boolean; approvalSemantics: "per-tool-hook" | "native" | "agent-rules" };
+	capabilities: { transport: "pi-rpc" | "app-server" | "sdk" | "acp"; continuation: boolean; approvals: boolean; cancellation: boolean; readOnly: boolean; fineGrainedPolicy: boolean; approvalSemantics: "per-tool-hook" | "native" | "agent-rules" };
 }
 export interface ExternalExecutorInput { id: ExternalProvider; executable?: string | null; enabled?: boolean }
 export interface ExternalTask {
@@ -130,6 +130,7 @@ export interface ExternalTask {
 	pendingMessages?: number;
 	sendDisposition?: "steered" | "queued";
 	usage?: ExternalUsage;
+	assignedReviewer?: import("./shared.ts").MultiAgentSettings["reviewer"];
 	reviewOf?: string;
 	comparisonId?: string;
 	/** Files the last turn changed, from the host checkpoint (tracked and untracked files). */

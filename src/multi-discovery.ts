@@ -108,7 +108,7 @@ export function recentModelAccess(tasks: readonly ExternalTask[], executor: Mult
 export async function discoverMultiSources(executors: ExternalExecutor[], tasks: ExternalTask[], options: DiscoveryOptions): Promise<NativeSource[]> {
 	const cwd = await mkdtemp(join(tmpdir(), "pi-models-"));
 	try {
-		return await Promise.all(MULTI_EXECUTORS.map(async id => {
+		return await Promise.all(MULTI_EXECUTORS.filter(id => id !== "pi-model").map(async id => {
 			const exe = executors.find(item => item.id === id);
 			const source: NativeSource = { id, readOnly: !!exe?.capabilities.readOnly, models: [] };
 			if (!exe?.enabled || !exe.available || !exe.executable) {

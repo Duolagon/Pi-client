@@ -18,7 +18,6 @@ export function ExternalTaskComparisons({ task, tasks, executors, executorLabel,
 	const [busy, setBusy] = useState(false);
 	const available = executors.filter((executor) => executor.enabled && executor.available && executor.compatibility !== "incompatible");
 	const defaultOrder = [...available.filter((executor) => executor.id !== task.executor), ...available.filter((executor) => executor.id === task.executor)];
-	const reviewer = defaultOrder.find((executor) => executor.id !== task.executor && executor.capabilities.readOnly);
 	const reviewSource = task.reviewOf && tasks.find((candidate) => candidate.id === task.reviewOf);
 	const reviews = tasks.filter((candidate) => candidate.reviewOf === task.id);
 	const comparison = task.comparisonId ? tasks.filter((candidate) => candidate.comparisonId === task.comparisonId) : [];
@@ -46,9 +45,9 @@ export function ExternalTaskComparisons({ task, tasks, executors, executorLabel,
 	if (!canCompare && !reviews.length && !reviewSource && !groups.length) return null;
 
 	const review = async () => {
-		if (!reviewer || busy) return;
+		if (busy) return;
 		setBusy(true);
-		try { await onOpenTask(await window.pi.externalAgents.review({ taskId: task.id, executor: reviewer.id })); }
+		try { await onOpenTask(await window.pi.externalAgents.review({ taskId: task.id })); }
 		catch (error) { fail(error); }
 		finally { setBusy(false); }
 	};
@@ -78,7 +77,7 @@ export function ExternalTaskComparisons({ task, tasks, executors, executorLabel,
 				<div className="cc-tool-ctrl-actions cc-external-comparison-actions">
 					{reviewSource && <button type="button" className="cc-mini-btn" onClick={() => void onOpenTask(reviewSource)}>查看被审查任务</button>}
 					{reviews.map((candidate) => <button type="button" className="cc-mini-btn" key={candidate.id} onClick={() => void onOpenTask(candidate)}>{executorLabel(candidate.executor)} 审查 · {statusLabel(candidate.status)}</button>)}
-					{canReview && <button type="button" className="cc-mini-btn" title={reviewer ? `交给 ${executorLabel(reviewer.id)} 只读审查` : "需要另一家可用的只读执行器"} disabled={busy || !reviewer} onClick={() => void review()}>独立审查</button>}
+					{canReview && <button type="button" className="cc-mini-btn" title={task.assignedReviewer ? [executorLabel(task.assignedReviewer.executor),task.assignedReviewer.model,task.assignedReviewer.effort].filter(Boolean).join(" · ") : "使用方案的只读审查通道"} disabled={busy} onClick={() => void review()}>独立审查</button>}
 					{canCompare && <button type="button" className="cc-mini-btn" disabled={busy || !available.length} onClick={() => setDraft((current) => current ? undefined : [newAlternative(0), newAlternative(1)])}>比较多种方案</button>}
 				</div>
 			)}

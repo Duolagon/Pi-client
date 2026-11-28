@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { appendFile, mkdir, readFile, rename, realpath, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { parseMultiAgentSettings } from "./multi-agent.ts";
 import { checkExecutorCompatibility, discoverExecutors, executablePath, validateExecutorInput } from "./external-executors.ts";
 import type { ExternalExecutorSettings } from "./external-executors.ts";
 import { MAX_AGENT_OUTPUT, exceedsLength } from "./delegation-limits.ts";
@@ -106,6 +107,7 @@ export interface ExternalAgentOptions {
 	beginCheckpoint?(task: ExternalTask): Promise<() => Promise<ExternalChangeSummary | void>>;
 	cumulativeDiff?(task: ExternalTask, checkpointId: string): Promise<ExternalChangeSummary>;
 	/** Native model and effort the user pinned for an executor. */
+	reviewer?(owner: string): ExternalTask["assignedReviewer"];
 	executorModel?(executor: ExternalProvider, owner: string): { model?: string; effort?: string } | undefined;
 	usesMultiSettings?(conversationId: string): boolean;
 	checkBudget?(executor: ExternalProvider): void;
@@ -160,6 +162,7 @@ export class ExternalAgents {
 					!Number.isSafeInteger(task.eventSequence) || task.eventSequence < 0 || typeof record.prompt !== "string" || record.prompt.length > 2 * 1024 * 1024)
 					throw new Error("外部任务存档无效。");
 				if (task.nativeSessionId !== undefined && (typeof task.nativeSessionId !== "string" || task.nativeSessionId.length > 500 || task.nativeSessionId.includes("\0"))) throw new Error("外部会话标识无效。");
+				if (task.assignedReviewer) task.assignedReviewer = parseMultiAgentSettings({reviewer:task.assignedReviewer}).reviewer;
 				task.pendingApprovals = [];
 				Object.assign(task, externalModelOptions(task.model, task.effort, task.executor));
 				task.runInBackground = Boolean(record.notify);
@@ -246,6 +249,10 @@ export class ExternalAgents {
 	async executors(options?: { verifyCompatibility?: boolean }): Promise<ExternalExecutor[]> {
 		if (options?.verifyCompatibility || !this.executorsCache || Date.now() - this.executorsCache.at > 10000) this.executorsCache = { at: Date.now(), values: await discoverExecutors(this.settings, this.options.env) };
 		const discovered = this.executorsCache.values;
+		const builtin: ExternalExecutor[] = this.options.adapters["pi-model"] ? [{
+			id: "pi-model", label: "Pi", enabled: true, available: true, executable: this.options.nodeExecutable,
+			compatibility: "compatible", capabilities: {transport:"pi-rpc", continuation:true, approvals:true, cancellation:true, readOnly:true, fineGrainedPolicy:true, approvalSemantics:"per-tool-hook"},
+		}] : [];
 		if (options?.verifyCompatibility) {
 			const checked = await Promise.all(discovered.map((item) => checkExecutorCompatibility(item, this.options.env)));
 			for (const item of checked) {
@@ -255,9 +262,9 @@ export class ExternalAgents {
 				else this.verified.delete(item.id);
 			}
 			await this.persist();
-			return checked;
+			return [...checked, ...builtin];
 		}
-		return structuredClone(discovered.map((item) => {
+		return structuredClone([...discovered, ...builtin].map((item) => {
 			const check = this.verified.get(item.id);
 			return item.available && check && check.executable === item.executable && check.version === item.version
 				? { ...item, compatibility: check.compatibility, available: check.compatibility === "compatible",
@@ -288,6 +295,7 @@ export class ExternalAgents {
 
 	start(input: ExternalTaskStartInput, owner: string, toolCallId?: string, provenance?: { reviewOf?: string; comparisonId?: string }): Promise<ExternalTask> {
 		const usesMultiSettings = this.options.usesMultiSettings?.(owner) === true;
+		const assignedReviewer = usesMultiSettings && !provenance?.reviewOf ? this.options.reviewer?.(owner) : undefined;
 		const defaults = usesMultiSettings && !provenance?.reviewOf ? this.options.executorModel?.(input.executor, owner) : undefined;
 		return this.serialize(async () => {
 			if (this.options.delegated(owner)) throw new Error("子任务不能再委派外部 Agent。");
@@ -319,6 +327,7 @@ export class ExternalAgents {
 			const task: ExternalTask = { id: `external-${randomUUID()}`, executor: input.executor, parentConversationId: owner, parentToolCallId: toolCallId,
 				title: input.description, project, workingDirectory, worktreeId: tree?.id, subagentType, readOnly, ...model, status: "queued", createdAt: now, updatedAt: now,
 				revision: 0, turn: 1, eventSequence: 0, output: "", truncated: false, pendingApprovals: [], runInBackground: input.run_in_background ?? false };
+			if (assignedReviewer) task.assignedReviewer = structuredClone(assignedReviewer);
 			if (provenance?.reviewOf) task.reviewOf = provenance.reviewOf;
 			if (provenance?.comparisonId) task.comparisonId = provenance.comparisonId;
 			this.tasks.set(task.id, { task, policy, prompt: input.prompt, originalPrompt: input.prompt, notify: input.run_in_background ?? false,
@@ -719,7 +728,7 @@ export class ExternalAgents {
 		const { task, outputSchema } = record;
 		const session = runtime.session!;
 		const signal = runtime.abort!.signal;
-		const instruction = outputSchema && transport === "acp" ? acpOutputInstruction(outputSchema) : undefined;
+		const instruction = outputSchema && (transport === "acp" || transport === "pi-rpc") ? acpOutputInstruction(outputSchema) : undefined;
 		const run = async (prompt: string) => {
 			const result = await session.run(prompt, signal);
 			if (result.sessionId) task.nativeSessionId = result.sessionId;

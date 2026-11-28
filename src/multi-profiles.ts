@@ -148,7 +148,7 @@ export interface MultiResource {
 export function multiResources(catalog: MultiCatalog): MultiResource[] {
 	const pi: MultiResource[] = catalog.controllers.filter(m => m.provider !== CODEX_CONTROLLER).map(m => ({
 		key: ratingKey(m.provider, m.id, "pi"), id: m.id, channel: m.provider, name: "Pi · " + m.provider,
-		controller: m.provider, review: false, efforts: m.thinkingLevels ?? [], access: "listed" as const, reasoning: m.reasoning,
+		controller: m.provider, review: true, efforts: m.thinkingLevels ?? [], access: "listed" as const, reasoning: m.reasoning,
 		price: m.cost && (m.cost.input > 0 || m.cost.output > 0) ? m.cost.input + m.cost.output / 4 : undefined,
 	}));
 	const native = catalog.sources.flatMap(s => s.models.map(m => ({
@@ -165,6 +165,11 @@ export function multiResources(catalog: MultiCatalog): MultiResource[] {
 		if (!row.observedAt && !canUse(row)) return row; // A live CLI login or version restriction wins.
 		return { ...row, access: probe.access, observedAt: probe.at };
 	});
+}
+
+export function workerRatingKey(executor: MultiExecutorId, model: string) {
+	const split = model.indexOf("/");
+	return executor === "pi-model" && split > 0 ? ratingKey(model.slice(0,split),model.slice(split+1),"pi") : ratingKey(executor,model);
 }
 
 const efforts = ["none", "off", "minimal", "low", "medium", "on", "high", "xhigh", "max", "ultra"];
@@ -194,26 +199,30 @@ function preferred(rows: MultiResource[], tier: PlanTier, library: MultiLibrary,
 		return cost || grade || evidence || depth || b.row.id.localeCompare(a.row.id, "en", {numeric:true}) || a.row.key.localeCompare(b.row.key);
 	}).map(x => x.row);
 }
+export function taskRoute(row: MultiResource): {executor: MultiExecutorId; model: string} {
+	return row.native ? {executor: row.native, model: row.id} : {executor: "pi-model", model: row.channel + "/" + row.id};
+}
+
 export function recommend(catalog: MultiCatalog, tier: PlanTier, library: MultiLibrary): MultiAgentSettings | undefined {
 	const rows = multiResources(catalog).filter(row => catalog.scan ? row.access === "confirmed" : canUse(row));
 	const controller = preferred(rows.filter(row => row.controller), tier, library, true)[0];
-	const natives = preferred(rows.filter(row => row.native), tier, library);
+	const natives = preferred(rows, tier, library);
 	const writer = natives[0];
-	if (!controller?.controller || !writer?.native) return undefined;
-	const allowed = MULTI_EXECUTORS.filter(id => natives.some(item => item.native === id));
+	if (!controller?.controller || !writer) return undefined;
+	const allowed = MULTI_EXECUTORS.filter(id => natives.some(item => taskRoute(item).executor === id));
 	const executors: MultiAgentSettings["executors"] = {};
 	for (const id of allowed) {
-		const choice = natives.find(row => row.native === id)!;
-		executors[id] = {model: choice.id, effort: effort(choice,tier)};
+		const choice = natives.find(row => taskRoute(row).executor === id)!;
+		executors[id] = {model: taskRoute(choice).model, effort: effort(choice,tier)};
 	}
 	const reviewers = natives.filter(row => row.review);
-	const reviewer = reviewers.find(row => row.native !== writer.native) ?? reviewers[0];
+	const reviewer = reviewers.find(row => taskRoute(row).executor !== taskRoute(writer).executor) ?? reviewers[0];
 	const level = effort(controller, tier, true);
 	return parseMultiAgentSettings({ controller: {model: {provider: controller.controller, id: controller.id},
 		...(controller.native ? {nativeEffort: level} : {thinkingLevel: level as ThinkingLevel})},
-		implementation: writer.native, allowed, executors, parallelism: tier === "平民" ? "single" : "parallel",
+		implementation: taskRoute(writer).executor, allowed, executors, parallelism: tier === "平民" ? "single" : "parallel",
 		reviewPolicy: !reviewer || tier === "平民" ? "on-demand" : tier === "极致" ? "always" : "important",
-		...(reviewer ? {reviewer: {executor: reviewer.native, model: reviewer.id, effort: effort(reviewer,tier)}} : {}) });
+		...(reviewer ? {reviewer: {...taskRoute(reviewer), effort: effort(reviewer,tier)}} : {}) });
 }
 export function validateProfileResources(config: MultiAgentSettings, catalog: MultiCatalog) {
 	const ref = config.controller?.model;
@@ -224,9 +233,10 @@ export function validateProfileResources(config: MultiAgentSettings, catalog: Mu
 		if (level && model.efforts.length && !model.efforts.includes(level)) throw new Error("主控模型不支持所选强度。");
 	}
 	function check(id: MultiExecutorId, model?: string, effort?: string) {
+		if (id === "pi-model" && !model && (config.implementation === id || config.reviewer?.executor === id)) throw new Error("请选择 Pi 模型及服务商。");
 		const source = catalog.sources.find(s => s.id === id);
-		if (!source || source.issue) throw new Error(`${id}：${source?.issue ?? "执行器不可用"}`);
-		const option = multiResources(catalog).find(m => m.native === id && m.id === model);
+		if (id !== "pi-model" && (!source || source.issue)) throw new Error(`${id}：${source?.issue ?? "执行器不可用"}`);
+		const option = multiResources(catalog).find(m => taskRoute(m).executor === id && taskRoute(m).model === model);
 		if (model && (!option || !canUse(option))) throw new Error(`${id} · ${model}：${option ? ACCESS_LABELS[option.access] : "模型未被当前 CLI 列出"}`);
 		if (effort && option?.efforts.length && !option.efforts.includes(effort)) throw new Error(`${model} 不支持 ${effort}。`);
 	}

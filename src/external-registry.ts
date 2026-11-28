@@ -116,7 +116,7 @@ const definitions = new Map(externalExecutorDefinitions.map((definition) => [def
 export const knownExternalProviders = externalExecutorDefinitions.map(({ id }) => id);
 
 export function isExternalProvider(value: unknown): value is ExternalProvider {
-	return typeof value === "string" && definitions.has(value as ExternalProvider);
+	return typeof value === "string" && (value === "pi-model" || definitions.has(value as ExternalProvider));
 }
 
 export function externalExecutorDefinition(id: ExternalProvider): ExecutorDefinition | undefined {

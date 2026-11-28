@@ -17,6 +17,7 @@ export type ExternalExecutorSettings = Partial<Record<ExternalProvider, External
 export function validateExecutorInput(value: unknown): ExternalExecutorInput {
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("执行器设置必须为对象。");
 	const input = value as Record<string, unknown>;
+	if (input.id === "pi-model") throw new Error("Pi 使用桌面内置执行器。");
 	if (Object.keys(input).some((key) => !["id", "executable", "enabled"].includes(key)) || !isExternalProvider(input.id)) throw new Error("未知执行器。");
 	if (input.enabled !== undefined && typeof input.enabled !== "boolean") throw new Error("enabled 必须为 boolean。");
 	if (input.executable !== undefined && input.executable !== null && (typeof input.executable !== "string" || !isAbsolute(input.executable) || input.executable.includes("\0"))) throw new Error("执行文件必须是本机绝对路径。");

@@ -45,7 +45,7 @@ const TASK_STOP_REASON_LABELS: Record<string, string> = {
 	error: "执行出错",
 };
 
-const EXECUTOR_LABELS: Record<string, string> = { codex: "Codex", claude: "Claude Code", kimi: "Kimi Code", antigravity: "Antigravity" };
+const EXECUTOR_LABELS: Record<string, string> = { "pi-model":"Pi", codex: "Codex", claude: "Claude Code", kimi: "Kimi Code", antigravity: "Antigravity" };
 
 function formatStatusBadge(status: string): string {
 	return TASK_STATUS_LABELS[status] ?? status;

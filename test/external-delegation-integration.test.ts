@@ -420,6 +420,9 @@ test("multi dispatches the default writer, pins continuations and sends the diff
 		assert.equal(writer.executor, "kimi");
 		assert.equal(writer.model, "Kimi For Coding/k3.1-pro");
 		assert.ok(writer.changes?.files.length);
+		await service.saveSettings({permission:"auto",theme:"light",multiAgent:{
+			reviewer:{executor:"codex",model:"different-profile",effort:"high"},
+		}});
 		const review = await service.reviewExternal({ taskId: writer.id });
 		await until(() => service.externalSnapshot(review.id), t => t.status === "completed", "profile review");
 		assert.deepEqual([review.executor, review.model, review.effort, review.readOnly], ["codex", "review-model", "medium", true]);
