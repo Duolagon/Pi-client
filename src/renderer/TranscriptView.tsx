@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { copyText } from "./clipboard.ts";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -204,7 +204,7 @@ function CodeBlock({
 
 const REMARK_PLUGINS = [remarkGfm];
 
-function MarkdownContent({
+const MarkdownContent = memo(function MarkdownContent({
 	text,
 	onOpenPreview,
 	onRunInTerminal,
@@ -272,7 +272,7 @@ function MarkdownContent({
 			</ReactMarkdown>
 		</div>
 	);
-}
+});
 
 function CopyTurnButton({ text }: { text: string }) {
 	const [copied, setCopied] = useState<CopyState>("idle");
@@ -328,7 +328,7 @@ function CopyUserButton({ text }: { text: string }) {
 	);
 }
 
-function ThinkingBlock({ thinking, active }: { thinking: string; active: boolean }) {
+const ThinkingBlock = memo(function ThinkingBlock({ thinking, active }: { thinking: string; active: boolean }) {
 	const [elapsedSec, setElapsedSec] = useState(0);
 	useEffect(() => {
 		if (!active) return;
@@ -369,7 +369,7 @@ function ThinkingBlock({ thinking, active }: { thinking: string; active: boolean
 			</div>
 		</AnimatedDetails>
 	);
-}
+});
 
 /** Background sub-agent result delivered into this conversation; the report is untrusted Markdown. */
 function TaskNotificationCard({ details, onOpenTask }: { details: unknown; onOpenTask?: (taskId: string) => void }) {

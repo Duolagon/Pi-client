@@ -471,6 +471,15 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const [grailReveal, setGrailReveal] = useState(false);
 	const pendingReveal = useRef<string | undefined>(undefined);
 	const activeConversationId = snapshot?.active?.id;
+	const rerunInTerminal = useCallback((command: string) => {
+		if (!activeConversationId) return;
+		setRerun({ conversationId: activeConversationId, command, requestId: Date.now() });
+		setTerminalOpen(true);
+	}, [activeConversationId, setTerminalOpen]);
+	const openTranscriptPreview = useCallback((url: string) => {
+		setPane(null);
+		setPreviewUrl(url);
+	}, [setPane, setPreviewUrl]);
 	const { state: werewolf, toggle: toggleWerewolf, toggling: togglingWerewolf } = useWerewolf(api.werewolf, activeConversationId);
 	const [activeWerewolfReportId, setActiveWerewolfReportId] = useState<string>();
 	const [werewolfExpandAll, setWerewolfExpandAll] = useState(false);
@@ -2881,16 +2890,8 @@ function Desktop({ api }: { api: DesktopAPI }) {
 													requestAnimationFrame(() => composerInputRef.current?.focus());
 												});
 											}}
-											onRerunCheck={(command) => {
-												const conversationId = snapshot.active?.id;
-												if (!conversationId) return;
-												setRerun({ conversationId, command, requestId: Date.now() });
-												setTerminalOpen(true);
-											}}
-											onOpenPreview={(url) => {
-												setPane(null);
-												setPreviewUrl(url);
-											}}
+											onRerunCheck={rerunInTerminal}
+											onOpenPreview={openTranscriptPreview}
 										/>
 									) : (
 										<div className="cl-empty">
