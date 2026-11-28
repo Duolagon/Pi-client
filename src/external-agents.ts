@@ -61,6 +61,7 @@ interface StoredTask {
 	stopReason?: ExternalStopReason;
 	usage?: StoredNativeUsage;
 	usesMultiSettings?: true;
+	multiRegistry?: true;
 	outputSchema?: AgentOutputSchema;
 	originalPrompt?: string;
 	followUps?: FollowUpInstruction[];
@@ -185,7 +186,7 @@ export class ExternalAgents {
 					requirements: storedRequirements(record.requirements, task.turn) ?? (task.turn > 1 ?
 						extendRequirements(undefined, record.originalPrompt, task.turn, [{ text: record.prompt, source: "unknown" }], task.turn > 2) : undefined),
 					cumulativeChanges: validatedChanges(record.cumulativeChanges), notifyForFollowUp: record.notifyForFollowUp === true,
-					followUps, undelivered: storedNotifications(record.undelivered, task, outputSchema), ...(record.usesMultiSettings === true ? { usesMultiSettings: true } : {}) });
+					followUps, undelivered: storedNotifications(record.undelivered, task, outputSchema), ...(record.multiRegistry === true && task.executor.startsWith("acp-") ? {multiRegistry:true} : {}), ...(record.usesMultiSettings === true ? { usesMultiSettings: true } : {}) });
 				// The event log can be newer than the last atomic task snapshot after a crash.
 				const recovered = await this.replay(task.id);
 				task.eventSequence = Math.max(task.eventSequence, recovered.latestSequence);
@@ -246,9 +247,12 @@ export class ExternalAgents {
 		const task = this.record(id).task;
 		this.update(task, task.status, task.error);
 	}
-	async executors(options?: { verifyCompatibility?: boolean }): Promise<ExternalExecutor[]> {
+	async executors(options?: { verifyCompatibility?: boolean; multiInventory?: boolean | readonly ExternalProvider[] }): Promise<ExternalExecutor[]> {
 		if (options?.verifyCompatibility || !this.executorsCache || Date.now() - this.executorsCache.at > 10000) this.executorsCache = { at: Date.now(), values: await discoverExecutors(this.settings, this.options.env) };
-		const discovered = this.executorsCache.values;
+		const discovered = this.executorsCache.values.map(item =>
+			(options?.multiInventory === true || Array.isArray(options?.multiInventory) && options.multiInventory.includes(item.id)) &&
+			item.available && item.id.startsWith("acp-") && !this.settings[item.id]
+				? {...item,enabled:true} : item);
 		const builtin: ExternalExecutor[] = this.options.adapters["pi-model"] ? [{
 			id: "pi-model", label: "Pi", enabled: true, available: true, executable: this.options.nodeExecutable,
 			compatibility: "compatible", capabilities: {transport:"pi-rpc", continuation:true, approvals:true, cancellation:true, readOnly:true, fineGrainedPolicy:true, approvalSemantics:"per-tool-hook"},
@@ -307,7 +311,8 @@ export class ExternalAgents {
 			if (previous) return structuredClone(previous.task);
 			this.options.checkBudget?.(input.executor);
 			if (this.tasks.size >= 500 || this.list(owner).filter((task) => active.has(task.status)).length >= 8) throw new Error("外部任务数量已达上限，请先完成或停止已有子任务。");
-			const executor = (await this.executors()).find((item) => item.id === input.executor)!;
+			const multiRegistry = usesMultiSettings && !!defaults?.model && input.executor.startsWith("acp-");
+			const executor = (await this.executors({multiInventory:multiRegistry})).find((item) => item.id === input.executor)!;
 			if (!executor.enabled || !executor.available) throw new Error(executor.error ?? "执行器已停用。");
 			const subagentType = input.subagent_type ?? "general-purpose";
 			if (!["Explore", "Plan", "general-purpose"].includes(subagentType)) throw new Error("未知子任务类型。");
@@ -330,7 +335,7 @@ export class ExternalAgents {
 			if (assignedReviewer) task.assignedReviewer = structuredClone(assignedReviewer);
 			if (provenance?.reviewOf) task.reviewOf = provenance.reviewOf;
 			if (provenance?.comparisonId) task.comparisonId = provenance.comparisonId;
-			this.tasks.set(task.id, { task, policy, prompt: input.prompt, originalPrompt: input.prompt, notify: input.run_in_background ?? false,
+			this.tasks.set(task.id, { task, policy, ...(multiRegistry && {multiRegistry:true as const}), prompt: input.prompt, originalPrompt: input.prompt, notify: input.run_in_background ?? false,
 				outputSchema });
 			this.update(task, "queued"); await this.persist(); this.pump(); return structuredClone(task);
 		});
@@ -633,7 +638,7 @@ export class ExternalAgents {
 		runtime.usageAttempts = undefined;
 		try {
 			await realpath(task.workingDirectory);
-			const executor = (await this.executors()).find((item) => item.id === task.executor)!;
+			const executor = (await this.executors({multiInventory:record.multiRegistry})).find((item) => item.id === task.executor)!;
 			if (!executor.enabled || !executor.available || !executor.executable) throw new Error(executor.error ?? "执行器不可用。");
 			const policy = this.policyFor(record);
 			runtime.abort!.signal.throwIfAborted();

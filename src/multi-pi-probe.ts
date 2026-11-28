@@ -11,13 +11,15 @@ export async function probePiRoute(
 	entry: string,
 	env: NodeJS.ProcessEnv,
 	signal: AbortSignal,
+	prompt: string,
+	extension?: string,
 ) {
 	const cwd = await mkdtemp(join(tmpdir(), "pi-model-check-"));
 	let agent: AgentProcess | undefined;
 	try {
 		signal.throwIfAborted();
-		await new Promise<void>((resolve, reject) => {
-			let answered = false;
+		return await new Promise<string>((resolve, reject) => {
+			let answer = "";
 			const abort = () => reject(new Error("Pi 模型检测已停止或超时。"));
 			signal.addEventListener("abort", abort, { once: true });
 			agent = new AgentProcess({
@@ -27,6 +29,7 @@ export async function probePiRoute(
 				env,
 				args: [
 					"--no-session",
+					...(extension ? ["--no-extensions","--extension",extension] : []),
 					"--no-tools",
 					"--no-skills",
 					"--no-prompt-templates",
@@ -43,19 +46,17 @@ export async function probePiRoute(
 						const m = event.message;
 						if (m.stopReason === "error" || m.stopReason === "aborted")
 							reject(new Error(m.errorMessage ?? "Pi 请求失败。"));
-						answered =
-							m.provider === provider &&
-							m.model === model &&
-							m.content.some((v) => v.type === "text" && v.text.trim());
+						if (m.provider === provider && m.model === model)
+							answer = m.content.flatMap(v => v.type === "text" ? [v.text] : []).join("").trim();
 					}
 					if (event.type === "agent_settled") {
 						signal.removeEventListener("abort", abort);
-						if (answered) resolve();
+						if (answer) resolve(answer);
 						else reject(new Error("Pi 未收到指定模型的有效回复。"));
 					}
 				},
 			});
-			void agent.request({ type: "prompt", message: "Reply with OK only. Do not use tools." }).catch(reject);
+			void agent.request({ type: "prompt", message: prompt }).catch(reject);
 		});
 	} finally {
 		await agent?.stop();

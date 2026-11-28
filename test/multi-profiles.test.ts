@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { editProfile, loadLibrary, ratingKey, recommend, validateProfileResources, type MultiCatalog } from "../src/multi-profiles.ts";
+import { editProfile, loadLibrary, ratingKey, recommend, recommendRoles, validateProfileResources, type MultiCatalog } from "../src/multi-profiles.ts";
 import { parseMultiAgentSettings } from "../src/multi-agent.ts";
 import { discoverMultiSources, recentModelAccess } from "../src/multi-discovery.ts";
 import { chmod, cp, mkdtemp, rm } from "node:fs/promises";
@@ -24,16 +24,19 @@ const catalog: MultiCatalog = {
 		{ id: "claude", readOnly: true, models: [{ id: "opus", efforts: ["max"], access: "auth" }] },
 	],
 };
+const verified = structuredClone(catalog);
+verified.observations = Object.fromEntries(verified.controllers.map(m => [ratingKey(m.provider,m.id,"pi"),{access:"confirmed",at:Date.now()}]));
+verified.sources[1].models[0].access = "confirmed";
 test("three profiles use reachable role-specific routes and model-specific effort, honoring cost overrides", () => {
 	const library = loadLibrary();
-	const extreme = recommend(catalog, "极致", library)!;
-	assert.equal(extreme.implementation, "kimi");
+	const extreme = recommend(verified, "极致", library)!;
+	assert.equal(extreme.implementation, "pi-model");
 	assert.deepEqual(extreme.executors?.kimi, { model: keyModel, effort: "on" });
 	assert.equal(extreme.controller?.model?.id, "planner-pro");
 	assert.deepEqual(extreme.reviewer, { executor: "pi-model", model: "pi-api/planner-pro", effort: "high" });
 	assert.deepEqual(extreme.allowed, ["pi-model", "codex", "kimi"]);
 	validateProfileResources(extreme, catalog);
-	const cheap = recommend(catalog, "平民", { saved: [], ratings: { [ratingKey("codex", "implementation")]: { cost: "low" } } })!;
+	const cheap = recommend(verified, "平民", { saved: [], ratings: { [ratingKey("codex", "implementation")]: { cost: "low" } } })!;
 	assert.equal(cheap.implementation, "codex");
 	assert.equal(cheap.controller?.model?.id, "planner-pro");
 	assert.equal(cheap.controller?.thinkingLevel, "low");
@@ -42,7 +45,7 @@ test("three profiles use reachable role-specific routes and model-specific effor
 	assert.throws(() => validateProfileResources({ reviewer: { executor: "codex", model: "implementation", effort: "max" } }, catalog), /不支持/);
 	assert.throws(() => parseMultiAgentSettings({ reviewer: { executor: "kimi" } }), /只读/);
 	assert.throws(() => parseMultiAgentSettings({ allowed: ["codex"], implementation: "kimi" }), /允许/);
-	const piOnly = recommend({ ...catalog, sources: [] }, "性价比", library)!;
+	const piOnly = recommend({ ...verified, sources: [] }, "性价比", library)!;
 	assert.equal(piOnly.implementation, "pi-model");
 	assert.equal(piOnly.reviewer?.executor, "pi-model");
 	validateProfileResources(piOnly, {...catalog, sources:[]});
@@ -50,7 +53,7 @@ test("three profiles use reachable role-specific routes and model-specific effor
 
 test("named configs survive storage, retain old manual settings and undo an application independently of edits", () => {
 	const manual = { executors: { kimi: { model: keyModel } } };
-	const newConfig = recommend(catalog, "性价比", loadLibrary())!;
+	const newConfig = recommend(verified, "性价比", loadLibrary())!;
 	const saved = editProfile(manual, loadLibrary(), { type: "save", name: "开发", config: newConfig });
 	assert.deepEqual(saved.config, manual);
 	const applied = editProfile(manual, saved.library, { type: "apply", name: "开发", config: newConfig });
@@ -89,9 +92,25 @@ test("Kimi discovery reads model-dependent efforts in an isolated ACP session wh
 	assert.ok(result.find(s => s.id === "claude")?.issue);
 });
 
+test("a Pi reviewer uses its own binding when the allowed writer is Codex", () => {
+	const config = parseMultiAgentSettings({ allowed: ["codex", "pi-model"], implementation: "codex",
+		reviewer: { executor: "pi-model", model: "pi-api/planner-pro" } });
+	validateProfileResources(config, verified);
+	assert.throws(() => validateProfileResources({ ...config, reviewer: { executor: "pi-model" } }, verified), /请选择 Pi 模型/);
+	assert.throws(() => validateProfileResources({ ...config, implementation: "pi-model" }, verified), /请选择 Pi 模型/);
+});
+
+test("legacy probe confirmations without a verified receipt are rechecked", () => {
+	const key = ratingKey("kimi", "test");
+	const old = { access: "confirmed" as const, at: Date.now() };
+	assert.equal(loadLibrary({saved: [], observations: {[key]: old}}).observations?.[key], undefined);
+	const checked = { ...old, check: { plan: false, code: false, review: false } };
+	assert.deepEqual(loadLibrary({saved: [], observations: {[key]: checked}}).observations?.[key], checked);
+});
+
 test("a usable native controller competes with Pi and retains native effort through save and apply", () => {
-	const catalogWithLogin = structuredClone(catalog);
-	catalogWithLogin.sources[1].models.push({id:"gpt-6.2-astra", access:"listed", controller:true, billing:"subscription", efforts:["low","high","ultra"]});
+	const catalogWithLogin = structuredClone(verified);
+	catalogWithLogin.sources[1].models.push({id:"gpt-6.2-astra", access:"confirmed", controller:true, billing:"subscription", efforts:["low","high","ultra"]});
 	const plan = recommend(catalogWithLogin, "极致", loadLibrary())!;
 	assert.deepEqual(plan.controller,{model:{provider:"desktop-codex-cli",id:"gpt-6.2-astra"},nativeEffort:"ultra"});
 	validateProfileResources(plan,catalogWithLogin);
@@ -133,4 +152,36 @@ test("automatic inventory shares probes, skips cached or signed-out routes, and 
 	await scanCatalog(true);
 	assert.equal(seen.length,3);
 	scan.close();
+});
+
+test("after a cold scan, incomplete tiers keep a verified Kimi Key implementation and name both missing roles", () => {
+	const onlyKimi: MultiCatalog = {controllers:[], sources:[catalog.sources[0]], scan:{total:2,checked:2,running:false}};
+	for (const tier of ["极致","性价比","平民"] as const) {
+		const plan = recommendRoles(onlyKimi,tier,{saved:[]});
+		assert.equal(plan.complete,false);
+		assert.equal(plan.config.executors?.kimi?.model,keyModel);
+		assert.match(plan.roles[0].reason,/缺少主控/);
+		assert.match(plan.roles[2].reason,/缺少审查/);
+		assert.match(plan.roles[1].reason,/价格未知/);
+		assert.ok(plan.roles[1].row?.efforts.includes(plan.roles[1].effort!));
+	}
+	assert.equal(loadLibrary().autoDetect,undefined);
+	assert.equal(loadLibrary(editProfile({},loadLibrary(),{type:"detection",enabled:true}).library).autoDetect,true);
+});
+test("verified opaque models compete on role-specific samples and cost, without assuming their names imply quality", () => {
+	const route = (id: string, price: number) => ({id,name:id,provider:"lab",reasoning:true,contextWindow:64000,thinkingLevels:["low","high"] as ("low"|"high")[],cost:{input:price,output:price}});
+	const candidates = [route("a",1),route("b",12),route("c",0.1)];
+	const inventory: MultiCatalog = {controllers:candidates,sources:[],observations:{}};
+	for (const m of candidates) inventory.observations![ratingKey("lab",m.id,"pi")] = {
+		access:"confirmed",at:Date.now(),check:{plan:m.id==="b",code:m.id==="a",review:m.id==="c"}
+	};
+	const top = recommendRoles(inventory,"极致",{saved:[]});
+	assert.deepEqual(top.roles.map(r=>r.row?.id),["b","a","c"]);
+	assert.match(top.roles[1].reason,/代码推演抽查通过/);
+	const budget = recommendRoles(inventory,"平民",{saved:[]});
+	assert.deepEqual(budget.roles.map(r=>r.row?.id),["c","c","c"]);
+	const value = recommendRoles(inventory,"性价比",{saved:[]});
+	assert.equal(value.config.executors?.["pi-model"]?.model,"lab/a");
+	delete inventory.observations![ratingKey("lab","b","pi")];
+	assert.notEqual(recommendRoles(inventory,"极致",{saved:[]}).roles[0].row?.id,"b");
 });

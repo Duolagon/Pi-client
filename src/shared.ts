@@ -249,8 +249,9 @@ export interface Conversation {
 }
 export type CodingTier = "standard" | "ultracode" | "multi";
 /** External executors the multi tier coordinates. */
-export type MultiExecutorId = "pi-model" | "codex" | "claude" | "kimi";
-export const MULTI_EXECUTORS: readonly MultiExecutorId[] = ["pi-model", "codex", "claude", "kimi"];
+export type MultiExecutorId = import("./external-types.ts").ExternalProvider;
+import { knownExternalProviders } from "./external-registry.ts";
+export const MULTI_EXECUTORS: readonly MultiExecutorId[] = ["pi-model", ...knownExternalProviders];
 /**
  * The multi tier: the main conversation (controller) runs on its own model and thinking level and
  * hands work to Codex / Claude Code / Kimi Code. Each executor may pin a native model and effort;

@@ -203,7 +203,7 @@ import { ExternalAgents } from "./external-agents.ts";
 import { readToolOutputPage, toolOutputDirectory } from "./tool-output-archive.ts";
 import { CodexAdapter } from "./external-codex.ts";
 import { ClaudeAdapter } from "./external-claude.ts";
-import { KimiAdapter } from "./external-kimi.ts";
+import { AcpAdapter, acpProfileFor, KimiAdapter } from "./external-kimi.ts";
 import { AntigravityAdapter } from "./external-antigravity.ts";
 import type { ExternalAdapter, ExternalApprovalResponse, ExternalCandidate, ExternalComparison, ExternalEvent, ExternalExecutorInput, ExternalProvider, ExternalTask, ExternalTaskSendInput, ExternalTaskStartInput } from "./external-types.ts";
 import { externalModelOptions } from "./external-model-options.ts";
@@ -481,7 +481,7 @@ export class DesktopService {
 	private readonly multiScan = new MultiScan();
 	private multiCheckGeneration = 0;
 	private readonly multiChecks = new Map<string, Promise<ModelAccess>>();
-	private readonly stopMultiChecks = new AbortController();
+	private stopMultiChecks = new AbortController();
 	private connectionTestOperation: Promise<void> = Promise.resolve();
 	private grailListeners = new Set<(event: GrailEvent) => void>();
 	private grailRuns = new Map<string, GrailRun>();
@@ -903,8 +903,7 @@ export class DesktopService {
 			},
 			cumulativeDiff: async (task, id) => summarizeCheckpoint(await this.git.diffTaskChanges(task.workingDirectory, id, task.id, undefined, MAX_SUMMARY_FILES)),
 			reviewer: owner => this.multiSettingsFor(owner)?.reviewer,
-			executorModel: (executor, owner) => executor === "pi-model" || executor === "codex" || executor === "claude" || executor === "kimi"
-				? this.multiSettingsFor(owner)?.executors?.[executor] : undefined,
+			executorModel: (executor, owner) => this.multiSettingsFor(owner)?.executors?.[executor],
 			usesMultiSettings: (owner) => this.effectiveTier(owner) === "multi",
 			checkBudget: (executor) => {
 				if (this.store.settings.minBalance)
@@ -978,9 +977,14 @@ export class DesktopService {
 			this.reapTimer = setInterval(() => { void this.reapIdleRuntimes().catch(() => {}); }, reapInterval);
 			this.reapTimer.unref?.();
 		}
-		if (this.options.initialProject) return this.selectProject(this.options.initialProject);
+		if (this.options.initialProject) {
+			const snapshot = await this.selectProject(this.options.initialProject);
+			this.startMultiScan();
+			return snapshot;
+		}
 		const active = this.active();
 		if (active) await this.activate(active);
+		this.startMultiScan();
 		return this.buildSnapshot();
 	}
 
@@ -1351,7 +1355,7 @@ export class DesktopService {
 		const standing = this.store.conversations.find((item) => item.id === runtime.conversationId)?.codingTier;
 		const settings = this.multiSettingsFor(runtime.conversationId);
 		const write = (runtime.codingTierWrite ?? Promise.resolve()).catch(() => {}).then(async () => {
-			const multi = tier === "multi" ? { settings, available: (await this.multiExecutorsAvailable()).filter(id => !settings?.allowed || settings.allowed.includes(id)) } : undefined;
+			const multi = tier === "multi" ? { settings, available: (await this.multiExecutorsAvailable(settings)).filter(id => !settings?.allowed || settings.allowed.includes(id)) } : undefined;
 			const config: CodingTierRuntimeConfig = {
 				prompt: codingTierPromptSection(tier, tier === "ultracode" && standing !== tier, multi),
 				controller: multi?.settings?.controller,
@@ -1363,8 +1367,9 @@ export class DesktopService {
 	}
 
 	/** Multi tier executors that are installed and enabled now. */
-	private async multiExecutorsAvailable(): Promise<MultiExecutorId[]> {
-		const executors = await this.external.executors().catch(() => []);
+	private async multiExecutorsAvailable(settings?: MultiAgentSettings): Promise<MultiExecutorId[]> {
+		const configured = Object.keys(settings?.executors ?? {}) as MultiExecutorId[];
+		const executors = await this.external.executors({multiInventory:configured}).catch(() => []);
 		return MULTI_EXECUTORS.filter((id) => executors.some((item) => item.id === id && item.enabled && item.available));
 	}
 
@@ -2107,7 +2112,7 @@ export class DesktopService {
 				conversation.codingTier = patch.codingTier === "standard" ? undefined : patch.codingTier;
 				if (runtime && !on) runtime.turnTier = undefined;
 				if (runtime && !runtime.runningTier) await this.writeCodingTier(runtime);
-				if (patch.codingTier === "multi") void this.multiCatalog("auto").catch(() => {});
+				if (patch.codingTier === "multi") this.startMultiScan();
 			}
 			await this.persist();
 			return this.buildSnapshot();
@@ -3171,7 +3176,8 @@ export class DesktopService {
 			};
 		}
 		if (request.tool === "AgentExecutors") {
-			const executors = await this.external.executors();
+			const configured = this.effectiveTier(context.conversationId) === "multi" ? this.multiSettingsFor(context.conversationId)?.executors : undefined;
+			const executors = await this.external.executors({multiInventory:Object.keys(configured ?? {}) as MultiExecutorId[]});
 			return { executors: executors.map(({ installCommand: _installCommand, ...item }) => item) };
 		}
 		if (request.tool === "Agent" && input.candidates !== undefined)
@@ -3189,7 +3195,7 @@ export class DesktopService {
 			const ordinary = !input.subagent_type || input.subagent_type === "general-purpose";
 			if ((!input.executor || (input.executor === "pi" && settings?.implementation === "pi-model")) && ordinary && !input.fork && !input.scope_paths && !input.name && !input.team_name && settings?.implementation) {
 				const choices = [settings.implementation, ...(settings.fallbacks ?? [])];
-				const available = await this.multiExecutorsAvailable();
+				const available = await this.multiExecutorsAvailable(settings);
 				const history = this.external.list();
 				const executor = choices.find(id => {
 					const model = settings.executors?.[id]?.model;
@@ -3474,7 +3480,12 @@ export class DesktopService {
 
 	subscribeExternal(listener: (event: ExternalEvent) => void): () => void { return this.external.subscribe(listener); }
 	async externalExecutors(options?: { verifyCompatibility?: boolean }) { return (await this.external.executors(options)).filter(item => item.id !== "pi-model"); }
+	private startMultiScan() {
+		if (this.store.settings.multiProfiles?.autoDetect) void this.multiCatalog("auto").catch(() => {});
+	}
+
 	async multiCatalog(mode?: "auto" | "refresh"): Promise<MultiCatalog> {
+		if (!this.store.settings.multiProfiles?.autoDetect) return { controllers: [], sources: [] };
 		if (!mode) return this.readMultiCatalog();
 		return this.multiScan.catalog(this.active()?.id ?? "", mode === "refresh", () => this.readMultiCatalog(),
 			(row, signal) => this.checkMultiResource(row, signal), () => this.store.settings.multiProfiles?.observations);
@@ -3483,9 +3494,26 @@ export class DesktopService {
 	private async readMultiCatalog(): Promise<MultiCatalog> {
 		const active = this.active();
 		const runtime = active ? await this.ensureRuntime(active).catch(() => undefined) : undefined;
-		const controllers = runtime?.models ?? [];
+		let controllers = runtime?.models ?? [];
 		const runtimeDir = this.options.runtimeDir ?? (this.options.entry ? dirname(dirname(dirname(this.options.entry))) : this.options.dataDir);
-		const sources = await discoverMultiSources(await this.external.executors(), this.external.list(), {
+		if (!runtime) {
+			const cwd = await mkdtemp(join(tmpdir(), "pi-model-inventory-"));
+			let agent: AgentProcess | undefined;
+			try {
+				const env: NodeJS.ProcessEnv = {...process.env, ...this.options.env, ...networkEnvironment(this.store.settings),
+					PI_CODING_AGENT_DIR: this.store.settings.agentDir ?? this.options.env?.PI_CODING_AGENT_DIR ?? this.defaultAgentDir()};
+				env.PI_DESKTOP_CONNECTIONS = JSON.stringify(this.connectionEnvironment(env));
+				agent = new AgentProcess({cwd, env, executable:this.options.executable,
+					entry:this.options.entry ?? join(runtimeDir,"dist/bundle/rpc-entry.js"),
+					args:["--no-session","--no-tools","--no-context-files","--no-skills","--no-prompt-templates","--no-approve",
+						"--extension",this.options.permissionExtension ?? join(runtimeDir,"permission-extension.mjs")], onEvent() {}});
+				const result = await agent.request<{models:PiNativeModel<Api>[]}>({type:"get_available_models"},AbortSignal.timeout(12000));
+				controllers = result.models.map(m => ({id:m.id,name:m.name,provider:m.provider,contextWindow:m.contextWindow,
+					reasoning:m.reasoning,cost:m.cost,thinkingLevels:getSupportedThinkingLevels(m)}));
+			} catch { /* Native CLI discovery also works without an available Pi runtime. */ }
+			finally { await agent?.stop(); await rm(cwd,{recursive:true,force:true}); }
+		}
+		const sources = await discoverMultiSources(await this.external.executors({multiInventory:true}), this.external.list(), {
 			env: { ...process.env, ...this.options.env, ...networkEnvironment(this.store.settings) },
 			nodeExecutable: this.options.executable, helperPath: this.options.claudeHelperPath ?? join(runtimeDir, "external-claude-helper.mjs"),
 		});
@@ -3495,6 +3523,7 @@ export class DesktopService {
 	/** Manual recheck shares a pending automatic request for this exact route. */
 	async verifyMultiResource(key: string): Promise<ModelAccess> {
 		const row = multiResources(await this.multiCatalog()).find(r => r.key === key);
+		if (!this.store.settings.multiProfiles?.autoDetect) throw new Error("自动识别已关闭。");
 		if (!row) throw new Error("此通道已不在本机清单中。");
 		return this.checkMultiResource(row, this.stopMultiChecks.signal);
 	}
@@ -3514,40 +3543,56 @@ export class DesktopService {
 	private async probeMultiResource(row: MultiResource, generation: number, signal: AbortSignal): Promise<ModelAccess> {
 		signal.throwIfAborted();
 		const stamp = "PI-" + randomBytes(5).toString("hex");
-		const prompt = "Reply with only " + stamp + ". Do not use tools.";
+		const n = parseInt(stamp.slice(-2),16) + 1;
+		const prompt = [
+			"Do not use tools. Return one JSON object with receipt, plan, code, review.",
+			"receipt is " + stamp + ". plan: list three step letters in dependency order with no spaces: B requires C, A requires B.",
+			`code: give the numeric result of [${n},${n+1},${n+2}].filter(x=>x%2===0).reduce((s,x)=>s+x,0).`,
+			`review: an array of length ${n} is traversed with for(let i=0;i<=${n};i++). Give the first invalid index.`,
+		].join(" ");
+		let reply = "";
+		let check: import("./multi-profiles.ts").CapabilityCheck | undefined;
 		let access: ModelAccess = "confirmed";
 		try {
 			if (!row.native) {
-				const provider = providerPresets.find(p => "desktop-" + p.provider === row.channel)?.provider;
-				if (provider) {
-					const result = await this.testConnection({provider, modelId:row.id});
-					if (!result.success) throw new Error(result.message);
-				} else {
-					const env = {...process.env, ...this.options.env, ...networkEnvironment(this.store.settings),
-						PI_CODING_AGENT_DIR: this.store.settings.agentDir ?? this.options.env?.PI_CODING_AGENT_DIR ?? this.defaultAgentDir()};
-					await probePiRoute(row.channel,row.id,this.options.executable,this.options.entry ?? join(this.options.runtimeDir!, "dist/bundle/rpc-entry.js"),env,signal);
-				}
+				const runtimeDir = this.options.runtimeDir ?? (this.options.entry ? dirname(dirname(dirname(this.options.entry))) : this.options.dataDir);
+				const env: NodeJS.ProcessEnv = {...process.env, ...this.options.env, ...networkEnvironment(this.store.settings),
+					PI_CODING_AGENT_DIR: this.store.settings.agentDir ?? this.options.env?.PI_CODING_AGENT_DIR ?? this.defaultAgentDir()};
+				const registered = this.connectionEnvironment(env);
+				env.PI_DESKTOP_CONNECTIONS = JSON.stringify(registered);
+				const extension = row.channel.startsWith("desktop-") && Object.hasOwn(registered,row.channel.slice(8))
+					? this.options.permissionExtension ?? join(runtimeDir,"permission-extension.mjs") : undefined;
+				reply = await probePiRoute(row.channel,row.id,this.options.executable,this.options.entry ?? join(runtimeDir,"dist/bundle/rpc-entry.js"),env,signal,prompt,extension);
 			} else {
-				const executor = (await this.external.executors()).find(e => e.id === row.native && e.enabled && e.available);
+				const executor = (await this.external.executors({multiInventory:true})).find(e => e.id === row.native && e.enabled && e.available);
 				if (!executor?.executable) throw new Error("执行器当前不可用。");
 				const env = {...process.env, ...this.options.env, ...networkEnvironment(this.store.settings)};
 				if (row.controller === CODEX_CONTROLLER) {
 					const r = await runCodexController(executor.executable,row.id,row.efforts.includes("low") ? "low" : undefined,prompt,env,signal);
-					if (r.reply?.text?.trim() !== stamp || r.reply?.calls?.length) throw new Error("模型回复未通过核对。");
+					reply = r.reply?.text?.trim() ?? "";
+					if (r.reply?.calls?.length) throw new Error("模型回复未通过核对。");
 				} else {
 					const dir = await mkdtemp(join(tmpdir(),"pi-resource-check-"));
 					try {
-						const adapter = row.native === "kimi" ? new KimiAdapter() : row.native === "claude" ? new ClaudeAdapter() : new CodexAdapter();
+						const adapter = row.native === "codex" ? new CodexAdapter() : row.native === "claude" ? new ClaudeAdapter() : new AcpAdapter(acpProfileFor(row.native)!);
 						const session = await adapter.open({executable:executor.executable,cwd:dir,env, model:row.id,
 							policy:{version:1,mode:"ask",project:dir,rules:[],disabledTools:[]}, onPermission:async()=>({decision:"deny"}), onEvent(){},
 							nodeExecutable:this.options.executable, helperPath:this.options.claudeHelperPath ?? join(this.options.runtimeDir ?? this.options.dataDir,"external-claude-helper.mjs")});
 						try {
 							const r = await session.run(prompt,signal);
-							if (r.status !== "completed" || !r.text.trim()) throw new Error("模型回复未通过核对。");
+							reply = r.text;
+							if (r.status !== "completed" || !reply.trim()) throw new Error("模型回复未通过核对。");
 						} finally { await session.close(); }
 					} finally { await rm(dir,{recursive:true,force:true}); }
 				}
 			}
+			const json = reply.trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/i, "$1");
+			let parsed;
+			try { parsed = JSON.parse(json); } catch { /* A diagnostic message can arrive as a successful turn. */ }
+			if (parsed?.receipt !== stamp) throw new Error(reply.slice(0, 1500) || "模型回复未通过核对。");
+			check = {
+				plan: parsed.plan === "CBA", code: parsed.code === (n % 2 ? n+1 : 2*n+2), review: parsed.review === n,
+			};
 		} catch (error) {
 			const kind = classifyExternalError(error,row.native);
 			if (this.closed) throw error;
@@ -3556,7 +3601,7 @@ export class DesktopService {
 		await this.serialize(async () => {
 			if (generation !== this.multiCheckGeneration || this.closed) return;
 			const library = loadLibrary(this.store.settings.multiProfiles);
-			(library.observations ??= {})[row.key] = {at:Date.now(),access};
+			(library.observations ??= {})[row.key] = {at:Date.now(),access,...(check && {check})};
 			this.store.settings.multiProfiles = library;
 			await this.persist();
 		});
@@ -3568,11 +3613,18 @@ export class DesktopService {
 			const settings = this.store.settings;
 			const { config, library } = editProfile(settings.multiAgent ?? {}, loadLibrary(settings.multiProfiles), action);
 			const activating = ["apply", "activate", "saveAndApply", "undo"].includes(action.type);
-			if (activating) validateProfileResources(config, await this.multiCatalog());
+			if (activating) validateProfileResources(config, await this.readMultiCatalog());
 			const old = { multiAgent: settings.multiAgent, multiProfiles: settings.multiProfiles };
 			settings.multiAgent = Object.keys(config).length ? config : undefined;
 			settings.multiProfiles = library;
 			try { await this.persist(); } catch (error) { Object.assign(settings, old); throw error; }
+			if (action.type === "detection") {
+				this.multiScan.invalidate();
+				this.multiCheckGeneration++;
+				this.stopMultiChecks.abort();
+				this.stopMultiChecks = new AbortController();
+				if (library.autoDetect) this.startMultiScan();
+			}
 			if (activating) await this.refreshMultiTierFiles();
 			return this.buildSnapshot();
 		});
@@ -3596,6 +3648,7 @@ export class DesktopService {
 			this.invalidateMultiChecks(this.store.settings, input.id);
 			await this.persist();
 		});
+		this.startMultiScan();
 		await this.refreshMultiTierFiles();
 		return executors.filter(item => item.id !== "pi-model");
 	}
@@ -8131,8 +8184,8 @@ export class DesktopService {
 			}));
 			runtime.engineStatus = "ready";
 			runtime.sessionStarted = true;
-			if (!delegated && conversation.codingTier === "multi" && this.active()?.id === conversation.id)
-				void this.multiCatalog("auto").catch(() => {});
+			if (!delegated && this.active()?.id === conversation.id)
+				this.startMultiScan();
 			void this.hooks.run("SessionStart", {
 				project: this.trustProjectFor(conversation.project),
 				projectTrusted: this.isProjectTrusted(conversation.project),

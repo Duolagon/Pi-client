@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { JsonLineProcess } from "./external-rpc.ts";
 import { codexModelList } from "./external-codex.ts";
-import { configValues, kimiProfile } from "./external-kimi.ts";
+import { acpProfileFor, configValues } from "./external-kimi.ts";
 import { discoverClaudeModels } from "./external-claude.ts";
 import { classifyExternalError } from "./external-errors.ts";
 import { isExternalModelId } from "./external-model-options.ts";
@@ -23,8 +23,9 @@ async function probe(id: MultiExecutorId, executable: string, cwd: string, optio
 	if (id === "claude") return discoverClaudeModels({ ...options, env, executable, cwd,
 		policy: { version: 1, mode: "read", project: cwd, rules: [], disabledTools: [] },
 		onEvent() {}, onPermission: async () => ({ decision: "deny" }) });
-	const rpc = new JsonLineProcess({ executable, cwd, env: id === "kimi" ? { ...env, ...kimiProfile.env } : env,
-		args: id === "codex" ? ["app-server", "--listen", "stdio://"] : [...kimiProfile.args],
+	const profile = acpProfileFor(id);
+	const rpc = new JsonLineProcess({ executable, cwd, env: { ...env, ...profile?.env },
+		args: id === "codex" ? ["app-server", "--listen", "stdio://"] : [...(profile?.args ?? [])],
 		onNotification() {}, onRequest: async () => { throw new Error("模型发现只读取元数据。"); } });
 	try {
 		const clientInfo = { name: "pi_desktop", version: "0.2.0" };
@@ -49,7 +50,7 @@ async function probe(id: MultiExecutorId, executable: string, cwd: string, optio
 		const session = await rpc.request<{ sessionId: string; configOptions?: unknown; models?: { currentModelId?: string; availableModels?: unknown } }>("session/new", { cwd, mcpServers: [] }, 10000);
 		// Human-readable inventory exposes the credential source without returning raw API keys.
 		const routes = new Map<string, "api-key" | "subscription">();
-		const inventory = await promisify(execFile)(executable, ["provider", "list"], { cwd, env, timeout: 2500 }).then(r => r.stdout, () => "");
+		const inventory = id === "kimi" ? await promisify(execFile)(executable, ["provider", "list"], { cwd, env, timeout: 2500 }).then(r => r.stdout, () => "") : "";
 		for (const line of inventory.split("\n")) {
 			const match = /^(.+?)\s+type=\S+\s+models=\d+\s+source=(inline|env|oauth)\s*$/.exec(line);
 			if (match) routes.set(match[1].replace(/^managed:/, ""), match[2] === "oauth" ? "subscription" : "api-key");
@@ -66,7 +67,7 @@ async function probe(id: MultiExecutorId, executable: string, cwd: string, optio
 				if (!selector && session.models?.currentModelId !== model) row.access = "unsupported";
 				rows.push(row);
 				if (selector?.currentValue === model) row.efforts = configValues(thought?.options);
-				else if (selector?.id && Date.now() < deadline && isExternalModelId(model, "kimi")) {
+				else if (selector?.id && Date.now() < deadline && isExternalModelId(model, id)) {
 					// This changes only the disposable ACP session. Legacy set_model can change the CLI default.
 					try {
 						const response = await rpc.request<{ configOptions?: unknown }>("session/set_config_option",
@@ -75,7 +76,7 @@ async function probe(id: MultiExecutorId, executable: string, cwd: string, optio
 						if (current.some(v => v.id === selector.id && v.currentValue === model))
 							row.efforts = configValues(current.find(v => v.category === "thought_level")?.options);
 					} catch (error) {
-						const kind = classifyExternalError(error, "kimi");
+						const kind = classifyExternalError(error, id);
 						if (kind === "auth" || kind === "quota" || kind === "subscription") row.access = kind;
 					}
 				}

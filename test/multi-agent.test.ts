@@ -19,7 +19,8 @@ test("multi settings accept a DeepSeek controller and per-executor model and eff
 	assert.throws(() => parseMultiAgentSettings({ executors: { claude: { effort: "minimal" } } }), /思考强度无效/);
 	assert.deepEqual(parseMultiAgentSettings({ executors: { codex: { effort: "max" }, kimi: { model: "legacy,thinking" } } }),
 		{ executors: { codex: { effort: "max" }, kimi: { model: "legacy,thinking" } } });
-	assert.throws(() => parseMultiAgentSettings({ executors: { antigravity: {} } }), /未知的子 Agent/);
+	assert.equal(parseMultiAgentSettings({implementation:"antigravity"}).implementation,"antigravity");
+	assert.throws(() => parseMultiAgentSettings({ executors: { "acp-unregistered": {} } }), /未知的子 Agent/);
 	assert.throws(() => parseMultiAgentSettings({ executors: { codex: { model: "rm -rf /;" } } }), /模型名无效/);
 	assert.throws(() => parseMultiAgentSettings({ controller: { thinkingLevel: "huge" } }), /主控思考强度/);
 	assert.equal(sanitizeMultiAgentSettings({ executors: { codex: { model: "$(evil)" } } }), undefined);

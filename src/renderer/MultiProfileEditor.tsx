@@ -5,7 +5,7 @@ import {
 	ACCESS_LABELS,
 	TIERS,
 	multiResources,
-	recommend,
+	recommendRoles,
 	taskRoute,
 	type MultiCatalog,
 	type MultiResource,
@@ -23,7 +23,9 @@ import {
 import { useConfirmation } from "./ConfirmationDialog.tsx";
 import "./multi-profiles.css";
 
-const channels: Record<MultiExecutorId, string> = {
+import { externalExecutorDefinitions } from "../external-registry.ts";
+const channels: Record<string, string> = {
+	...Object.fromEntries(externalExecutorDefinitions.map(d => [d.id,d.label])),
 	"pi-model": "Pi",
 	codex: "Codex",
 	claude: "Claude Code",
@@ -38,7 +40,7 @@ type Role = (typeof roles)[number]["name"];
 const reviewPolicies = { always: "每次独立审查", important: "重要改动独立审查", "on-demand": "按需审查" };
 function label(row: MultiResource) {
 	return row.native === "kimi"
-		? row.id.slice(row.id.indexOf("/") + 1) + " · " + row.name.replace("Kimi Code · ", "")
+		? row.id.slice(row.id.indexOf("/") + 1) + " · " + row.name
 		: row.id + " · " + (row.native ? row.name : "Pi · " + row.channel.replace(/^desktop-/, ""));
 }
 function roleSelection(config: MultiAgentSettings, role: Role, resources: MultiResource[]) {
@@ -76,6 +78,7 @@ export function MultiProfileEditor({
 	const [dirty, setDirty] = useState(false),
 		[busy, setBusy] = useState(false),
 		[notice, setNotice] = useState("");
+	const [pendingDetection,setPendingDetection] = useState<boolean>();
 	const [catalog, setCatalog] = useState<MultiCatalog>(),
 		[revision, refresh] = useState(0),
 		[inspected, setInspected] = useState("");
@@ -83,6 +86,7 @@ export function MultiProfileEditor({
 		onDirty(dirty);
 	}, [dirty, onDirty]);
 	useEffect(() => {
+		if (!lib.autoDetect) { setCatalog(undefined); return; }
 		let live = true,
 			timer: ReturnType<typeof setTimeout>;
 		async function read(refreshNow: boolean) {
@@ -90,7 +94,7 @@ export function MultiProfileEditor({
 				const c = await window.pi.multiCatalog(refreshNow ? "refresh" : "auto");
 				if (!live) return;
 				setCatalog(c);
-				if (c.scan?.running) timer = setTimeout(() => void read(false), 800);
+				timer = setTimeout(() => void read(false), c.scan?.running ? 800 : 60000);
 			} catch (e) {
 				if (live) setNotice(String(e));
 			}
@@ -100,10 +104,11 @@ export function MultiProfileEditor({
 			live = false;
 			clearTimeout(timer);
 		};
-	}, [revision]);
+	}, [revision, lib.autoDetect]);
 	const rows = catalog ? multiResources(catalog) : [],
 		usable = rows.filter((r) => r.access === "confirmed");
-	const plans = TIERS.map((t) => catalog && recommend(catalog, t, lib));
+	const reports = TIERS.map(t => lib.autoDetect && catalog ? recommendRoles(catalog,t,lib) : undefined);
+	const plans = reports.map(r => r?.complete && !catalog?.scan?.running ? r.config : undefined);
 	const saved = lib.saved.find((p) => p.name === source);
 	const allowed =
 		draft.allowed ??
@@ -137,10 +142,12 @@ export function MultiProfileEditor({
 			!(await confirm({ title: "删除「" + action.name + "」？", confirmLabel: "删除", destructive: true }))
 		)
 			return;
+		if (action.type === "detection") setPendingDetection(action.enabled);
 		setBusy(true);
 		try {
 			const next = await window.pi.updateMultiProfile(action);
 			apply(next);
+			if (action.type === "detection") { setNotice(""); return; }
 			if (action.type === "rate") {
 				refresh((v) => v + 1);
 				return;
@@ -159,6 +166,7 @@ export function MultiProfileEditor({
 		} catch (e) {
 			setNotice(e instanceof Error ? e.message : String(e));
 		} finally {
+			setPendingDetection(undefined);
 			setBusy(false);
 		}
 	}
@@ -211,7 +219,16 @@ export function MultiProfileEditor({
 					</button>
 				)}
 			</header>
-			<div className="multi-presets">
+			<label className="multi-detection">
+				<input type="checkbox" role="switch" aria-label="自动识别本机模型" checked={pendingDetection ?? !!lib.autoDetect} disabled={busy}
+					onChange={e => void update({type:"detection",enabled:e.target.checked})} />
+				<strong>自动识别本机模型</strong>
+				<small>开启后使用本机账号发送简短核验请求，可能消耗额度。</small>
+			</label>
+			{lib.autoDetect && <small role="status">{!catalog ? "正在发现本机通道…" : catalog.scan?.running ?
+				`正在核验 ${catalog.scan.checked}/${catalog.scan.total}，方案将随结果更新` :
+				`检测完成，${usable.length} 条通道可用`}</small>}
+			{lib.autoDetect && <div className="multi-presets">
 				{TIERS.map((tier, i) => (
 					<div key={tier} className={active === tier ? "is-current" : ""}>
 						<button
@@ -223,9 +240,16 @@ export function MultiProfileEditor({
 							{tier}
 						</button>
 						<small>{["优先能力", "兼顾能力与成本", "优先低成本"][i]}</small>
+						{reports[i] && <details><summary>查看角色与依据</summary>
+							{reports[i].roles.map(r => <p key={r.role}><strong>{r.role}</strong> {r.row ?
+								<>{label(r.row)} · {r.effort ?? "通道默认"}<br/>{r.reason}</> :
+								catalog?.scan?.running ? "正在核验候选通道" : r.reason}</p>)}
+						</details>}
 					</div>
 				))}
-			</div>
+			</div>}
+			{lib.autoDetect && catalog && !catalog.scan?.running && reports[0]?.roles.filter(r => !r.row).map(r =>
+				<p className="multi-missing" key={r.role}>{r.reason}</p>)}
 			<div className="multi-editor">
 				<div className="multi-editor-title">
 					<h4>角色配置</h4>
@@ -237,14 +261,14 @@ export function MultiProfileEditor({
 							if (dirty && !(await confirm({ title: "放弃未保存的方案更改？", confirmLabel: "切换草稿" }))) return;
 							const item = lib.saved.find((s) => s.name === title),
 								i = TIERS.findIndex((t) => t === title);
-							load(item?.config ?? plans[i] ?? settings.multiAgent ?? {}, title, !!item);
+							load(item?.config ?? reports[i]?.config ?? settings.multiAgent ?? {}, title, !!item);
 						}}
 					>
 						{[...new Set([active, ...TIERS, ...lib.saved.map((s) => s.name), source])].map((n) => (
 							<option
 								key={n}
 								disabled={
-									TIERS.includes(n as (typeof TIERS)[number]) && !plans[TIERS.indexOf(n as (typeof TIERS)[number])]
+									TIERS.includes(n as (typeof TIERS)[number]) && !reports[TIERS.indexOf(n as (typeof TIERS)[number])]?.roles.some(r => r.row)
 								}
 							>
 								{n}
@@ -333,7 +357,7 @@ export function MultiProfileEditor({
 					<button
 						type="button"
 						className="primary-button"
-						disabled={busy || !canSave}
+						disabled={busy || !canSave || (!!lib.autoDetect && !reports[0]?.complete)}
 						onClick={() => void update({ type: "saveAndApply", name, config: draft })}
 					>
 						保存并应用
@@ -452,12 +476,13 @@ export function MultiProfileEditor({
 					<button
 						type="button"
 						className="cc-mini-btn"
-						disabled={busy || catalog?.scan?.running}
+						disabled={busy || !lib.autoDetect || catalog?.scan?.running}
 						onClick={() => refresh((v) => v + 1)}
 					>
 						刷新清单
 					</button>
-					<small>新增和过期通道会自动发送简短请求核验。</small>
+					<small>{lib.autoDetect ? "新增和过期通道会自动发送简短请求核验。" : "自动识别已关闭。"}</small>
+					{catalog?.sources.filter(s => s.issue).map(s => <small key={s.id}>{channels[s.id]} · {s.issue}</small>)}
 					<select aria-label="模型资源" value={inspected} onChange={(e) => setInspected(e.target.value)}>
 						<option value="">查看模型权限和成本</option>
 						{rows.map((r) => (
@@ -522,34 +547,6 @@ export function MultiProfileEditor({
 							))}
 						</>
 					)}
-				</details>
-				<details>
-					<summary>三档分配依据</summary>
-					{TIERS.map((t, i) => (
-						<div key={t}>
-							<strong>{t}</strong>
-							<p>
-								{plans[i]
-									? roles
-											.map(({ name: r }) => {
-												const m = roleSelection(plans[i]!, r, rows);
-												return r + " " + (m.row ? label(m.row) : "默认") + " · " + (m.effort ?? "默认");
-											})
-											.join("；")
-									: "等待可用模型"}
-								。
-							</p>
-							<small>
-								{
-									[
-										"优先能力标记和主控推理深度，优先独立通道审查。",
-										"主控保留能力较强的模型，实现优先成功记录和默认通道。",
-										"优先已有订阅或已知低成本，串行实现，按需审查。",
-									][i]
-								}
-							</small>
-						</div>
-					))}
 				</details>
 				{saved && (
 					<details>

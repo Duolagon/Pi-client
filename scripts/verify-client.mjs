@@ -2096,7 +2096,10 @@ try {
 	await page.locator(".cc-dock-header .cc-ultracode-badge").waitFor({ state: "detached" });
 	checks.push("the ultracode keyword glows while typed, runs only its own turn, marks that prompt, and a standing ultracode conversation shows a dock badge");
 
-	await page.evaluate(() => window.pi.externalAgents.configure({ id: "claude", enabled: false }));
+	await page.evaluate(async () => {
+		for (const {id} of await window.pi.externalAgents.executors())
+			if (id !== "kimi" && id !== "codex") await window.pi.externalAgents.configure({id,enabled:false});
+	});
 	const multiDialog = page.getByRole("dialog", { name: "设置与模型连接", exact: true });
 	const multiSettingsGroup = multiDialog.getByRole("region", { name: "Multi 协作方案", exact: true });
 	const openMultiSettings = async () => {
@@ -2119,6 +2122,17 @@ try {
 	await selectValue(selectControl("思考强度"), "low");
 	await until(async () => (await snapshot()).state?.thinkingLevel === "low", "the baseline conversation effort");
 	await openMultiSettings();
+	const detection = multiDialog.getByRole("switch",{name:"自动识别本机模型"});
+	assert.equal(await detection.isChecked(),false);
+	assert.deepEqual(await page.evaluate(() => window.pi.multiCatalog("auto")), {controllers:[],sources:[]});
+	await detection.click();
+	for (const tier of ["极致","性价比","平民"]) {
+		await multiDialog.getByRole("button",{name:"应用"+tier,exact:true}).click();
+		await until(async()=>(await snapshot()).settings.multiProfiles?.active===tier,"applying "+tier);
+		const preset = (await snapshot()).settings.multiAgent;
+		assert.ok(preset.controller?.model && preset.executors?.[preset.implementation]?.model && preset.reviewer?.model);
+	}
+	checks.push("opt-in inventory is off on a new profile and all three verified plans apply their three roles");
 	await roleModel("主控").selectOption(route("desktop-demo-2"));
 	await roleEffort("主控").selectOption("high");
 	await roleModel("实现").selectOption(route("desktop-demo-1"));
@@ -2182,7 +2196,8 @@ try {
 	await until(async()=>(await snapshot()).settings.multiProfiles.active==="极致","undoing a profile change");
 	await closeMultiSettings();
 	checks.push("native model discovery, one-click recommended profiles, custom roles and saved profile switching with undo");
-
+	assert.equal(await page.evaluate(() => window.pi.verifyMultiResource(JSON.stringify(["native","kimi","kimi-k3"]))), "subscription");
+	checks.push("a completed native turn returning a subscription error fails model verification");
 
 	await page.evaluate(
 		(proj) => window.pi.permissions.upsert({ id: "e2e-allow-wf", scope: "project", project: proj, action: "allow", tool: "WorkflowRun" }),

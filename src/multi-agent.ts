@@ -1,3 +1,4 @@
+import { externalExecutorDefinition } from "./external-registry.ts";
 import { isExternalModelId } from "./external-model-options.ts";
 import { MULTI_EXECUTORS, type MultiAgentSettings, type MultiExecutorId, type ThinkingLevel } from "./shared.ts";
 
@@ -5,7 +6,7 @@ export const CODEX_CONTROLLER = "desktop-codex-cli";
 const THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 const EFFORT = /^[a-z][a-z0-9_-]{0,31}$/;
 /** Suggested native values. Codex and Kimi validate against their model's advertised options. */
-export const EXECUTOR_EFFORTS: Record<MultiExecutorId, readonly string[] | undefined> = {
+export const EXECUTOR_EFFORTS: Partial<Record<MultiExecutorId, readonly string[]>> = {
 	"pi-model": THINKING_LEVELS,
 	codex: ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
 	claude: ["low", "medium", "high", "xhigh", "max"],
@@ -93,7 +94,7 @@ export function parseMultiAgentSettings(value: unknown): MultiAgentSettings {
 		if (!input.reviewer || typeof input.reviewer !== "object") throw new Error("审查配置无效。");
 		const { executor, model, effort } = input.reviewer as Record<string, unknown>;
 		const id = executorId(executor);
-		if (id === "kimi") throw new Error("Kimi 不支持只读审查。");
+		if (id !== "pi-model" && !externalExecutorDefinition(id)?.capabilities.readOnly) throw new Error(`${id} 不支持只读审查。`);
 		const values = parseMultiAgentSettings({ executors: { [id]: { model, effort } } }).executors?.[id];
 		result.reviewer = { executor: id, ...values };
 	}
@@ -111,7 +112,7 @@ export function sanitizeMultiAgentSettings(value: unknown): MultiAgentSettings |
 	} catch { return undefined; }
 }
 
-const EXECUTOR_TEXT: Record<MultiExecutorId, string> = {
+const EXECUTOR_TEXT: Partial<Record<MultiExecutorId, string>> = {
 	"pi-model": "Pi: runs the selected registered provider and model in an isolated implementation or read-only review task",
 	codex: "codex (OpenAI Codex CLI): strong at focused implementation, refactors and test fixing",
 	claude: "claude (Claude Code): strong at reading large codebases, planning and careful multi-file edits; it also runs read-only Explore/Plan work",
@@ -143,7 +144,7 @@ export function multiTierPromptSection(settings: MultiAgentSettings | undefined,
 		for (const id of available) {
 			const pinned = settings?.executors?.[id];
 			const detail = pinned?.model || pinned?.effort ? ` (model ${pinned.model ?? "its default"}, effort ${pinned.effort ?? "its default"}, set by the user)` : "";
-			lines.push(`- ${EXECUTOR_TEXT[id]}${detail}`);
+			lines.push(`- ${EXECUTOR_TEXT[id] ?? id}${detail}`);
 		}
 	} else {
 		lines.push("No external executor is installed and enabled right now. Tell the user, and do the work with local Pi subagents (set `executor` to pi) or yourself.");

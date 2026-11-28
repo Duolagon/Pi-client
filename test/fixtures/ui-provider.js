@@ -44,7 +44,11 @@ export default function uiProvider(pi) {
 				return slow.provider.streamSimple(model, context, streamOptions);
 			}
 			let response;
-			if (prompt.startsWith("验证 multi 主控")) {
+			if (prompt.startsWith("Do not use tools. Return one JSON object with receipt, plan, code, review.")) {
+				const receipt = /receipt is (PI-[a-f0-9]+)/.exec(prompt)[1];
+				const n = Number(/an array of length (\d+)/.exec(prompt)[1]);
+				response = fauxAssistantMessage(JSON.stringify({ receipt, plan: "CBA", code: n % 2 ? n + 1 : 2 * n + 2, review: n }));
+			} else if (prompt.startsWith("验证 multi 主控")) {
 				const system = [context.systemPrompt, ...context.messages.filter((message) => message.role === "system")
 					.flatMap((message) => [message.content, ...Object.values(message.sections ?? {})])].join("\n");
 				const tier = [...system.matchAll(/# Orchestration \((\w+) tier\)/g)].at(-1)?.[1];

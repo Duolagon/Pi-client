@@ -68,6 +68,10 @@ line.on("line", (raw) => {
 	prompt = message;
 	turns++;
 	const request = message.params.prompt[0].text;
+	if (request.startsWith("Do not use tools. Return one JSON object with receipt, plan, code, review.")) {
+		text("Your subscription does not include Kimi Code.");
+		return finish();
+	}
 	if (request === "auto-mode") { update({ sessionUpdate: "current_mode_update", currentModeId: "auto" }); return; }
 	if (request === "malformed") { update({ sessionUpdate: "tool_call", title: "Bash" }); return; }
 	if (request === "wrong-session") {
