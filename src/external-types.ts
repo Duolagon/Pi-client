@@ -54,6 +54,8 @@ export interface ExternalSessionOptions {
 	cwd: string;
 	env: NodeJS.ProcessEnv;
 	resumeSessionId?: string;
+	/** Independent Pi reviews operate on the supplied checkpoint patch only. */
+	patchOnly?: boolean;
 	policy: RuntimePermissionPolicy;
 	/** The host resolved trust for the original project, including runs in its Worktree. */
 	projectTrusted?: boolean;

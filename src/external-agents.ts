@@ -664,6 +664,7 @@ export class ExternalAgents {
 			if (!runtime.session) runtime.session = await adapter.open({
 				model, effort,
 				executable: executor.executable, cwd: task.workingDirectory, env, resumeSessionId: task.nativeSessionId,
+				...(task.executor === "pi-model" && task.reviewOf ? { patchOnly: true } : {}),
 				policy: this.policyFor(record), helperPath: this.options.claudeHelperPath, nodeExecutable: this.options.nodeExecutable,
 				projectTrusted: this.options.isProjectTrusted(task.project),
 				maxBudgetUsd: budget?.maxBudgetUsd,

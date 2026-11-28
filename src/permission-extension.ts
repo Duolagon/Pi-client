@@ -17,7 +17,7 @@ import { connectionDefaults, connectionMode } from "./model-connections.ts";
 import { providerModels } from "./provider-presets.ts";
 import { BALANCE_PROVIDER_NAMES, balanceFor, fetchBalance, formatBalance, validBalanceTarget } from "./provider-balance.ts";
 import { evaluatePermission, loadRuntimePermissionPolicy, observedWorkspaceReadPath, redactSearchOutput } from "./permission-policy.ts";
-import type { RuntimePermissionPolicy } from "./permission-types.ts";
+import { piWorkerReadTools, piWorkerWriteTools, type RuntimePermissionPolicy } from "./permission-types.ts";
 import { isStatusOnlyRequest } from "./remote-operation.ts";
 import { formatWebSearchResults, injectDeepSeekBuiltinSearch, isDeepSeekModel, searchWithDeepSeekApi } from "./web-search.ts";
 import { planRelativePath } from "./plan-path.ts";
@@ -1413,7 +1413,8 @@ export default function permissions(pi: ExtensionAPI) {
 		try {
 			const worker = process.env.PI_DESKTOP_MODEL_WORKER;
 			if (worker) {
-				if (worker === "review" || !["bash","read","write","edit","grep","find","ls"].includes(event.toolName)) return {block:true,reason:"此工具未向该角色开放。"};
+				const allowed = worker === "write" ? piWorkerWriteTools : worker === "read" ? piWorkerReadTools : [];
+				if (!allowed.includes(event.toolName)) return {block:true,reason:"此工具未向该角色开放。"};
 				if (!await ctx.ui.confirm(event.toolName, JSON.stringify({toolName:event.toolName,input:event.input}))) return {block:true,reason:"宿主未批准此操作。"};
 			}
 			if (forkChild && (event.toolName === "Agent" || event.toolName === "SendMessage" || event.toolName === "AgentSend")) {

@@ -63,3 +63,6 @@ export interface PermissionDecision {
 	/** Known remote mutation, even when the current mode allows it without a prompt. */
 	remoteMutation?: true;
 }
+
+export const piWorkerReadTools: readonly string[] = ["read", "ls", "grep", "find"];
+export const piWorkerWriteTools: readonly string[] = [...piWorkerReadTools, "write", "edit", "bash"];

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { RpcSessionState } from "@earendil-works/pi-coding-agent";
 import type { ExternalAdapter, ExternalSessionOptions, ExternalTurnResult } from "./external-types.ts";
 import { AgentProcess } from "./rpc.ts";
+import { piWorkerReadTools } from "./permission-types.ts";
 import { buildSeatbeltProfile, probeSeatbeltSupport, resolveGitWorktreeWritablePaths } from "./sandbox.ts";
 
 /** Run registered Pi models inside the same checkpoint and notification lifecycle as CLI tasks. */
@@ -44,10 +45,11 @@ export class PiModelAdapter implements ExternalAdapter {
 			const readOnly = options.policy.mode === "read" || options.policy.mode === "plan";
 			const env = this.options.environment();
 			env.PI_DESKTOP_CHILD = "1";
-			env.PI_DESKTOP_MODEL_WORKER = readOnly ? "review" : "write";
+			env.PI_DESKTOP_MODEL_WORKER = options.patchOnly ? "review" : readOnly ? "read" : "write";
 			env.PI_DESKTOP_POLICY_FILE = join(scratch, "permissions.json");
 			await writeFile(env.PI_DESKTOP_POLICY_FILE, JSON.stringify(options.policy), { mode: 0o600 });
-			const tools = ["read", "ls", "grep", "find", "write", "edit"];
+			const tools = [...piWorkerReadTools];
+			if (!readOnly) tools.push("write", "edit");
 			if (!readOnly && (await probeSeatbeltSupport()).supported) {
 				env.PI_DESKTOP_SANDBOX_PROFILE = join(scratch, "sandbox.sb");
 				await writeFile(
@@ -80,7 +82,7 @@ export class PiModelAdapter implements ExternalAdapter {
 						: []),
 					"--extension",
 					this.options.extension,
-					...(readOnly ? ["--no-tools"] : ["--tools", tools.join(",")]),
+					...(options.patchOnly ? ["--no-tools"] : ["--tools", tools.join(",")]),
 					"--provider",
 					provider,
 					"--model",
