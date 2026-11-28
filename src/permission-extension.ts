@@ -1,3 +1,5 @@
+import { nativeControllerProvider } from "./multi-controller-provider.ts";
+import { CODEX_CONTROLLER } from "./multi-agent.ts";
 import { memoryLimit, projectMemoryContext, projectMemoryHeading, projectReferenceContext, userMemoryContext } from "./project-memory.ts";
 import { staleTodoReminder } from "./todo-reminder.ts";
 import { isDesktopWorkspaceContext, wrapDesktopWorkspaceContext } from "./file-references.ts";
@@ -1193,10 +1195,18 @@ export default function permissions(pi: ExtensionAPI) {
 		const current = ctx.model;
 		if (!current) return;
 		const ref = controller.model;
+		if (ref?.provider === CODEX_CONTROLLER)
+			pi.registerProvider(CODEX_CONTROLLER, nativeControllerProvider(ref.id, controller.nativeEffort, callHost));
 		if (ref && !sameModel(current, ref)) {
 			const target = ctx.modelRegistry.find(ref.provider, ref.id);
-			if (!target || !await switchTemporarily(current, target))
+			if (!target || !await switchTemporarily(current, target)) {
+				if (ref.provider === CODEX_CONTROLLER) {
+					ctx.ui.notify("无法启动指定的 Codex 主控。", "error");
+					ctx.abort();
+					return;
+				}
 				ctx.ui.notify(`Multi 主控模型 ${ref.provider}/${ref.id} 当前不可用，本轮继续使用 ${current.name || current.id}。`, "warning");
+			}
 		}
 		const level = controller.thinkingLevel;
 		const thinking = pi.getThinkingLevel();
@@ -1213,8 +1223,10 @@ export default function permissions(pi: ExtensionAPI) {
 			temporaryModel = undefined;
 			if (!prior || !sameModel(ctx.model, prior.target)) return;
 			const origin = ctx.modelRegistry.find(prior.origin.provider, prior.origin.id);
-			if (origin && (sameModel(ctx.model, origin) || await pi.setModel(origin).catch(() => false)) && prior.thinking !== undefined)
-				pi.setThinkingLevel(prior.thinking);
+			if (origin && (sameModel(ctx.model, origin) || await pi.setModel(origin).catch(() => false))) {
+				if (prior.thinking !== undefined) pi.setThinkingLevel(prior.thinking);
+				if (prior.target.provider === CODEX_CONTROLLER && origin.provider !== CODEX_CONTROLLER) pi.unregisterProvider(CODEX_CONTROLLER);
+			}
 		});
 	}
 	if (escalationFile || escalations.length) {

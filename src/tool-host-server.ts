@@ -32,6 +32,7 @@ export interface HookBridgeRequest {
 
 export interface ToolHostServerOptions {
 	handle: (request: DesktopToolInvocation, context: ToolHostContext) => Promise<unknown>;
+	handleController?: (body: {model: string; effort?: string; transcript: string}, conversationId: string, signal: AbortSignal) => Promise<unknown>;
 	handleHook?: (request: HookBridgeRequest, context: ToolHostContext) => Promise<unknown>;
 	handlePlanExit?: (
 		request: { title?: string; plan?: string; toolCallId: string },
@@ -104,7 +105,7 @@ export class ToolHostServer {
 		if (this.closed) return reply(503, { ok: false, error: "Tool host is closed" });
 		if (request.headers.origin !== undefined || request.headers.host !== new URL(this.baseUrl!).host)
 			return reply(403, { ok: false, error: "Browser requests are not allowed" });
-		if (request.method !== "POST" || (request.url !== "/invoke" && request.url !== "/hook" && request.url !== "/plan-exit"))
+		if (request.method !== "POST" || (request.url !== "/invoke" && request.url !== "/hook" && request.url !== "/plan-exit" && request.url !== "/multi-controller"))
 			return reply(404, { ok: false, error: "Not found" });
 		if (request.headers["content-type"]?.split(";")[0].trim() !== "application/json")
 			return reply(415, { ok: false, error: "Expected application/json" });
@@ -141,6 +142,13 @@ export class ToolHostServer {
 			}
 			if (controller.signal.aborted || this.owners.get(known) !== conversationId) return;
 			const parsedBody: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+			if (request.url === "/multi-controller") {
+				const body = parsedBody as Record<string, unknown> | null;
+				if (!this.options.handleController || !body || typeof body.model !== "string" || typeof body.transcript !== "string" ||
+					(body.effort !== undefined && typeof body.effort !== "string")) return reply(400, {ok:false, error:"Invalid controller request"});
+				const data = await this.options.handleController({model:body.model, effort:body.effort as string | undefined, transcript:body.transcript}, conversationId, controller.signal);
+				return reply(200, {ok:true,data});
+			}
 			if (request.url === "/hook") {
 				const rec = parsedBody && typeof parsedBody === "object" && !Array.isArray(parsedBody) ? (parsedBody as Record<string, unknown>) : null;
 				const phase = rec?.phase;

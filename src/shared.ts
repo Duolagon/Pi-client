@@ -269,7 +269,7 @@ export interface MultiAgentSettings {
 	allowed?: MultiExecutorId[];
 	/** Ordered alternatives when the preferred executor is unavailable before launch. */
 	fallbacks?: MultiExecutorId[];
-	controller?: { model?: { provider: string; id: string }; thinkingLevel?: ThinkingLevel };
+	controller?: { model?: { provider: string; id: string }; thinkingLevel?: ThinkingLevel; nativeEffort?: string };
 	executors?: Partial<Record<MultiExecutorId, { model?: string; effort?: string }>>;
 }
 export interface ConversationMetaPatch {
@@ -808,7 +808,8 @@ export interface DesktopWorkflowAPI {
 }
 export interface DesktopAPI {
 	externalAgents: DesktopExternalAgentsAPI;
-	multiCatalog(): Promise<import("./multi-profiles.ts").MultiCatalog>;
+	multiCatalog(mode?: "auto" | "refresh"): Promise<import("./multi-profiles.ts").MultiCatalog>;
+	verifyMultiResource(key: string): Promise<import("./multi-profiles.ts").ModelAccess>;
 	updateMultiProfile(action: import("./multi-profiles.ts").ProfileAction): Promise<Snapshot>;
 	agents: DesktopAgentsAPI;
 	mcp: DesktopMcpAPI;

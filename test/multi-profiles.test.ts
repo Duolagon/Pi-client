@@ -35,7 +35,8 @@ test("three profiles use reachable role-specific routes and model-specific effor
 	validateProfileResources(extreme, catalog);
 	const cheap = recommend(catalog, "平民", { saved: [], ratings: { [ratingKey("codex", "implementation")]: { cost: "low" } } })!;
 	assert.equal(cheap.implementation, "codex");
-	assert.equal(cheap.controller?.thinkingLevel, "off");
+	assert.equal(cheap.controller?.model?.id, "planner-pro");
+	assert.equal(cheap.controller?.thinkingLevel, "low");
 	assert.equal(cheap.reviewPolicy, "on-demand");
 	assert.throws(() => validateProfileResources({ executors: { kimi: { model: "kimi-code/k3" } } }, catalog), /无模型权限/);
 	assert.throws(() => validateProfileResources({ reviewer: { executor: "codex", model: "implementation", effort: "max" } }, catalog), /不支持/);
@@ -83,4 +84,50 @@ test("Kimi discovery reads model-dependent efforts in an isolated ACP session wh
 		["kimi-default", ["low"]], ["kimi-k3", ["low", "high"]],
 	]);
 	assert.ok(result.find(s => s.id === "claude")?.issue);
+});
+
+test("a usable native controller competes with Pi and retains native effort through save and apply", () => {
+	const catalogWithLogin = structuredClone(catalog);
+	catalogWithLogin.sources[1].models.push({id:"gpt-6.2-astra", access:"listed", controller:true, billing:"subscription", efforts:["low","high","ultra"]});
+	const plan = recommend(catalogWithLogin, "极致", loadLibrary())!;
+	assert.deepEqual(plan.controller,{model:{provider:"desktop-codex-cli",id:"gpt-6.2-astra"},nativeEffort:"ultra"});
+	validateProfileResources(plan,catalogWithLogin);
+	const saved = editProfile({},loadLibrary(),{type:"saveAndApply",name:"原生主控",config:plan});
+	assert.deepEqual(loadLibrary(saved.library).saved[0].config.controller,plan.controller);
+	catalogWithLogin.sources[1].models.at(-1)!.access = "auth";
+	assert.throws(() => validateProfileResources(plan,catalogWithLogin),/不可用/);
+	assert.equal(recommend(catalogWithLogin,"极致",loadLibrary())?.controller?.model?.id,"planner-pro");
+});
+
+test("automatic inventory shares probes, skips cached or signed-out routes, and updates recommendations", async () => {
+	const {MultiScan} = await import("../src/multi-scan.ts");
+	const scan = new MultiScan();
+	const evidence: NonNullable<MultiCatalog["observations"]> = {};
+	const seen: string[] = [];
+	let discoveries = 0;
+	let finish!: () => void;
+	const gate = new Promise<void>(resolve => { finish = resolve; });
+	const scanCatalog = (refresh = false) => scan.catalog("workspace", refresh, async () => {
+		discoveries++;
+		return catalog;
+	}, async row => {
+		seen.push(row.key);
+		await gate;
+		evidence[row.key] = {access:"confirmed",at:Date.now()};
+	}, () => evidence);
+	const [first, second] = await Promise.all([scanCatalog(),scanCatalog(true)]);
+	assert.equal(first.scan.running,true);
+	assert.equal(second.scan.total,6);
+	assert.equal(discoveries,1);
+	assert.equal(seen.length,2);
+	assert.equal(recommend(first,"极致",loadLibrary()),undefined);
+	finish();
+	let latest = await scanCatalog();
+	while (latest.scan.running) { await new Promise(resolve => setImmediate(resolve)); latest = await scanCatalog(); }
+	assert.equal(latest.scan.checked,6);
+	assert.equal(new Set(seen).size,3);
+	assert.ok(recommend(latest,"极致",loadLibrary()));
+	await scanCatalog(true);
+	assert.equal(seen.length,3);
+	scan.close();
 });

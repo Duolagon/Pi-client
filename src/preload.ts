@@ -8,7 +8,8 @@ function listen<T>(channel: string, listener: (event: T) => void): () => void {
 }
 
 const api: DesktopAPI = {
-	multiCatalog: () => ipcRenderer.invoke("pi:multi:catalog"),
+	multiCatalog: mode => ipcRenderer.invoke("pi:multi:catalog", mode),
+	verifyMultiResource: key => ipcRenderer.invoke("pi:multi:verify", key),
 	updateMultiProfile: (action) => ipcRenderer.invoke("pi:multi:profile", action),
 	externalAgents: {
 		executors: (options) => ipcRenderer.invoke("pi:external:executors", options),

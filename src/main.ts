@@ -387,7 +387,8 @@ function installHandlers() {
 			window.focus();
 		});
 	});
-	handle("pi:multi:catalog", () => service.multiCatalog());
+	handle("pi:multi:catalog", mode => service.multiCatalog(mode === "auto" || mode === "refresh" ? mode : undefined));
+	handle("pi:multi:verify", key => service.verifyMultiResource(String(key)));
 	handle("pi:multi:profile", (action) => service.updateMultiProfile(action as import("./multi-profiles.ts").ProfileAction));
 	handle("pi:snapshot", () => service.snapshot());
 	handle("pi:open-project", async () => {

@@ -61,7 +61,8 @@ class CodexSession implements ExternalSession {
 		this.readOnly = options.policy.mode === "read" || options.policy.mode === "plan";
 		this.rpc = new JsonLineProcess({
 			executable: options.executable,
-			args: ["app-server", "--listen", "stdio://", "--disable", "multi_agent", "--strict-config"],
+			args: ["app-server", "--listen", "stdio://", "--disable", "multi_agent", "--strict-config",
+				...(this.readOnly ? ["-c", "features.apps=false", "-c", "features.plugins=false", "-c", "features.hooks=false"] : [])],
 			cwd: options.cwd, env: options.env,
 			onNotification: (method, params) => this.notification(method, object(params ?? {})),
 			onRequest: (method, params, id) => this.request(method, object(params ?? {}), id),
@@ -72,10 +73,13 @@ class CodexSession implements ExternalSession {
 	async initialize(): Promise<void> {
 		await this.rpc.request("initialize", { clientInfo: { name: "pi_desktop", title: "Pi Desktop", version: "0.1.0" }, capabilities: { experimentalApi: false } });
 		await this.rpc.notify("initialized", {});
+		// Disable user MCP servers in this thread only. Some CLI versions list disabled servers as well.
+		const config = this.readOnly ? await this.rpc.request<{config?: {mcp_servers?: Record<string, unknown>}}>("config/read", {includeLayers:false}).catch(() => undefined) : undefined;
+		const servers = Object.fromEntries(Object.keys(config?.config?.mcp_servers ?? {}).map(name => [name,{enabled:false}]));
 		const parameters = {
 			cwd: this.options.cwd, approvalPolicy: "untrusted", approvalsReviewer: "user",
 			sandbox: this.readOnly ? "read-only" : "workspace-write",
-			config: { "features.multi_agent": false },
+			config: { "features.multi_agent": false, ...(this.readOnly ? {mcp_servers:servers} : {}) },
 			...(this.options.model ? { model: this.options.model } : {}),
 		};
 		const response = await this.rpc.request<RecordValue>(this.options.resumeSessionId ? "thread/resume" : "thread/start", {
@@ -95,7 +99,7 @@ class CodexSession implements ExternalSession {
 		this.options.onEvent({ type: "session", sessionId: id });
 		if (this.readOnly) {
 			const servers = await this.rpc.request<RecordValue>("mcpServerStatus/list", { threadId: id, limit: 100 });
-			if (!Array.isArray(servers.data) || servers.data.length || servers.nextCursor)
+			if (!Array.isArray(servers.data) || servers.data.some(entry => object(entry).runtimeStatus !== "disabled") || servers.nextCursor)
 				throw new Error("unsupported_policy: read-only Codex tasks require a native configuration without MCP servers");
 		}
 	}

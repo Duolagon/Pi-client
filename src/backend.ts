@@ -1,6 +1,11 @@
+import { MultiScan } from "./multi-scan.ts";
+import { probePiRoute } from "./multi-pi-probe.ts";
+import { classifyExternalError } from "./external-errors.ts";
+import { runCodexController } from "./multi-codex-controller.ts";
+import { CODEX_CONTROLLER } from "./multi-agent.ts";
 import type { Api, Model as PiNativeModel } from "@earendil-works/pi-ai";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
-import { editProfile, loadLibrary, validateProfileResources, type ProfileAction } from "./multi-profiles.ts";
+import { editProfile, loadLibrary, multiResources, ratingKey, validateProfileResources, type MultiCatalog, type MultiResource, type ModelAccess, type ProfileAction } from "./multi-profiles.ts";
 import { discoverMultiSources, recentModelAccess } from "./multi-discovery.ts";
 import { draftPrompt, mergeDrafts, type ComposerDraft, type Prompt } from "./composer-draft.ts";
 import { QueuedPrompts, type NativeQueue } from "./queued-prompts.ts";
@@ -472,6 +477,10 @@ export class DesktopService {
 	private searchAbort?: AbortController;
 	private readonly usage = new UsageStatsCollector();
 	private connectionCheck?: { agent: AgentProcess; cancel: (error: Error) => void };
+	private readonly multiScan = new MultiScan();
+	private multiCheckGeneration = 0;
+	private readonly multiChecks = new Map<string, Promise<ModelAccess>>();
+	private readonly stopMultiChecks = new AbortController();
 	private connectionTestOperation: Promise<void> = Promise.resolve();
 	private grailListeners = new Set<(event: GrailEvent) => void>();
 	private grailRuns = new Map<string, GrailRun>();
@@ -573,6 +582,15 @@ export class DesktopService {
 				const decision = await evaluatePermission(this.permissionPolicy(context.conversationId), { toolName: request.tool, input: request.input });
 				if (decision.action === "deny") throw new Error(decision.reason);
 				return this.modelTool(request, context);
+			},
+			handleController: async (body, owner, signal) => {
+				const route = this.multiSettingsFor(owner)?.controller;
+				if (this.rootConversationId(owner, false) !== owner || this.effectiveTier(owner) !== "multi" || route?.model?.provider !== CODEX_CONTROLLER ||
+					route.model.id !== body.model || route.nativeEffort !== body.effort) throw new Error("此主控配置已变更。");
+				const exe = (await this.external.executors()).find(x => x.id === "codex" && x.available && x.enabled);
+				if (!exe?.executable) throw new Error("Codex CLI 不可用。");
+				return runCodexController(exe.executable, body.model, body.effort, body.transcript,
+					{...process.env, ...this.options.env, ...networkEnvironment(this.store.settings)}, signal);
 			},
 			handleHook: async (request, context) => {
 				if (request.phase === "max_turns") {
@@ -2076,6 +2094,7 @@ export class DesktopService {
 				conversation.codingTier = patch.codingTier === "standard" ? undefined : patch.codingTier;
 				if (runtime && !on) runtime.turnTier = undefined;
 				if (runtime && !runtime.runningTier) await this.writeCodingTier(runtime);
+				if (patch.codingTier === "multi") void this.multiCatalog("auto").catch(() => {});
 			}
 			await this.persist();
 			return this.buildSnapshot();
@@ -3160,7 +3179,8 @@ export class DesktopService {
 				const available = await this.multiExecutorsAvailable();
 				const history = this.external.list();
 				const executor = choices.find(id => {
-					const access = recentModelAccess(history, id, settings.executors?.[id]?.model);
+					const model = settings.executors?.[id]?.model;
+					const access = recentModelAccess(history, id, model, model ? this.store.settings.multiProfiles?.observations?.[ratingKey(id, model)] : undefined);
 					return available.includes(id) && (!access || access === "confirmed");
 				});
 				if (!executor) throw new Error("方案的实现执行器不可用，请调整 multi 配置。");
@@ -3441,15 +3461,93 @@ export class DesktopService {
 
 	subscribeExternal(listener: (event: ExternalEvent) => void): () => void { return this.external.subscribe(listener); }
 	externalExecutors(options?: { verifyCompatibility?: boolean }) { return this.external.executors(options); }
-	async multiCatalog() {
+	async multiCatalog(mode?: "auto" | "refresh"): Promise<MultiCatalog> {
+		if (!mode) return this.readMultiCatalog();
+		return this.multiScan.catalog(this.active()?.id ?? "", mode === "refresh", () => this.readMultiCatalog(),
+			(row, signal) => this.checkMultiResource(row, signal), () => this.store.settings.multiProfiles?.observations);
+	}
+
+	private async readMultiCatalog(): Promise<MultiCatalog> {
 		const active = this.active();
-		const controllers = active ? this.runtimes.get(active.id)?.models ?? [] : [];
+		const runtime = active ? await this.ensureRuntime(active).catch(() => undefined) : undefined;
+		const controllers = runtime?.models ?? [];
 		const runtimeDir = this.options.runtimeDir ?? (this.options.entry ? dirname(dirname(dirname(this.options.entry))) : this.options.dataDir);
 		const sources = await discoverMultiSources(await this.external.executors(), this.external.list(), {
 			env: { ...process.env, ...this.options.env, ...networkEnvironment(this.store.settings) },
 			nodeExecutable: this.options.executable, helperPath: this.options.claudeHelperPath ?? join(runtimeDir, "external-claude-helper.mjs"),
 		});
-		return { controllers, sources };
+		return { controllers: controllers.filter(m => m.provider !== CODEX_CONTROLLER), sources, observations: this.store.settings.multiProfiles?.observations };
+	}
+
+	/** Manual recheck shares a pending automatic request for this exact route. */
+	async verifyMultiResource(key: string): Promise<ModelAccess> {
+		const row = multiResources(await this.multiCatalog()).find(r => r.key === key);
+		if (!row) throw new Error("此通道已不在本机清单中。");
+		return this.checkMultiResource(row, this.stopMultiChecks.signal);
+	}
+
+	private checkMultiResource(row: MultiResource, signal: AbortSignal) {
+		const generation = this.multiCheckGeneration;
+		const key = generation + ":" + row.key;
+		let operation = this.multiChecks.get(key);
+		if (!operation) {
+			operation = this.probeMultiResource(row, generation, AbortSignal.any([signal, this.stopMultiChecks.signal, AbortSignal.timeout(90000)]))
+				.finally(() => this.multiChecks.delete(key));
+			this.multiChecks.set(key, operation);
+		}
+		return operation;
+	}
+
+	private async probeMultiResource(row: MultiResource, generation: number, signal: AbortSignal): Promise<ModelAccess> {
+		signal.throwIfAborted();
+		const stamp = "PI-" + randomBytes(5).toString("hex");
+		const prompt = "Reply with only " + stamp + ". Do not use tools.";
+		let access: ModelAccess = "confirmed";
+		try {
+			if (!row.native) {
+				const provider = providerPresets.find(p => "desktop-" + p.provider === row.channel)?.provider;
+				if (provider) {
+					const result = await this.testConnection({provider, modelId:row.id});
+					if (!result.success) throw new Error(result.message);
+				} else {
+					const env = {...process.env, ...this.options.env, ...networkEnvironment(this.store.settings),
+						PI_CODING_AGENT_DIR: this.store.settings.agentDir ?? this.options.env?.PI_CODING_AGENT_DIR ?? this.defaultAgentDir()};
+					await probePiRoute(row.channel,row.id,this.options.executable,this.options.entry ?? join(this.options.runtimeDir!, "dist/bundle/rpc-entry.js"),env,signal);
+				}
+			} else {
+				const executor = (await this.external.executors()).find(e => e.id === row.native && e.enabled && e.available);
+				if (!executor?.executable) throw new Error("执行器当前不可用。");
+				const env = {...process.env, ...this.options.env, ...networkEnvironment(this.store.settings)};
+				if (row.controller === CODEX_CONTROLLER) {
+					const r = await runCodexController(executor.executable,row.id,row.efforts.includes("low") ? "low" : undefined,prompt,env,signal);
+					if (r.reply?.text?.trim() !== stamp || r.reply?.calls?.length) throw new Error("模型回复未通过核对。");
+				} else {
+					const dir = await mkdtemp(join(tmpdir(),"pi-resource-check-"));
+					try {
+						const adapter = row.native === "kimi" ? new KimiAdapter() : row.native === "claude" ? new ClaudeAdapter() : new CodexAdapter();
+						const session = await adapter.open({executable:executor.executable,cwd:dir,env, model:row.id,
+							policy:{version:1,mode:"ask",project:dir,rules:[],disabledTools:[]}, onPermission:async()=>({decision:"deny"}), onEvent(){},
+							nodeExecutable:this.options.executable, helperPath:this.options.claudeHelperPath ?? join(this.options.runtimeDir ?? this.options.dataDir,"external-claude-helper.mjs")});
+						try {
+							const r = await session.run(prompt,signal);
+							if (r.status !== "completed" || !r.text.trim()) throw new Error("模型回复未通过核对。");
+						} finally { await session.close(); }
+					} finally { await rm(dir,{recursive:true,force:true}); }
+				}
+			}
+		} catch (error) {
+			const kind = classifyExternalError(error,row.native);
+			if (this.closed) throw error;
+			access = kind === "auth" || kind === "subscription" || kind === "quota" ? kind : "failed";
+		}
+		await this.serialize(async () => {
+			if (generation !== this.multiCheckGeneration || this.closed) return;
+			const library = loadLibrary(this.store.settings.multiProfiles);
+			(library.observations ??= {})[row.key] = {at:Date.now(),access};
+			this.store.settings.multiProfiles = library;
+			await this.persist();
+		});
+		return access;
 	}
 
 	updateMultiProfile(action: ProfileAction) {
@@ -3467,8 +3565,24 @@ export class DesktopService {
 		});
 	}
 
+	private invalidateMultiChecks(settings: Pick<Settings, "multiProfiles">, channel?: string) {
+		this.multiCheckGeneration++;
+		this.multiScan.invalidate();
+		const evidence = settings.multiProfiles?.observations;
+		if (!evidence) return;
+		for (const key of Object.keys(evidence)) {
+			try {
+				if (!channel || JSON.parse(key)[1] === channel) delete evidence[key];
+			} catch { delete evidence[key]; }
+		}
+	}
+
 	async configureExternal(input: ExternalExecutorInput) {
 		const executors = await this.external.configure(input);
+		await this.serialize(async () => {
+			this.invalidateMultiChecks(this.store.settings, input.id);
+			await this.persist();
+		});
 		await this.refreshMultiTierFiles();
 		return executors;
 	}
@@ -3496,7 +3610,7 @@ export class DesktopService {
 		const executors = (await this.external.executors()).filter(item => {
 			const id = item.id as MultiExecutorId;
 			const model = id === reviewer?.executor ? reviewer.model : settings?.executors?.[id]?.model;
-			const access = recentModelAccess(history, id, model);
+			const access = recentModelAccess(history, id, model, model ? this.store.settings.multiProfiles?.observations?.[ratingKey(id, model)] : undefined);
 			return item.enabled && item.available && item.capabilities.readOnly && (!settings?.allowed || settings.allowed.includes(id)) &&
 				(!access || access === "confirmed");
 		});
@@ -4579,6 +4693,12 @@ export class DesktopService {
 				Boolean(settings.provider);
 			if (needsRestart) this.assertIdle();
 			const styleChanged = next.settings.outputStyle !== this.store.settings.outputStyle;
+			const provider = settings.provider;
+			if (next.settings.agentDir !== this.store.settings.agentDir || next.settings.proxy !== this.store.settings.proxy ||
+				next.settings.noProxy !== this.store.settings.noProxy || next.settings.caFile !== this.store.settings.caFile)
+				this.invalidateMultiChecks(next.settings);
+			else if (provider && (JSON.stringify(next.settings.connections[provider]) !== JSON.stringify(this.store.settings.connections[provider]) || next.keys[provider] !== this.store.keys[provider]))
+				this.invalidateMultiChecks(next.settings, "desktop-" + provider);
 			this.store = next;
 			this.remoteJobs.reschedule();
 			await this.persist();
@@ -7100,6 +7220,8 @@ export class DesktopService {
 
 	async close(): Promise<void> {
 		this.closed = true;
+		this.multiScan.close();
+		this.stopMultiChecks.abort();
 		await this.werewolf.close();
 		this.searchAbort?.abort();
 		this.remoteJobs.dispose();
@@ -7997,6 +8119,8 @@ export class DesktopService {
 			}));
 			runtime.engineStatus = "ready";
 			runtime.sessionStarted = true;
+			if (!delegated && conversation.codingTier === "multi" && this.active()?.id === conversation.id)
+				void this.multiCatalog("auto").catch(() => {});
 			void this.hooks.run("SessionStart", {
 				project: this.trustProjectFor(conversation.project),
 				projectTrusted: this.isProjectTrusted(conversation.project),
@@ -8248,7 +8372,11 @@ export class DesktopService {
 		}
 		if (event.type === "agent_start") {
 			runtime.busy = true;
-			if (runtime.codingTierFile) runtime.runningTier ??= this.configuredTier(conversationId);
+			if (runtime.codingTierFile && !runtime.runningTier) {
+				// Notifications can start an agent turn without going through the composer.
+				runtime.runningTier = this.configuredTier(conversationId);
+				runtime.runningMulti = runtime.runningTier === "multi" ? this.store.settings.multiAgent : undefined;
+			}
 			if (!runtime.workingTurn?.active && !runtime.workingTurn?.stopOperation)
 				runtime.workingTurn = { id: randomUUID(), active: true };
 			runtime.stopHookRanThisTurn = false;

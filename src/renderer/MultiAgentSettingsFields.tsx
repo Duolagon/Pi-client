@@ -1,5 +1,6 @@
 import { MULTI_EXECUTORS, type MultiAgentSettings, type MultiExecutorId, type ProviderPreset, type ThinkingLevel } from "../shared.ts";
-import { EXECUTOR_EFFORTS } from "../multi-agent.ts";
+import { canUse, multiResources } from "../multi-profiles.ts";
+import { CODEX_CONTROLLER, EXECUTOR_EFFORTS } from "../multi-agent.ts";
 import { SelectPopover } from "./SelectPopover.tsx";
 
 /** Editable form of the multi tier settings: "" means "keep the default". */
@@ -28,7 +29,7 @@ export function multiAgentDraft(settings: MultiAgentSettings | undefined): Multi
 	return {
 		routes: { parallelism: settings?.parallelism, implementation: settings?.implementation, reviewer: settings?.reviewer, allowed: settings?.allowed, fallbacks: settings?.fallbacks, reviewPolicy: settings?.reviewPolicy },
 		controllerModel: model ? `${model.provider}/${model.id}` : "",
-		controllerThinking: settings?.controller?.thinkingLevel ?? "",
+		controllerThinking: settings?.controller?.nativeEffort ?? settings?.controller?.thinkingLevel ?? "",
 		executors: Object.fromEntries(MULTI_EXECUTORS.map((id) => [id, {
 			model: settings?.executors?.[id]?.model ?? "", effort: settings?.executors?.[id]?.effort ?? "",
 		}])) as MultiAgentDraft["executors"],
@@ -41,7 +42,7 @@ export function multiAgentFromDraft(draft: MultiAgentDraft): MultiAgentSettings 
 	const model = at > 0 && at < draft.controllerModel.length - 1
 		? { provider: draft.controllerModel.slice(0, at), id: draft.controllerModel.slice(at + 1) } : undefined;
 	if (model || draft.controllerThinking)
-		result.controller = { ...(model ? { model } : {}), ...(draft.controllerThinking ? { thinkingLevel: draft.controllerThinking as ThinkingLevel } : {}) };
+		result.controller = { ...(model ? { model } : {}), ...(draft.controllerThinking ? (model?.provider === CODEX_CONTROLLER ? {nativeEffort:draft.controllerThinking} : { thinkingLevel: draft.controllerThinking as ThinkingLevel }) : {}) };
 	const executors: NonNullable<MultiAgentSettings["executors"]> = {};
 	for (const id of MULTI_EXECUTORS) {
 		const entry = draft.executors[id];
@@ -80,31 +81,38 @@ export function MultiAgentSettingsFields({ draft, setDraft, models, presets, dis
 	catalog?: import("../multi-profiles.ts").MultiCatalog;
 	children?: import("react").ReactNode;
 }) {
+	const resources = catalog ? multiResources(catalog) : [];
+	const controllers = resources.filter(r => r.controller && canUse(r));
+	const selectedController = controllers.find(r => r.controller + "/" + r.id === draft.controllerModel);
+	const choices = catalog ? [{value:"",label:"沿用会话当前模型"}, ...controllers.map(r => ({value:r.controller + "/" + r.id,label:(models.find(m => m.provider === r.controller && m.id === r.id)?.name ?? r.id) + " · " + r.name}))] :
+		controllerOptions(models, presets, draft.controllerModel);
+	if (draft.controllerModel && !choices.some(o => o.value === draft.controllerModel)) choices.push({value:draft.controllerModel,label:draft.controllerModel + "（当前不可用）"});
+	const levels = selectedController?.efforts.length ? selectedController.efforts.map(value => ({value,label:THINKING.find(t => t.value === value)?.label ?? value})) : THINKING;
 	const setExecutor = (id: MultiExecutorId, patch: Partial<{ model: string; effort: string }>) =>
 		setDraft((current) => ({ ...current, executors: { ...current.executors, [id]: { ...current.executors[id], ...patch } } }));
 	return (
 		<fieldset className="live-routing live-multi">
 			<legend>multi 档位：外部 Agent 协作</legend>
-			<small>会话切到 multi 档位后，主控模型负责拆分任务、审查 diff 并合并；改代码交给 Codex / Claude Code / Kimi Code，各自用本机 CLI 的账号和额度。留空表示沿用默认。</small>
+			<small>会话切到 multi 档位后，主控模型负责拆分任务、审查 diff 并合并；改代码交给 Codex / Claude Code / Kimi Code，使用所选通道的账号和额度。留空表示沿用默认。</small>
 			{children}
 			<div className="field-label">
 				主控模型
 				<SelectPopover ariaLabel="主控模型" field direction="down" value={draft.controllerModel} disabled={disabled}
-					options={controllerOptions(models, presets, draft.controllerModel)}
-					onChange={(value) => setDraft((current) => ({ ...current, controllerModel: value }))} />
+					options={choices}
+					onChange={(value) => setDraft((current) => ({ ...current, controllerModel: value, controllerThinking: "" }))} />
 				<small>multi 档位的每一轮开始前切到这个模型；它不可用时会提示，并继续用当前模型。</small>
 			</div>
 			<div className="field-label">
 				主控思考强度
 				<SelectPopover ariaLabel="主控思考强度" field direction="down" value={draft.controllerThinking} disabled={disabled}
-					options={[{ value: "", label: "沿用会话当前设置" }, ...THINKING]}
+					options={[{ value: "", label: "沿用会话当前设置" }, ...levels]}
 					onChange={(value) => setDraft((current) => ({ ...current, controllerThinking: value }))} />
 			</div>
 			{MULTI_EXECUTORS.map((id) => {
 				const info = EXECUTORS[id];
 				const entry = draft.executors[id];
-				const discovered = catalog?.sources.find(s => s.id === id)?.models ?? [];
-				const modelNames = discovered.length ? discovered.map(m => m.id) : info.models;
+				const discovered = resources.filter(r => r.native === id);
+				const modelNames = discovered.length ? discovered.filter(canUse).map(m => m.id) : info.models;
 				const nativeEfforts = discovered.find(m => m.id === entry.model)?.efforts;
 				const efforts = nativeEfforts ?? EXECUTOR_EFFORTS[id];
 				const listId = `multi-models-${id}`;
@@ -114,7 +122,7 @@ export function MultiAgentSettingsFields({ draft, setDraft, models, presets, dis
 						<div className="live-multi-row">
 							<input aria-label={`${info.title} 模型`} list={modelNames.length ? listId : undefined} placeholder="模型：CLI 默认"
 								value={entry.model} disabled={disabled} spellCheck={false}
-								onChange={(event) => setExecutor(id, { model: event.target.value })} />
+								onChange={(event) => setExecutor(id, { model: event.target.value, effort: "" })} />
 							{modelNames.length > 0 && <datalist id={listId}>{modelNames.map((model) => <option key={model} value={model} />)}</datalist>}
 							{efforts ? (
 								<SelectPopover ariaLabel={`${info.title} 思考强度`} field direction="down" value={entry.effort} disabled={disabled}

@@ -6,3 +6,16 @@
 .multi-roles label { display: grid; gap: 4px; }
 .multi-profiles select, .multi-profiles input { max-width: 100%; min-width: 0; }
 .multi-profiles summary { cursor: pointer; }
+
+.multi-saved { display:grid; gap:8px; }
+.multi-saved article { display:grid; gap:4px; border:1px solid var(--cl-line-soft); border-radius:8px; padding:10px 12px; }
+.multi-saved header { display:flex; justify-content:space-between; }
+.multi-saved span { font-size:12px; overflow-wrap:anywhere; }
+.multi-profiles details small { display:block; line-height:1.55; }
+
+.multi-inventory { display:grid; gap:4px; }
+.multi-inventory details { border-bottom:1px solid var(--cl-line-soft); padding:6px 0; }
+.multi-inventory details button { display:grid; gap:3px; width:100%; text-align:left; border:1px solid var(--cl-line-soft); background:var(--cl-surface); color:var(--cl-1); padding:7px 10px; border-radius:6px; overflow-wrap:anywhere; }
+.multi-inventory button[aria-pressed=true] { border-color:var(--cl-clay); }
+.multi-inventory button span,.multi-edit-heading small { color:var(--cl-3); }
+.multi-edit-heading { display:flex; align-items:center; gap:8px; border-top:1px solid var(--cl-line-soft); padding-top:12px; }

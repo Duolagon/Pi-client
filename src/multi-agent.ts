@@ -1,6 +1,7 @@
 import { isExternalModelId } from "./external-model-options.ts";
 import { MULTI_EXECUTORS, type MultiAgentSettings, type MultiExecutorId, type ThinkingLevel } from "./shared.ts";
 
+export const CODEX_CONTROLLER = "desktop-codex-cli";
 const THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 const EFFORT = /^[a-z][a-z0-9_-]{0,31}$/;
 /** Suggested native values. Codex and Kimi validate against their model's advertised options. */
@@ -35,6 +36,13 @@ export function parseMultiAgentSettings(value: unknown): MultiAgentSettings {
 		if (controller.thinkingLevel !== undefined && controller.thinkingLevel !== null) {
 			if (!THINKING_LEVELS.includes(controller.thinkingLevel as ThinkingLevel)) throw new Error("主控思考强度无效。");
 			next.thinkingLevel = controller.thinkingLevel as ThinkingLevel;
+		}
+		if (next.model?.provider === CODEX_CONTROLLER && (!isExternalModelId(next.model.id, "codex") || next.thinkingLevel))
+			throw new Error("Codex 主控需要原生模型和思考强度。");
+		if (controller.nativeEffort !== undefined) {
+			if (next.model?.provider !== CODEX_CONTROLLER || typeof controller.nativeEffort !== "string" || !EFFORT.test(controller.nativeEffort) || next.thinkingLevel)
+				throw new Error("主控原生思考强度无效。");
+			next.nativeEffort = controller.nativeEffort;
 		}
 		if (next.model || next.thinkingLevel) result.controller = next;
 	}

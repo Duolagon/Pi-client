@@ -1,16 +1,18 @@
-import { parseMultiAgentSettings } from "./multi-agent.ts";
+import { CODEX_CONTROLLER, parseMultiAgentSettings } from "./multi-agent.ts";
 import { MULTI_EXECUTORS, type Model, type MultiAgentSettings, type MultiExecutorId, type ThinkingLevel } from "./shared.ts";
 
-export type ModelAccess = "listed" | "confirmed" | "auth" | "subscription" | "quota";
+export type ModelAccess = "listed" | "confirmed" | "auth" | "subscription" | "quota" | "unsupported" | "failed";
 export const ACCESS_LABELS: Record<ModelAccess, string> = {
-	listed: "已发现 · 权限待验证", confirmed: "近期调用成功", auth: "未登录", subscription: "无模型权限", quota: "额度不足",
+	listed: "已发现 · 权限待验证", confirmed: "近期调用成功", auth: "未登录", subscription: "无模型权限", quota: "额度不足", unsupported: "当前 CLI 版本不可切换此模型", failed: "最近调用失败",
 };
 export interface NativeModel {
 	id: string;
 	efforts: string[];
 	access: ModelAccess;
+	observedAt?: number;
 	current?: boolean;
-	billing?: "subscription";
+	controller?: boolean;
+	billing?: "subscription" | "api-key";
 }
 export interface NativeSource {
 	id: MultiExecutorId;
@@ -18,7 +20,9 @@ export interface NativeSource {
 	readOnly: boolean;
 	issue?: string;
 }
-export interface MultiCatalog { controllers: Model[]; sources: NativeSource[] }
+export interface Observation { access: ModelAccess; at: number }
+type Observations = Record<string, Observation>;
+export interface MultiCatalog { controllers: Model[]; sources: NativeSource[]; observations?: Observations; scan?: {total:number; checked:number; running:boolean} }
 export interface NamedProfile { name: string; config: MultiAgentSettings }
 export interface ModelRating { quality?: "basic" | "balanced" | "premium"; cost?: "low" | "medium" | "high" }
 export interface MultiLibrary {
@@ -26,6 +30,7 @@ export interface MultiLibrary {
 	saved: NamedProfile[];
 	previous?: NamedProfile;
 	ratings?: Record<string, ModelRating>;
+	observations?: Observations;
 }
 export type ProfileAction =
 	| { type: "apply" | "save"; name: string; config: MultiAgentSettings }
@@ -38,7 +43,7 @@ export type ProfileAction =
 export const TIERS = ["极致", "性价比", "平民"] as const;
 export type PlanTier = typeof TIERS[number];
 export const ratingKey = (source: string, model: string, role: "native" | "pi" = "native") => JSON.stringify([role, source, model]);
-export const canUse = (model: NativeModel) => model.access === "listed" || model.access === "confirmed";
+export const canUse = (model: {access: ModelAccess}) => model.access === "listed" || model.access === "confirmed";
 
 function profileName(value: unknown) {
 	if (typeof value !== "string" || !value.trim() || value.trim().length > 60 || /[\u0000-\u001f]/.test(value)) throw new Error("方案名称需为 1–60 个可显示字符。");
@@ -59,6 +64,10 @@ export function loadLibrary(value?: MultiLibrary): MultiLibrary {
 		if (value.active) result.active = profileName(value.active);
 		if (value.previous) result.previous = { name: profileName(value.previous.name), config: parseMultiAgentSettings(value.previous.config) };
 	} catch { /* Other named profiles remain available. */ }
+	for (const [key, row] of Object.entries(value.observations ?? {}).slice(-1500)) {
+		if (key.length < 500 && row && Object.hasOwn(ACCESS_LABELS, row.access) && Number.isFinite(row.at) && row.at <= Date.now() && Date.now() - row.at < 86400000)
+			(result.observations ??= {})[key] = {access:row.access, at:row.at};
+	}
 	for (const [key, rating] of Object.entries(value.ratings ?? {}).slice(0, 1500)) {
 		try { if (key.startsWith("[") && key.length < 500) (result.ratings ??= {})[key] = ratingValue(rating); } catch { /* Skip invalid annotations. */ }
 	}
@@ -126,66 +135,98 @@ export function editProfile(current: MultiAgentSettings, library: MultiLibrary, 
 // Family hints rank known models only. Custom endpoints can override both dimensions.
 function quality(id: string, rating?: ModelRating) {
 	if (rating?.quality) return { basic: 1, balanced: 2, premium: 3 }[rating.quality];
+	if (/haiku|flash|(?:^|[-/])(mini|nano|luna|lite)(?:$|[-.])/i.test(id)) return 1;
 	if (/opus|astra|(?:^|[-/])pro(?:$|[-.])|reasoner/i.test(id)) return 3;
-	if (/haiku|flash|mini|luna|lite/i.test(id)) return 1;
 	return 2;
 }
-interface Choice { id: string; source: string; efforts: string[]; price?: number; current?: boolean; confirmed?: boolean; native?: MultiExecutorId }
-function ranked(choices: Choice[], tier: PlanTier, library: MultiLibrary) {
-	function score(item: Choice) {
-		const mark = library.ratings?.[ratingKey(item.source, item.id, item.native ? "native" : "pi")];
-		const q = quality(item.id, mark);
-		// USD per representative 1M input + 250k output tokens, or the user's relative cost band.
-		const cost = mark?.cost ? { low: 1, medium: 2, high: 4 }[mark.cost] :
-			item.price !== undefined ? 1 + Math.log2(1 + item.price) : undefined;
-		const evidence = (item.confirmed ? 0.4 : 0) + (item.current ? 0.2 : 0);
-		if (tier === "极致") return q * 5 + evidence;
-		if (tier === "平民") return cost === undefined ? -10000 - q * 0.1 + evidence : -cost * 5 + q * 0.1 + evidence;
-		return q * 2 - (cost ?? 4) + evidence;
-	}
-	return [...choices].sort((a, b) => score(b) - score(a) || a.source.localeCompare(b.source) || a.id.localeCompare(b.id));
+export interface MultiResource {
+	key: string; id: string; channel: string; name: string; native?: MultiExecutorId;
+	controller?: string; review: boolean; efforts: string[]; access: ModelAccess;
+	observedAt?: number; price?: number; subscription?: boolean; current?: boolean; reasoning?: boolean;
 }
-function effort(choice: Choice, tier: PlanTier) {
-	const order = ["none", "off", "minimal", "low", "medium", "on", "high", "xhigh", "max", "ultra"];
-	const levels = order.filter(value => choice.efforts.includes(value));
-	if (!levels.length) return undefined;
+
+export function multiResources(catalog: MultiCatalog): MultiResource[] {
+	const pi: MultiResource[] = catalog.controllers.filter(m => m.provider !== CODEX_CONTROLLER).map(m => ({
+		key: ratingKey(m.provider, m.id, "pi"), id: m.id, channel: m.provider, name: "Pi · " + m.provider,
+		controller: m.provider, review: false, efforts: m.thinkingLevels ?? [], access: "listed" as const, reasoning: m.reasoning,
+		price: m.cost && (m.cost.input > 0 || m.cost.output > 0) ? m.cost.input + m.cost.output / 4 : undefined,
+	}));
+	const native = catalog.sources.flatMap(s => s.models.map(m => ({
+		key: ratingKey(s.id, m.id), id: m.id, channel: s.id, native: s.id,
+		name: s.id === "kimi" ? "Kimi Code · " + (m.id.includes("/") ? m.id.split("/")[0] : "ACP") + (m.billing === "api-key" ? " · API Key" : m.billing === "subscription" ? " · 订阅" : "") :
+			(s.id === "codex" ? "Codex" : "Claude Code") + (m.billing === "subscription" ? " · 订阅" : " · CLI"),
+		controller: s.id === "codex" && m.controller ? CODEX_CONTROLLER : undefined, review: s.readOnly,
+		efforts: m.efforts, access: m.access, observedAt: m.observedAt, subscription: m.billing === "subscription", current: m.current,
+	})));
+	return [...pi, ...native].map(row => {
+		const probe = catalog.observations?.[row.key];
+		const lifetime = probe?.access === "confirmed" ? 86400000 : 15 * 60000;
+		if (!probe || Date.now() - probe.at >= lifetime || (row.observedAt ?? 0) > probe.at) return row;
+		if (!row.observedAt && !canUse(row)) return row; // A live CLI login or version restriction wins.
+		return { ...row, access: probe.access, observedAt: probe.at };
+	});
+}
+
+const efforts = ["none", "off", "minimal", "low", "medium", "on", "high", "xhigh", "max", "ultra"];
+function effort(row: MultiResource, tier: PlanTier, controller = false) {
+	const levels = efforts.filter(v => row.efforts.includes(v));
 	if (tier === "极致") return levels.at(-1);
-	const target = tier === "平民" ? "low" : "medium";
-	return [...levels].sort((a, b) => Math.abs(order.indexOf(a) - order.indexOf(target)) - Math.abs(order.indexOf(b) - order.indexOf(target)))[0];
+	const target = efforts.indexOf(controller ? (tier === "平民" ? "medium" : "high") : (tier === "平民" ? "low" : "medium"));
+	return levels.sort((a,b) => Math.abs(efforts.indexOf(a)-target) - Math.abs(efforts.indexOf(b)-target))[0];
+}
+
+function preferred(rows: MultiResource[], tier: PlanTier, library: MultiLibrary, controller = false) {
+	const evaluated = rows.map(row => {
+		const mark = library.ratings?.[row.key];
+		const grade = quality(row.id, mark);
+		const price = mark?.cost ? {low: 1, medium: 2, high: 4}[mark.cost] : row.subscription && (row.channel !== "kimi" || row.access === "confirmed") ? 0 :
+			row.price !== undefined ? 1 + Math.log2(1 + row.price) : Infinity;
+		const evidence = (row.access === "confirmed" ? 2 : 0) + (row.current ? 1 : 0);
+		const depth = Math.max(-1, ...row.efforts.map(v => efforts.indexOf(v)));
+		return {row, grade, price, evidence, depth};
+	}).filter(x => !controller || x.grade >= 2 && (x.grade === 3 || x.row.reasoning || x.depth >= efforts.indexOf("medium") || library.ratings?.[x.row.key]?.quality));
+	return evaluated.sort((a,b) => {
+		const grade = b.grade-a.grade, cost = a.price === b.price ? 0 : a.price < b.price ? -1 : 1;
+		const evidence = b.evidence-a.evidence, depth = b.depth-a.depth;
+		if (tier === "极致" && (grade || (controller ? depth : evidence))) return grade || (controller ? depth : evidence);
+		if (tier === "性价比" && (controller ? grade : evidence || grade)) return controller ? grade : evidence || grade;
+		if (tier === "平民" && (cost || evidence)) return cost || evidence;
+		return cost || grade || evidence || depth || b.row.id.localeCompare(a.row.id, "en", {numeric:true}) || a.row.key.localeCompare(b.row.key);
+	}).map(x => x.row);
 }
 export function recommend(catalog: MultiCatalog, tier: PlanTier, library: MultiLibrary): MultiAgentSettings | undefined {
-	const controllers = catalog.controllers.map(m => ({ id: m.id, source: m.provider, efforts: m.thinkingLevels ?? [], price:
-		m.cost && (m.cost.input > 0 || m.cost.output > 0) ? m.cost.input + m.cost.output / 4 : undefined }));
-	const controller = ranked(controllers, tier, library)[0];
-	const choices = catalog.sources.flatMap(source => source.models.filter(canUse).map(m => ({
-		source: source.id, native: source.id, id: m.id, efforts: m.efforts, confirmed: m.access === "confirmed", current: m.current,
-	})));
-	const natives = ranked(choices, tier, library);
+	const rows = multiResources(catalog).filter(row => catalog.scan ? row.access === "confirmed" : canUse(row));
+	const controller = preferred(rows.filter(row => row.controller), tier, library, true)[0];
+	const natives = preferred(rows.filter(row => row.native), tier, library);
 	const writer = natives[0];
-	if (!controller || !writer?.native) return undefined;
-	const executors: MultiAgentSettings["executors"] = {};
+	if (!controller?.controller || !writer?.native) return undefined;
 	const allowed = MULTI_EXECUTORS.filter(id => natives.some(item => item.native === id));
+	const executors: MultiAgentSettings["executors"] = {};
 	for (const id of allowed) {
-		const choice = natives.find(item => item.native === id)!;
-		executors[id] = { model: choice.id, effort: effort(choice, tier) };
+		const choice = natives.find(row => row.native === id)!;
+		executors[id] = {model: choice.id, effort: effort(choice,tier)};
 	}
-	const reviewers = natives.filter(item => catalog.sources.some(s => s.id === item.native && s.readOnly));
-	const reviewer = reviewers.find(item => item.native !== writer.native) ?? reviewers[0];
-	return parseMultiAgentSettings({ controller: { model: { provider: controller.source, id: controller.id }, thinkingLevel: effort(controller, tier) as ThinkingLevel | undefined },
-		implementation: writer.native, parallelism: tier === "平民" ? "single" : "parallel", allowed, executors, reviewPolicy: !reviewer ? "on-demand" : tier === "极致" ? "always" : tier === "性价比" ? "important" : "on-demand",
-		...(reviewer ? { reviewer: { executor: reviewer.native, model: reviewer.id, effort: effort(reviewer, tier) } } : {}) });
+	const reviewers = natives.filter(row => row.review);
+	const reviewer = reviewers.find(row => row.native !== writer.native) ?? reviewers[0];
+	const level = effort(controller, tier, true);
+	return parseMultiAgentSettings({ controller: {model: {provider: controller.controller, id: controller.id},
+		...(controller.native ? {nativeEffort: level} : {thinkingLevel: level as ThinkingLevel})},
+		implementation: writer.native, allowed, executors, parallelism: tier === "平民" ? "single" : "parallel",
+		reviewPolicy: !reviewer || tier === "平民" ? "on-demand" : tier === "极致" ? "always" : "important",
+		...(reviewer ? {reviewer: {executor: reviewer.native, model: reviewer.id, effort: effort(reviewer,tier)}} : {}) });
 }
 export function validateProfileResources(config: MultiAgentSettings, catalog: MultiCatalog) {
 	const ref = config.controller?.model;
 	if (ref) {
-		const model = catalog.controllers.find(m => m.provider === ref.provider && m.id === ref.id);
+		const model = multiResources(catalog).find(m => m.controller === ref.provider && m.id === ref.id && canUse(m));
 		if (!model) throw new Error("主控模型当前不可用。");
-		if (config.controller?.thinkingLevel && model.thinkingLevels?.length && !model.thinkingLevels.includes(config.controller.thinkingLevel)) throw new Error("主控模型不支持所选强度。");
+		const level = config.controller?.nativeEffort ?? config.controller?.thinkingLevel;
+		if (level && model.efforts.length && !model.efforts.includes(level)) throw new Error("主控模型不支持所选强度。");
 	}
 	function check(id: MultiExecutorId, model?: string, effort?: string) {
 		const source = catalog.sources.find(s => s.id === id);
 		if (!source || source.issue) throw new Error(`${id}：${source?.issue ?? "执行器不可用"}`);
-		const option = source.models.find(m => m.id === model);
+		const option = multiResources(catalog).find(m => m.native === id && m.id === model);
 		if (model && (!option || !canUse(option))) throw new Error(`${id} · ${model}：${option ? ACCESS_LABELS[option.access] : "模型未被当前 CLI 列出"}`);
 		if (effort && option?.efforts.length && !option.efforts.includes(effort)) throw new Error(`${model} 不支持 ${effort}。`);
 	}

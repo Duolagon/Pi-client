@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +11,7 @@ import { classifyExternalError } from "./external-errors.ts";
 import { isExternalModelId } from "./external-model-options.ts";
 import type { ExternalExecutor, ExternalTask } from "./external-types.ts";
 import { MULTI_EXECUTORS, type MultiExecutorId } from "./shared.ts";
-import { ACCESS_LABELS, type ModelAccess, type NativeModel, type NativeSource } from "./multi-profiles.ts";
+import { ACCESS_LABELS, type ModelAccess, type Observation, type NativeModel, type NativeSource } from "./multi-profiles.ts";
 
 const list = (value: unknown): Record<string, unknown>[] => Array.isArray(value) ? value.filter(v => v && typeof v === "object") : [];
 const strings = (value: unknown): string[] => Array.isArray(value) ? value.filter(v => typeof v === "string") : [];
@@ -33,24 +35,35 @@ async function probe(id: MultiExecutorId, executable: string, cwd: string, optio
 			const provider = config?.config?.model_provider;
 			const account = await rpc.request<{ account?: { type: string } | null; requiresOpenaiAuth?: boolean }>("account/read", { refreshToken: false }, 5000).catch(() => undefined);
 			const { models } = await codexModelList(rpc, provider);
+			const subscription = (!provider || provider === "openai") && account?.account?.type === "chatgpt";
+			const help = subscription ? await promisify(execFile)(executable, ["exec", "--help"], { cwd, env, timeout: 4000 }).then(r => r.stdout, () => "") : "";
+			const controller = ["--ignore-user-config", "--output-schema", "--ephemeral", "--ignore-rules"].every(flag => help.includes(flag));
 			return models.filter(item => !item.hidden).map(item => ({ id: String(item.model ?? item.id ?? ""),
-				current: config?.config?.model ? config.config.model === item.model : item.isDefault === true,
+				controller, current: config?.config?.model ? config.config.model === item.model : item.isDefault === true,
 				access: (!provider || provider === "openai") && account?.requiresOpenaiAuth && account.account === null ? "auth" : "listed",
-				...((!provider || provider === "openai") && account?.account?.type === "chatgpt" ? { billing: "subscription" as const } : {}),
+				...(subscription ? { billing: "subscription" as const } : {}),
 				efforts: strings(item.supportedReasoningEfforts).concat(list(item.supportedReasoningEfforts).map(v => String(v.reasoningEffort))) }));
 		}
 		const acp = await rpc.request<{ protocolVersion: number; agentCapabilities?: { sessionCapabilities?: { close?: object } } }>("initialize", { protocolVersion: 1, clientInfo, clientCapabilities: {} }, 8000);
 		if (acp.protocolVersion !== 1) throw new Error("Unsupported ACP protocol");
 		const session = await rpc.request<{ sessionId: string; configOptions?: unknown; models?: { currentModelId?: string; availableModels?: unknown } }>("session/new", { cwd, mcpServers: [] }, 10000);
+		// Human-readable inventory exposes the credential source without returning raw API keys.
+		const routes = new Map<string, "api-key" | "subscription">();
+		const inventory = await promisify(execFile)(executable, ["provider", "list"], { cwd, env, timeout: 2500 }).then(r => r.stdout, () => "");
+		for (const line of inventory.split("\n")) {
+			const match = /^(.+?)\s+type=\S+\s+models=\d+\s+source=(inline|env|oauth)\s*$/.exec(line);
+			if (match) routes.set(match[1].replace(/^managed:/, ""), match[2] === "oauth" ? "subscription" : "api-key");
+		}
 		const configs = list(session.configOptions);
 		const selector = configs.find(v => v.category === "model");
-		const ids = selector ? configValues(selector.options) : [session.models?.currentModelId].filter((v): v is string => !!v);
+		const ids = selector ? configValues(selector.options) : [...new Set([session.models?.currentModelId, ...list(session.models?.availableModels).map(v => v.modelId)].filter((v): v is string => typeof v === "string"))];
 		const thought = configs.find(v => v.category === "thought_level");
 		const rows: NativeModel[] = [];
 		const deadline = Date.now() + 6000;
 		try {
 			for (const model of ids) {
-				const row: NativeModel = { id: model, efforts: [], access: "listed", current: (selector?.currentValue ?? session.models?.currentModelId) === model };
+				const row: NativeModel = { id: model, efforts: [], access: "listed", billing: routes.get(model.split("/")[0]), current: (selector?.currentValue ?? session.models?.currentModelId) === model };
+				if (!selector && session.models?.currentModelId !== model) row.access = "unsupported";
 				rows.push(row);
 				if (selector?.currentValue === model) row.efforts = configValues(thought?.options);
 				else if (selector?.id && Date.now() < deadline && isExternalModelId(model, "kimi")) {
@@ -75,17 +88,21 @@ async function probe(id: MultiExecutorId, executable: string, cwd: string, optio
 }
 
 /** Use only the newest conclusive observation for this exact native route. */
-export function recentModelAccess(tasks: readonly ExternalTask[], executor: MultiExecutorId, model?: string): ModelAccess | undefined {
+function latestObservation(tasks: readonly ExternalTask[], executor: MultiExecutorId, model?: string, probe?: Observation): Observation | undefined {
 	if (!model) return undefined;
-	let newest: { at: number; access: ModelAccess } | undefined;
+	let newest = probe && Date.now() - probe.at < (probe.access === "confirmed" ? 86400000 : 15 * 60000) ? probe : undefined;
 	for (const task of tasks) {
 		if (task.executor !== executor || task.model !== model || task.updatedAt <= (newest?.at ?? 0)) continue;
 		const kind = task.status === "failed" ? task.accessFailure ?? classifyExternalError(new Error(task.error ?? ""), executor) : undefined;
 		const access = task.status === "completed" ? "confirmed" : kind === "auth" || kind === "subscription" || kind === "quota" ? kind : undefined;
 		if (access) newest = { at: task.updatedAt, access };
 	}
-	if (newest && Date.now() - newest.at < (newest.access === "confirmed" ? 7 * 86400000 : 15 * 60000)) return newest.access;
+	if (newest && Date.now() - newest.at < (newest.access === "confirmed" ? 7 * 86400000 : 15 * 60000)) return newest;
 	return undefined;
+}
+
+export function recentModelAccess(tasks: readonly ExternalTask[], executor: MultiExecutorId, model?: string, probe?: Observation) {
+	return latestObservation(tasks, executor, model, probe)?.access;
 }
 
 export async function discoverMultiSources(executors: ExternalExecutor[], tasks: ExternalTask[], options: DiscoveryOptions): Promise<NativeSource[]> {
@@ -104,7 +121,10 @@ export async function discoverMultiSources(executors: ExternalExecutor[], tasks:
 				for (const row of rows) {
 					if (!isExternalModelId(row.id, id) || seen.has(row.id)) continue;
 					seen.add(row.id);
-					if (row.access === "listed") row.access = recentModelAccess(tasks, id, row.id) ?? "listed";
+					if (row.access === "listed") {
+						const evidence = latestObservation(tasks, id, row.id);
+						if (evidence) { row.access = evidence.access; row.observedAt = evidence.at; }
+					}
 					row.efforts = strings(row.efforts).filter(v => /^[a-z][a-z0-9_-]{0,31}$/.test(v));
 					source.models.push(row);
 				}
