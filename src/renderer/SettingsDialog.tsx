@@ -303,9 +303,18 @@ export function SettingsDialog({
 		clearResult();
 	};
 	const [multiDirty,setMultiDirty] = useState(false);
+	const hasUnsavedSettings = multiDirty || generalSettingsChanged || connectionChanged || connectionDrafts.current.size > 0;
+	const finishGeneralSave = () => {
+		const drafts = [
+			...(multiDirty ? ["Multi 协作方案"] : []),
+			...(connectionDrafts.current.size ? ["其他服务商连接"] : []),
+		];
+		if (drafts.length) setSavedMessage(`${drafts.join("、")}还有未保存的更改。`);
+		else close();
+	};
 	const requestClose = async () => {
 		if (pending) return;
-		if ((multiDirty || generalSettingsChanged || connectionChanged || connectionDrafts.current.size > 0) && !await confirm({
+		if (hasUnsavedSettings && !await confirm({
 			title: "放弃未保存的设置更改？", confirmLabel: "放弃更改", destructive: true,
 		})) return;
 		close();
@@ -357,8 +366,7 @@ export function SettingsDialog({
 			return;
 		}
 		if (!connectionChanged && !generalSettingsChanged) {
-			if (connectionDrafts.current.size) setSavedMessage("其他服务商还有未保存的连接更改。");
-			else close();
+			finishGeneralSave();
 			return;
 		}
 		if (!hasKey && mode === "preset" && connectionChanged) {
@@ -468,11 +476,7 @@ export function SettingsDialog({
 				return;
 			}
 			onSaved?.();
-			if (connectionDrafts.current.size) {
-				setSavedMessage("已保存。其他服务商还有未保存的连接更改。");
-				return;
-			}
-			close();
+			finishGeneralSave();
 		} catch (error) {
 			setError(error instanceof Error ? error.message : String(error));
 		} finally {
@@ -605,8 +609,8 @@ export function SettingsDialog({
 											key={item.id}
 											type="button"
 											className="cc-settings-nav-btn cc-hub-jump-btn"
-											disabled={generalSettingsChanged || connectionChanged}
-											title={generalSettingsChanged || connectionChanged ? "请先保存当前更改再跳转" : `打开${item.label}`}
+											disabled={hasUnsavedSettings}
+											title={hasUnsavedSettings ? "请先保存当前更改再跳转" : `打开${item.label}`}
 											onClick={() => {
 												close();
 												onOpenHub(item.id);
@@ -622,7 +626,10 @@ export function SettingsDialog({
 					</nav>
 				)}
 				<div className="cc-settings-main">
-				<div key={activeSection} className="cc-settings-pane">
+				{(activeSection === "multi" || multiDirty) && <div className="cc-settings-pane" hidden={activeSection !== "multi"}>
+					<MultiProfileEditor settings={settings} apply={apply} onDirty={setMultiDirty} />
+				</div>}
+				<div key={activeSection} className="cc-settings-pane" hidden={activeSection === "multi"}>
 				{activeSection === "connection" && (
 				<>
 				<div className="live-settings-intro">
@@ -1276,7 +1283,6 @@ export function SettingsDialog({
 						</div>
 					</div>
 				)}
-				{(activeSection === "multi" || multiDirty) && <div hidden={activeSection !== "multi"}><MultiProfileEditor settings={settings} apply={apply} onDirty={setMultiDirty} /></div>}
 				{activeSection === "routing" && (
 					<div className="cc-settings-card">
 						<div className="live-settings-intro">
