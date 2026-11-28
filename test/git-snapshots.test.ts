@@ -218,6 +218,9 @@ test("file/directory transitions restore in dependency order and reject unseen c
 		await rm(join(project, "was-dir"), { recursive: true });
 		await writeFile(join(project, "was-dir"), "replacement file");
 		await service.finish(project, start.id);
+		const patch = await service.diffTaskChanges(project, start.id, "conversation-4");
+		assert.match(patch.files.find(f => f.path === "was-file")!.diff, /\n-original file/);
+		assert.match(patch.files.find(f => f.path === "was-dir")!.diff, /\n\+replacement file/);
 		const incomplete = await service.restore(project, start.id, ["was-file"]);
 		assert.equal(incomplete.status, "conflict");
 		assert.equal(await readFile(join(project, "was-dir"), "utf8"), "replacement file");
@@ -418,6 +421,7 @@ test("worktree review retains file-to-directory changes and does not rewrite pat
 		const result = await service.diffToWorktree(project, start.id);
 		assert.equal(result.files.find((file) => file.path === "structural")?.status, "type-changed");
 		assert.match(result.files.find((file) => file.path === "structural")?.diff ?? "", /file → directory/);
+		assert.match(result.files.find((file) => file.path === "structural")?.diff ?? "", /\n-before\n/);
 		assert.match(result.files.find((file) => file.path === "tracked.txt")?.diff ?? "", /\n--- previous text\n\+\+\+ updated text\n/);
 
 		const cancelled = new Error("review cancelled");

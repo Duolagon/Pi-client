@@ -798,8 +798,14 @@ export class GitSnapshots {
 
 	private async fileDiff(path: string, before: Entry, after: Entry, signal?: AbortSignal): Promise<{ diff: string; truncated: boolean }> {
 		if (before.kind === "excluded" || after.kind === "excluded") throw new Error("此路径未纳入快照。");
-		if (before.kind === "directory" || after.kind === "directory")
-			return { diff: `路径类型：${before.kind} → ${after.kind}`, truncated: false };
+		if (before.kind === "directory" || after.kind === "directory") {
+			const summary = `${JSON.stringify(path)} 路径类型：${before.kind} → ${after.kind}`;
+			if (!hasFileSide(before.kind, after.kind)) return { diff: summary, truncated: false };
+			// Children have separate diffs. Render the file side as a deletion or addition.
+			const file = await this.fileDiff(path, before.kind === "directory" ? missing : before,
+				after.kind === "directory" ? missing : after, signal);
+			return { diff: summary + "\n" + file.diff, truncated: file.truncated };
+		}
 		const temporary = await mkdtemp(join(tmpdir(), "pi-checkpoint-diff-"));
 		try {
 			for (const [name, entry] of [
