@@ -21,6 +21,8 @@ import {
 	type ThinkingLevel,
 } from "../shared.ts";
 import { useConfirmation } from "./ConfirmationDialog.tsx";
+import { SelectPopover } from "./SelectPopover.tsx";
+import { AnimatedDetails } from "./SmoothCollapse.tsx";
 import "./multi-profiles.css";
 
 import { externalExecutorDefinitions } from "../external-registry.ts";
@@ -31,6 +33,20 @@ const channels: Record<string, string> = {
 	claude: "Claude Code",
 	kimi: "Kimi Code",
 };
+const EFFORT_LABELS: Record<string, string> = {
+	off: "关闭 (off)",
+	on: "开启 (on)",
+	minimal: "极简 (minimal)",
+	low: "低 (low)",
+	medium: "中 (medium)",
+	high: "高 (high)",
+	xhigh: "极高 (xhigh)",
+	max: "最大 (max)",
+	ultra: "超强 (ultra)",
+};
+function formatEffort(effort?: string): string {
+	return effort ? (EFFORT_LABELS[effort] ?? effort) : "通道默认";
+}
 const roles = [
 	{ name: "主控", icon: Crown },
 	{ name: "实现", icon: Code2 },
@@ -77,7 +93,7 @@ export function MultiProfileEditor({
 	const [name, setName] = useState(lib.saved.some((s) => s.name === active) ? active : active + " · 自定义");
 	const [dirty, setDirty] = useState(false),
 		[busy, setBusy] = useState(false),
-		[notice, setNotice] = useState("");
+		[notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
 	const [pendingDetection,setPendingDetection] = useState<boolean>();
 	const [catalog, setCatalog] = useState<MultiCatalog>(),
 		[revision, refresh] = useState(0),
@@ -96,7 +112,7 @@ export function MultiProfileEditor({
 				setCatalog(c);
 				timer = setTimeout(() => void read(false), c.scan?.running ? 800 : 60000);
 			} catch (e) {
-				if (live) setNotice(String(e));
+				if (live) setNotice({ text: e instanceof Error ? e.message : String(e), error: true });
 			}
 		}
 		void read(revision > 0);
@@ -121,14 +137,14 @@ export function MultiProfileEditor({
 	function edit(config: MultiAgentSettings) {
 		setDraft(config);
 		setDirty(true);
-		setNotice("");
+		setNotice(null);
 	}
 	function load(config: MultiAgentSettings, title: string, isSaved: boolean) {
 		setDraft(config);
 		setSource(title);
 		setName(isSaved ? title : title + " · 自定义");
 		setDirty(false);
-		setNotice("");
+		setNotice(null);
 	}
 	async function update(action: ProfileAction) {
 		if (
@@ -147,7 +163,7 @@ export function MultiProfileEditor({
 		try {
 			const next = await window.pi.updateMultiProfile(action);
 			apply(next);
-			if (action.type === "detection") { setNotice(""); return; }
+			if (action.type === "detection") { setNotice(null); return; }
 			if (action.type === "rate") {
 				refresh((v) => v + 1);
 				return;
@@ -155,16 +171,16 @@ export function MultiProfileEditor({
 			const a = next.settings.multiProfiles?.active ?? "当前配置";
 			if (action.type === "save") {
 				load(action.config, action.name, true);
-				setNotice("已保存方案");
+				setNotice({ text: "已保存方案" });
 			} else if (action.type === "rename") {
 				load(draft, action.newName, true);
-				setNotice("方案已重命名");
+				setNotice({ text: "方案已重命名" });
 			} else {
 				load(next.settings.multiAgent ?? {}, a, !!next.settings.multiProfiles?.saved.some((p) => p.name === a));
-				setNotice(action.type === "delete" ? "方案已删除" : "已应用到下一轮 multi 任务");
+				setNotice({ text: action.type === "delete" ? "方案已删除" : "已应用到下一轮 multi 任务" });
 			}
 		} catch (e) {
-			setNotice(e instanceof Error ? e.message : String(e));
+			setNotice({ text: e instanceof Error ? e.message : String(e), error: true });
 		} finally {
 			setPendingDetection(undefined);
 			setBusy(false);
@@ -220,31 +236,44 @@ export function MultiProfileEditor({
 				)}
 			</header>
 			<label className="multi-detection">
-				<input type="checkbox" role="switch" aria-label="自动识别本机模型" checked={pendingDetection ?? !!lib.autoDetect} disabled={busy}
-					onChange={e => void update({type:"detection",enabled:e.target.checked})} />
-				<strong>自动识别本机模型</strong>
-				<small>开启后使用本机账号发送简短核验请求，可能消耗额度。</small>
+				<input
+					type="checkbox"
+					role="switch"
+					className="multi-switch-input"
+					aria-label="自动识别本机模型"
+					checked={pendingDetection ?? !!lib.autoDetect}
+					disabled={busy}
+					onChange={e => void update({type:"detection",enabled:e.target.checked})}
+				/>
+				<span className="multi-detection-copy">
+					<strong>自动识别本机模型</strong>
+					<small>开启后使用本机账号发送简短核验请求，可能消耗额度。</small>
+				</span>
 			</label>
-			{lib.autoDetect && <small role="status">{!catalog ? "正在发现本机通道…" : catalog.scan?.running ?
+			{lib.autoDetect && <small className="multi-scan-status" role="status">{!catalog ? "正在发现本机通道…" : catalog.scan?.running ?
 				`正在核验 ${catalog.scan.checked}/${catalog.scan.total}，方案将随结果更新` :
 				`检测完成，${usable.length} 条通道可用`}</small>}
 			{lib.autoDetect && <div className="multi-presets">
 				{TIERS.map((tier, i) => (
-					<div key={tier} className={active === tier ? "is-current" : ""}>
+					<div key={tier} className={`multi-preset-card ${active === tier ? "is-current" : ""} ${!plans[i] ? "is-disabled" : ""}`.trim()}>
 						<button
 							type="button"
+							className="multi-preset-apply"
 							aria-label={"应用" + tier}
 							disabled={busy || !plans[i]}
 							onClick={() => void update({ type: "apply", name: tier, config: plans[i]! })}
 						>
-							{tier}
+							<span className="multi-preset-head">
+								<strong>{tier}</strong>
+								<span className="multi-preset-badge">{active === tier ? "当前使用" : plans[i] ? "点击应用" : "待核验"}</span>
+							</span>
+							<small>{["优先能力", "兼顾能力与成本", "优先低成本"][i]}</small>
 						</button>
-						<small>{["优先能力", "兼顾能力与成本", "优先低成本"][i]}</small>
-						{reports[i] && <details><summary>查看角色与依据</summary>
+						{reports[i] && <AnimatedDetails summary="查看角色与依据">
 							{reports[i].roles.map(r => <p key={r.role}><strong>{r.role}</strong> {r.row ?
-								<>{label(r.row)} · {r.effort ?? "通道默认"}<br/>{r.reason}</> :
+								<>{label(r.row)} · {formatEffort(r.effort)}<br/>{r.reason}</> :
 								catalog?.scan?.running ? "正在核验候选通道" : r.reason}</p>)}
-						</details>}
+						</AnimatedDetails>}
 					</div>
 				))}
 			</div>}
@@ -253,28 +282,27 @@ export function MultiProfileEditor({
 			<div className="multi-editor">
 				<div className="multi-editor-title">
 					<h4>角色配置</h4>
-					<select
-						aria-label="编辑方案"
+					<SelectPopover
+						ariaLabel="编辑方案"
+						field
+						direction="down"
+						align="right"
+						disabled={busy}
 						value={source}
-						onChange={async (e) => {
-							const title = e.target.value;
+						options={[...new Set([active, ...TIERS, ...lib.saved.map((s) => s.name), source])].map((n) => ({
+							value: n,
+							label: n,
+							disabled:
+								TIERS.includes(n as (typeof TIERS)[number]) &&
+								!reports[TIERS.indexOf(n as (typeof TIERS)[number])]?.roles.some((r) => r.row),
+						}))}
+						onChange={async (title) => {
 							if (dirty && !(await confirm({ title: "放弃未保存的方案更改？", confirmLabel: "切换草稿" }))) return;
 							const item = lib.saved.find((s) => s.name === title),
 								i = TIERS.findIndex((t) => t === title);
 							load(item?.config ?? reports[i]?.config ?? settings.multiAgent ?? {}, title, !!item);
 						}}
-					>
-						{[...new Set([active, ...TIERS, ...lib.saved.map((s) => s.name), source])].map((n) => (
-							<option
-								key={n}
-								disabled={
-									TIERS.includes(n as (typeof TIERS)[number]) && !reports[TIERS.indexOf(n as (typeof TIERS)[number])]?.roles.some(r => r.row)
-								}
-							>
-								{n}
-							</option>
-						))}
-					</select>
+					/>
 				</div>
 				<div className="multi-role-grid">
 					<span />
@@ -291,44 +319,57 @@ export function MultiProfileEditor({
 									<Icon size={15} />
 									{role}
 								</strong>
-								<select
-									aria-label={role + "模型"}
+								<SelectPopover
+									ariaLabel={role + "模型"}
+									field
+									direction="down"
 									disabled={busy}
 									value={value}
-									onChange={(e) =>
+									options={[
+										{
+											value: "",
+											label: role === "主控" ? "沿用会话模型" : role === "实现" ? "由主控分配" : "自动选择只读通道",
+										},
+										...(value === "legacy"
+											? [
+													{
+														value: "legacy",
+														label: `${model}${row || !model?.endsWith(" 默认模型") ? "（未验证）" : ""}`,
+														disabled: true,
+													},
+												]
+											: []),
+										...options.map((r) => ({
+											value: r.key,
+											label: label(r),
+										})),
+									]}
+									onChange={(val) =>
 										select(
 											role,
-											options.find((r) => r.key === e.target.value),
+											options.find((r) => r.key === val),
 										)
 									}
-								>
-									<option value="">
-										{role === "主控" ? "沿用会话模型" : role === "实现" ? "由主控分配" : "自动选择只读通道"}
-									</option>
-									{value === "legacy" && (
-										<option value="legacy" disabled>
-											{model}
-											{row || !model?.endsWith(" 默认模型") ? "（未验证）" : ""}
-										</option>
-									)}
-									{options.map((r) => (
-										<option key={r.key} value={r.key}>
-											{label(r)}
-										</option>
-									))}
-								</select>
-								<select
-									aria-label={role + "思考强度"}
+								/>
+								<SelectPopover
+									ariaLabel={role + "思考强度"}
+									field
+									direction="down"
+									align="right"
 									disabled={busy || !valid || !row.efforts.length}
 									value={effort ?? ""}
-									onChange={(e) => select(role, row, e.target.value || undefined)}
-								>
-									<option value="">通道默认</option>
-									{row?.efforts.map((v) => (
-										<option key={v}>{v}</option>
-									))}
-									{effort && !row?.efforts.includes(effort) && <option disabled>{effort}</option>}
-								</select>
+									options={[
+										{ value: "", label: "通道默认" },
+										...(row?.efforts.map((v) => ({
+											value: v,
+											label: formatEffort(v),
+										})) ?? []),
+										...(effort && !row?.efforts.includes(effort)
+											? [{ value: effort, label: formatEffort(effort), disabled: true }]
+											: []),
+									]}
+									onChange={(val) => select(role, row, val || undefined)}
+								/>
 							</div>
 						);
 					})}
@@ -363,43 +404,52 @@ export function MultiProfileEditor({
 						保存并应用
 					</button>
 				</div>
-				{(notice || dirty) && <small role="status">{notice || "有未保存的更改"}</small>}
+				{notice ? (
+					<div className={notice.error ? "live-error" : "live-notice"} role={notice.error ? "alert" : "status"}>
+						<span>{notice.text}</span>
+					</div>
+				) : dirty ? (
+					<small className="multi-dirty-hint" role="status">有未保存的更改</small>
+				) : null}
 			</div>
 			<div className="multi-supplement">
-				<details>
-					<summary>方案策略与备用通道</summary>
-					<label>
-						实现调度
-						<select
+				<AnimatedDetails summary="方案策略与备用通道" bodyClassName="multi-details-body">
+					<div className="multi-field-row">
+						<span>实现调度</span>
+						<SelectPopover
+							ariaLabel="实现调度"
+							field
+							direction="down"
 							value={draft.parallelism ?? ""}
-							onChange={(e) =>
-								edit({ ...draft, parallelism: (e.target.value as MultiAgentSettings["parallelism"]) || undefined })
+							options={[
+								{ value: "", label: "主控决定" },
+								{ value: "single", label: "逐个执行" },
+								{ value: "parallel", label: "独立任务并行" },
+							]}
+							onChange={(val) =>
+								edit({ ...draft, parallelism: (val as MultiAgentSettings["parallelism"]) || undefined })
 							}
-						>
-							<option value="">主控决定</option>
-							<option value="single">逐个执行</option>
-							<option value="parallel">独立任务并行</option>
-						</select>
-					</label>
-					<label>
-						审查策略
-						<select
+						/>
+					</div>
+					<div className="multi-field-row">
+						<span>审查策略</span>
+						<SelectPopover
+							ariaLabel="审查策略"
+							field
+							direction="down"
 							value={draft.reviewPolicy ?? ""}
-							onChange={(e) =>
+							options={[
+								{ value: "", label: "主控决定" },
+								...Object.entries(reviewPolicies).map(([v, l]) => ({ value: v, label: l })),
+							]}
+							onChange={(val) =>
 								edit({
 									...draft,
-									reviewPolicy: (e.target.value as MultiAgentSettings["reviewPolicy"]) || undefined,
+									reviewPolicy: (val as MultiAgentSettings["reviewPolicy"]) || undefined,
 								})
 							}
-						>
-							<option value="">主控决定</option>
-							{Object.entries(reviewPolicies).map(([v, l]) => (
-								<option value={v} key={v}>
-									{l}
-								</option>
-							))}
-						</select>
-					</label>
+						/>
+					</div>
 					<div>允许主控委派的通道</div>
 					<div className="multi-checks">
 						{MULTI_EXECUTORS.map((id) => {
@@ -426,148 +476,174 @@ export function MultiProfileEditor({
 							);
 						})}
 					</div>
-					<label>
-						首选实现通道不可用时
-						<select
+					<div className="multi-field-row">
+						<span>首选实现通道不可用时</span>
+						<SelectPopover
+							ariaLabel="首选实现通道不可用时"
+							field
+							direction="down"
 							value=""
-							onChange={(e) =>
-								edit({ ...draft, fallbacks: [...(draft.fallbacks ?? []), e.target.value as MultiExecutorId] })
-							}
-						>
-							<option value="">
-								{draft.fallbacks?.length ? "添加下一备用通道" : "停止并提示，可选择备用通道"}
-							</option>
-							{allowed
-								.filter(
-									(id) =>
-										id !== draft.implementation &&
-										!draft.fallbacks?.includes(id) &&
-										usable.some((r) => taskRoute(r).executor === id) &&
-										(id !== "pi-model" || draft.executors?.[id]?.model),
-								)
-								.map((id) => (
-									<option key={id} value={id}>
-										{channels[id]}
-									</option>
-								))}
-						</select>
-					</label>
-					{draft.fallbacks?.map((id, i) => (
+							options={[
+								{
+									value: "",
+									label: draft.fallbacks?.length ? "添加下一备用通道" : "停止并提示，可选择备用通道",
+								},
+								...allowed
+									.filter(
+										(id) =>
+											id !== draft.implementation &&
+											!draft.fallbacks?.includes(id) &&
+											usable.some((r) => taskRoute(r).executor === id) &&
+											(id !== "pi-model" || draft.executors?.[id]?.model),
+									)
+									.map((id) => ({
+										value: id,
+										label: channels[id],
+									})),
+							]}
+							onChange={(val) => {
+								if (val) edit({ ...draft, fallbacks: [...(draft.fallbacks ?? []), val as MultiExecutorId] });
+							}}
+						/>
+					</div>
+					{Boolean(draft.fallbacks?.length) && (
+						<div className="multi-actions-row">
+							{draft.fallbacks?.map((id, i) => (
+								<button
+									key={id}
+									type="button"
+									className="cc-mini-btn"
+									onClick={() => edit({ ...draft, fallbacks: draft.fallbacks?.filter((f) => f !== id) })}
+								>
+									{i + 1}. {channels[id]} ×
+								</button>
+							))}
+						</div>
+					)}
+					<small>主控或指定的审查模型不可用时会报告错误。</small>
+				</AnimatedDetails>
+				<AnimatedDetails
+					bodyClassName="multi-details-body"
+					summary={
+						<>
+							本机模型与通道{" "}
+							<small role="status">
+								{catalog?.scan?.running
+									? `正在核验 ${catalog.scan.checked}/${catalog.scan.total}`
+									: `${usable.length} 可用 / ${rows.length} 条`}
+							</small>
+						</>
+					}
+				>
+					<div className="multi-actions-row">
 						<button
-							key={id}
 							type="button"
 							className="cc-mini-btn"
-							onClick={() => edit({ ...draft, fallbacks: draft.fallbacks?.filter((f) => f !== id) })}
+							disabled={busy || !lib.autoDetect || catalog?.scan?.running}
+							onClick={() => refresh((v) => v + 1)}
 						>
-							{i + 1}. {channels[id]} ×
+							刷新清单
 						</button>
-					))}
-					<small>主控或指定的审查模型不可用时会报告错误。</small>
-				</details>
-				<details>
-					<summary>
-						本机模型与通道{" "}
-						<small role="status">
-							{catalog?.scan?.running
-								? `正在核验 ${catalog.scan.checked}/${catalog.scan.total}`
-								: `${usable.length} 可用 / ${rows.length} 条`}
-						</small>
-					</summary>
-					<button
-						type="button"
-						className="cc-mini-btn"
-						disabled={busy || !lib.autoDetect || catalog?.scan?.running}
-						onClick={() => refresh((v) => v + 1)}
-					>
-						刷新清单
-					</button>
-					<small>{lib.autoDetect ? "新增和过期通道会自动发送简短请求核验。" : "自动识别已关闭。"}</small>
+						<small>{lib.autoDetect ? "新增和过期通道会自动发送简短请求核验。" : "自动识别已关闭。"}</small>
+					</div>
 					{catalog?.sources.filter(s => s.issue).map(s => <small key={s.id}>{channels[s.id]} · {s.issue}</small>)}
-					<select aria-label="模型资源" value={inspected} onChange={(e) => setInspected(e.target.value)}>
-						<option value="">查看模型权限和成本</option>
-						{rows.map((r) => (
-							<option key={r.key} value={r.key}>
-								{label(r)} · {ACCESS_LABELS[r.access]}
-							</option>
-						))}
-					</select>
+					<SelectPopover
+						ariaLabel="模型资源"
+						field
+						direction="down"
+						value={inspected}
+						options={[
+							{ value: "", label: "查看模型权限和成本" },
+							...rows.map((r) => ({
+								value: r.key,
+								label: `${label(r)} · ${ACCESS_LABELS[r.access]}`,
+							})),
+						]}
+						onChange={(val) => setInspected(val)}
+					/>
 					{inspectedRow && (
 						<>
-							<small>
-								{inspectedRow.subscription
-									? "使用订阅额度"
-									: inspectedRow.price === undefined
-										? "价格未知"
-										: "按模型目录计价"}{" "}
-								· {inspectedRow.efforts.join(" / ") || "默认强度"}
-							</small>
-							<button
-								type="button"
-								className="cc-mini-btn"
-								disabled={busy}
-								onClick={async () => {
-									setBusy(true);
-									try {
-										await window.pi.verifyMultiResource(inspected);
-										refresh((v) => v + 1);
-									} catch (e) {
-										setNotice(String(e));
-									} finally {
-										setBusy(false);
-									}
-								}}
-							>
-								重新核验此通道
-							</button>
+							<div className="multi-actions-row">
+								<small>
+									{inspectedRow.subscription
+										? "使用订阅额度"
+										: inspectedRow.price === undefined
+											? "价格未知"
+											: "按模型目录计价"}{" "}
+									· {inspectedRow.efforts.map(formatEffort).join(" / ") || "默认强度"}
+								</small>
+								<button
+									type="button"
+									className="cc-mini-btn"
+									disabled={busy}
+									onClick={async () => {
+										setBusy(true);
+										try {
+											await window.pi.verifyMultiResource(inspected);
+											refresh((v) => v + 1);
+										} catch (e) {
+											setNotice({ text: e instanceof Error ? e.message : String(e), error: true });
+										} finally {
+											setBusy(false);
+										}
+									}}
+								>
+									重新核验此通道
+								</button>
+							</div>
 							{(["quality", "cost"] as const).map((k) => (
-								<label key={k}>
-									{k === "quality" ? "能力标记" : "成本标记"}
-									<select
+								<div className="multi-field-row" key={k}>
+									<span>{k === "quality" ? "能力标记" : "成本标记"}</span>
+									<SelectPopover
+										ariaLabel={k === "quality" ? "能力标记" : "成本标记"}
+										field
+										direction="down"
 										value={lib.ratings?.[inspected]?.[k] ?? ""}
-										onChange={(e) =>
+										options={[
+											{ value: "", label: "自动" },
+											...Object.entries(
+												k === "quality"
+													? { basic: "基础", balanced: "均衡", premium: "较强" }
+													: { low: "低", medium: "中", high: "高" },
+											).map(([value, t]) => ({
+												value,
+												label: t,
+											})),
+										]}
+										onChange={(val) =>
 											void update({
 												type: "rate",
 												key: inspected,
-												rating: { ...lib.ratings?.[inspected], [k]: e.target.value || undefined } as ModelRating,
+												rating: { ...lib.ratings?.[inspected], [k]: val || undefined } as ModelRating,
 											})
 										}
-									>
-										<option value="">自动</option>
-										{Object.entries(
-											k === "quality"
-												? { basic: "基础", balanced: "均衡", premium: "较强" }
-												: { low: "低", medium: "中", high: "高" },
-										).map(([value, t]) => (
-											<option key={value} value={value}>
-												{t}
-											</option>
-										))}
-									</select>
-								</label>
+									/>
+								</div>
 							))}
 						</>
 					)}
-				</details>
+				</AnimatedDetails>
 				{saved && (
-					<details>
-						<summary>管理已保存方案</summary>
-						<button
-							className="cc-mini-btn"
-							type="button"
-							disabled={busy || name === source || !canSave}
-							onClick={() => void update({ type: "rename", name: source, newName: name })}
-						>
-							按新名称重命名
-						</button>
-						<button
-							className="cc-mini-btn"
-							type="button"
-							disabled={busy}
-							onClick={() => void update({ type: "delete", name: source })}
-						>
-							删除「{source}」
-						</button>
-					</details>
+					<AnimatedDetails summary="管理已保存方案" bodyClassName="multi-details-body">
+						<div className="multi-actions-row">
+							<button
+								className="cc-mini-btn"
+								type="button"
+								disabled={busy || name === source || !canSave}
+								onClick={() => void update({ type: "rename", name: source, newName: name })}
+							>
+								按新名称重命名
+							</button>
+							<button
+								className="cc-mini-btn danger"
+								type="button"
+								disabled={busy}
+								onClick={() => void update({ type: "delete", name: source })}
+							>
+								删除「{source}」
+							</button>
+						</div>
+					</AnimatedDetails>
 				)}
 			</div>
 			{confirmation}

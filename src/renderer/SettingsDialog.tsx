@@ -1411,7 +1411,7 @@ export function SettingsDialog({
 					</div>
 				)}
 				</div>
-				{activeSection !== "multi" && <div className="cc-settings-footer">
+				<div className="cc-settings-footer">
 					{savedMessage && <p role="status" className="subtle-note">{savedMessage}</p>}
 					{testResult && (
 						<div
@@ -1440,7 +1440,9 @@ export function SettingsDialog({
 						</div>
 					)}
 					<p className="subtle-note live-settings-security">
-						密钥仅在本机加密保存。测试会发送一条模型请求，可能产生用量。
+						{activeSection === "multi"
+							? "Multi 协作方案通过上方「仅保存 / 保存并应用」独立管理。"
+							: "密钥仅在本机加密保存。测试会发送一条模型请求，可能产生用量。"}
 					</p>
 					<div className="dialog-actions live-settings-actions">
 						{!connectionOnly && activeSection === "connection" && <>
@@ -1465,11 +1467,13 @@ export function SettingsDialog({
 						<button type="button" disabled={pending} className="secondary-button" onClick={() => void requestClose()}>
 							取消
 						</button>
-						<button disabled={pending} className="primary-button">
-							{saving ? "正在保存…" : connectionOnly ? (testing ? "正在测试…" : "测试并连接") : connectionChanged && useAsDefault ? "保存并使用" : "保存设置"}
-						</button>
+						{(activeSection !== "multi" || generalSettingsChanged || connectionChanged) && (
+							<button disabled={pending} className="primary-button">
+								{saving ? "正在保存…" : connectionOnly ? (testing ? "正在测试…" : "测试并连接") : connectionChanged && useAsDefault ? "保存并使用" : "保存设置"}
+							</button>
+						)}
 					</div>
-				</div>}
+				</div>
 				</div>
 			</form>
 		</Modal>

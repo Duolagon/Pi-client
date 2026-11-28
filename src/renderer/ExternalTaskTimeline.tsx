@@ -1,8 +1,19 @@
 import { useEffect, useMemo, useState } from "react";
 import { formatCompactTokens } from "../delegation-format.ts";
+import { externalExecutorDefinitions } from "../external-registry.ts";
 import type { ExternalTask } from "../external-types.ts";
+import { AnimatedDetails } from "./SmoothCollapse.tsx";
 import { externalTimelineTurns, mergeExternalTimeline, timelineEvent, type ExternalTimelineEvent, type ExternalTimelineTurn } from "./external-timeline.ts";
 import "./external-tasks.css";
+
+const EXECUTOR_LABELS: Record<string, string> = {
+	...Object.fromEntries(externalExecutorDefinitions.map((d) => [d.id, d.label])),
+	"pi-model": "Pi",
+	codex: "Codex",
+	claude: "Claude Code",
+	kimi: "Kimi Code",
+	antigravity: "Antigravity",
+};
 
 interface PlayedTimeline { events: ExternalTimelineEvent[]; loading: boolean; truncated: boolean; failed: boolean }
 const empty: PlayedTimeline = { events: [], loading: true, truncated: false, failed: false };
@@ -48,7 +59,7 @@ export function ExternalTaskTimeline({ task }: { task: ExternalTask }) {
 	return (
 		<section className="cc-external-timeline" aria-label="执行时间线">
 			<h3>执行时间线</h3>
-			<p className="subtle-note">{[task.executor, task.model ?? "CLI 默认模型", task.effort ?? "默认强度"].join(" · ")}</p>
+			<p className="subtle-note">{[EXECUTOR_LABELS[task.executor] ?? task.executor, task.model ?? "CLI 默认模型", task.effort ?? "默认强度"].join(" · ")}</p>
 			{played.loading && <p className="subtle-note" role="status">正在读取执行记录…</p>}
 			{played.failed && <div className="cc-external-timeline-notice"><span>历史执行记录读取失败。</span><button type="button" className="cc-mini-btn" onClick={() => setReplayVersion((value) => value + 1)}>重试</button></div>}
 			{played.truncated && <p className="subtle-note">较早的执行记录已截断。</p>}
@@ -64,7 +75,7 @@ export function ExternalTaskTimeline({ task }: { task: ExternalTask }) {
 									{item.kind === "tool" && <>
 										<strong>{item.name || "工具调用"}</strong>
 										<span className="cc-source-tag">{item.isError === true ? "失败" : item.isError === false ? "已完成" : active && turn === task.turn ? "运行中" : "未记录结果"}</span>
-										{item.output && <details><summary>工具输出</summary><pre className="cc-bash-out">{item.output}{item.partialOutput ? "\n… 输出已截断" : ""}</pre></details>}
+										{item.output && <AnimatedDetails summary="工具输出"><pre className="cc-bash-out">{item.output}{item.partialOutput ? "\n… 输出已截断" : ""}</pre></AnimatedDetails>}
 									</>}
 									{item.kind === "plan" && <>
 										<strong>计划步骤</strong>

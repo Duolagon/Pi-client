@@ -102,6 +102,7 @@ export function SelectPopover({
 				ref={triggerRef}
 				type="button"
 				role="combobox"
+				data-value={value}
 				disabled={unavailable}
 				title={title ?? ariaLabel}
 				aria-label={ariaLabel}

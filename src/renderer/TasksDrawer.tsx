@@ -10,6 +10,7 @@ import { PermissionDialog } from "./PermissionDialog.tsx";
 import { CheckpointsDialog } from "./CheckpointsDialog.tsx";
 import { SlidingTabList } from "./SegmentedTabs.tsx";
 import { SelectPopover } from "./SelectPopover.tsx";
+import { AnimatedDetails } from "./SmoothCollapse.tsx";
 import { SurfacePresence } from "./Presence.tsx";
 import { RemoteJobsPanel } from "./RemoteJobsPanel.tsx";
 import type { RemoteJobRecord } from "../remote-job-types.ts";
@@ -46,6 +47,16 @@ const TASK_STOP_REASON_LABELS: Record<string, string> = {
 };
 
 const EXECUTOR_LABELS: Record<string, string> = { "pi-model":"Pi", codex: "Codex", claude: "Claude Code", kimi: "Kimi Code", antigravity: "Antigravity" };
+
+const EXTERNAL_EFFORT_OPTIONS = [
+	{ value: "", label: "思考强度 · 默认" },
+	{ value: "minimal", label: "极简 (minimal)" },
+	{ value: "low", label: "低 (low)" },
+	{ value: "medium", label: "中 (medium)" },
+	{ value: "high", label: "高 (high)" },
+	{ value: "xhigh", label: "极高 (xhigh)" },
+	{ value: "max", label: "最大 (max)" },
+];
 
 function formatStatusBadge(status: string): string {
 	return TASK_STATUS_LABELS[status] ?? status;
@@ -561,7 +572,15 @@ export function TasksDrawer({
 							</button>
 							{externalOnly && <div className="cc-external-launch-options">
 								<input aria-label="任务模型" placeholder="模型 · 默认" value={nativeModel} onChange={(event) => setNativeModel(event.target.value)} disabled={busy} maxLength={200} spellCheck={false} />
-								<input aria-label="任务思考强度" placeholder="思考强度 · 默认" value={nativeEffort} onChange={(event) => setNativeEffort(event.target.value)} disabled={busy} maxLength={32} spellCheck={false} />
+								<SelectPopover
+									ariaLabel="任务思考强度"
+									field
+									direction="down"
+									value={nativeEffort}
+									disabled={busy}
+									options={EXTERNAL_EFFORT_OPTIONS}
+									onChange={setNativeEffort}
+								/>
 							</div>}
 						</form>
 
@@ -662,7 +681,7 @@ export function TasksDrawer({
 										<pre className="cc-bash-out">{extDetail.output || "(暂无输出)"}</pre>
 										{extDetail.error && <p className="subtle-note cc-external-task-error">{extDetail.error}</p>}
 										{extDetail.structuredOutput !== undefined && (
-											<details><summary>结构化结果</summary><pre className="cc-bash-out">{JSON.stringify(extDetail.structuredOutput, null, 2)}</pre></details>
+											<AnimatedDetails summary="结构化结果"><pre className="cc-bash-out">{JSON.stringify(extDetail.structuredOutput, null, 2)}</pre></AnimatedDetails>
 										)}
 									</div>
 									<ExternalTaskTimeline task={extDetail} />

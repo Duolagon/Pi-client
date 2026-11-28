@@ -394,7 +394,8 @@
 	white-space: nowrap;
 }
 .cc-subagent-run-status-text.err { color: var(--cl-red); }
-.cc-subagent-run-status .cc-inline-task-btn { opacity: 0; transition: opacity var(--dur-fast) var(--ease); }
+.cc-subagent-run-status .cc-inline-task-btn { opacity: 0.45; transition: opacity var(--dur-fast) var(--ease); }
+.cc-subagent-run-row.run .cc-inline-task-btn { opacity: 0.88; }
 .cc-subagent-run-row:hover .cc-inline-task-btn,
 .cc-subagent-run-row:focus-within .cc-inline-task-btn { opacity: 1; }
 .cc-subagent-run-body section + section { margin-top: 8px; }
@@ -535,7 +536,8 @@
 	color: var(--cl-3);
 	font-variant-numeric: tabular-nums;
 }
-.cc-wf-step .cc-inline-task-btn { opacity: 0; transition: opacity var(--dur-fast) var(--ease); }
+.cc-wf-step .cc-inline-task-btn { opacity: 0.45; transition: opacity var(--dur-fast) var(--ease); }
+.cc-wf-step.run .cc-inline-task-btn { opacity: 0.88; }
 .cc-wf-step:hover .cc-inline-task-btn,
 .cc-wf-step:focus-within .cc-inline-task-btn { opacity: 1; }
 .cc-wf-group-error {
@@ -591,7 +593,7 @@
 	flex-direction: column;
 	gap: 3px;
 	border-top: 1px solid var(--cl-line-soft);
-	font-family: var(--font-mono, ui-monospace, monospace);
+	font-family: var(--mono, ui-monospace, monospace);
 	font-size: var(--fs-sm);
 }
 .cc-todo-item {
@@ -679,15 +681,22 @@
 }
 .cc-prompt-tier { display: flex; width: fit-content; margin: 0 0 4px; }
 @keyframes cc-ultracode-flow { to { background-position: 200% 0; } }
-.cc-input-wrap { position: relative; }
+.cc-input-wrap {
+	position: relative;
+	display: flex;
+}
 .cc-keyword-mirror {
 	position: absolute;
 	inset: 0;
+	box-sizing: border-box;
 	overflow: hidden;
 	pointer-events: none;
 	padding: 0 2px;
+	font-family: inherit;
 	font-size: var(--fs-lg);
 	line-height: var(--lh-body);
+	letter-spacing: inherit;
+	word-spacing: inherit;
 	white-space: pre-wrap;
 	overflow-wrap: break-word;
 	color: transparent;
@@ -709,6 +718,7 @@
 	display: block;
 	text-align: right;
 	font-size: 11px;
-	color: #db2777;
+	font-weight: 500;
+	color: var(--cl-clay);
 	pointer-events: none;
 }

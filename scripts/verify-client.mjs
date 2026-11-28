@@ -780,7 +780,7 @@ try {
 	await selectValue(nativeTasksDrawer.getByRole("combobox", { name: "任务执行器", exact: true }), "kimi");
 	await nativeTasksDrawer.getByRole("textbox", { name: "新建后台任务指令", exact: true }).fill("timeline");
 	await nativeTasksDrawer.getByRole("textbox", { name: "任务模型", exact: true }).fill("kimi-k3");
-	await nativeTasksDrawer.getByRole("textbox", { name: "任务思考强度", exact: true }).fill("high");
+	await selectValue(nativeTasksDrawer.getByRole("combobox", { name: "任务思考强度", exact: true }), "high");
 	await nativeTasksDrawer.getByRole("button", { name: "启动", exact: true }).click();
 	const nativeTimeline = nativeTasksDrawer.getByRole("region", { name: "执行时间线", exact: true });
 	await nativeTimeline.getByText("读取时间线演示文件", { exact: true }).waitFor();
@@ -812,7 +812,7 @@ try {
 	await candidateForm.getByRole("button", { name: "添加第三种方案", exact: true }).click();
 	await candidateForm.getByRole("combobox", { name: "方案 3 执行器", exact: true }).waitFor();
 	await candidateForm.getByRole("button", { name: "移除第三种方案", exact: true }).click();
-	for (const index of [1, 2]) await candidateForm.getByRole("combobox", { name: `方案 ${index} 执行器`, exact: true }).selectOption("kimi");
+	for (const index of [1, 2]) await selectValue(candidateForm.getByRole("combobox", { name: `方案 ${index} 执行器`, exact: true }), "kimi");
 	await candidateForm.getByRole("button", { name: "运行 2 种方案", exact: true }).click();
 	await nativeTasksDrawer.getByText("相同结果 ×2", { exact: true }).waitFor();
 	const comparisonTasks = await page.evaluate(async () => (await window.pi.externalAgents.list()).filter((task) => task.comparisonId));
@@ -845,8 +845,15 @@ try {
 	await externalChanges.getByText("updated second turn", { exact: true }).waitFor();
 	await externalChanges.getByRole("button", { name: "应用此文件", exact: true }).click();
 	await externalChanges.getByText("已应用到项目", { exact: true }).waitFor();
+	assert.notEqual(
+		await externalChanges.locator(".live-notice").evaluate((el) => getComputedStyle(el).backgroundColor),
+		"rgba(0, 0, 0, 0)",
+		".live-notice renders a styled banner background",
+	);
 	assert.equal(await readFile(join(project, "external-fixture-alpha.txt"), "utf8"), "first change\nupdated second turn\n");
 	await externalChanges.getByRole("button", { name: "丢弃此文件改动", exact: true }).click();
+	await page.getByRole("dialog", { name: "丢弃「external-fixture-alpha.txt」的改动？", exact: true })
+		.getByRole("button", { name: "确认丢弃", exact: true }).click();
 	await externalChanges.getByText("已丢弃此文件改动", { exact: true }).waitFor();
 	await assert.rejects(access(join(changedTask.workingDirectory, "external-fixture-alpha.txt")), { code: "ENOENT" });
 	await rm(join(project, "external-fixture-alpha.txt"));
@@ -2071,9 +2078,22 @@ try {
 
 	// ultracode keyword: it glows while typed, runs only that turn, and marks the prompt afterwards.
 	const composerBox = page.getByRole("textbox", { name: "输入任务", exact: true });
-	await composerBox.fill("请用 ultracode 检查标记");
-	await page.locator(".cc-keyword-mirror .cc-ultracode-word").filter({ hasText: "ultracode" }).waitFor();
+	await composerBox.fill(Array.from({ length: 16 }, (_, i) => `第 ${i + 1} 行 ultracode 滚动对齐检查`).join("\n"));
+	await page.locator(".cc-keyword-mirror .cc-ultracode-word").first().waitFor();
 	await page.locator(".cc-keyword-hint").filter({ hasText: "本轮按 ultracode 运行" }).waitFor();
+	const mirrorMetrics = await composerBox.evaluate(async (el) => {
+		const mirror = document.querySelector(".cc-keyword-mirror");
+		el.scrollTop = el.scrollHeight;
+		el.dispatchEvent(new Event("scroll"));
+		await new Promise((resolve) => requestAnimationFrame(resolve));
+		return {
+			heightDiff: Math.abs(el.clientHeight - mirror.clientHeight),
+			scrollDiff: Math.abs(el.scrollTop - mirror.scrollTop),
+			scrolled: el.scrollTop > 0,
+		};
+	});
+	assert.deepEqual(mirrorMetrics, { heightDiff: 0, scrollDiff: 0, scrolled: true }, "the keyword mirror matches textarea height and max scroll offset");
+	await composerBox.fill("请用 ultracode 检查标记");
 	await composerBox.fill("/ultracode on");
 	assert.equal(await page.locator(".cc-keyword-mirror").count(), 0, "the slash command is not the keyword");
 	await submit("请用 ultracode 检查标记");
@@ -2111,8 +2131,8 @@ try {
 		await multiDialog.getByRole("button", {name:"关闭对话框"}).click();
 		await multiDialog.waitFor({state:"detached"});
 	};
-	const roleModel = role => multiDialog.getByLabel(role+"模型",{exact:true});
-	const roleEffort = role => multiDialog.getByLabel(role+"思考强度",{exact:true});
+	const roleModel = role => multiDialog.getByRole("combobox", { name: role + "模型", exact: true });
+	const roleEffort = role => multiDialog.getByRole("combobox", { name: role + "思考强度", exact: true });
 	const route = model => JSON.stringify(["pi","desktop-demo",model]);
 	const selectedModel = selectControl("选择模型");
 	if ((await snapshot()).state?.model?.id !== "desktop-demo-1") {
@@ -2124,21 +2144,33 @@ try {
 	await openMultiSettings();
 	const detection = multiDialog.getByRole("switch",{name:"自动识别本机模型"});
 	assert.equal(await detection.isChecked(),false);
+	await detection.focus();
+	assert.notEqual(await detection.evaluate((el) => getComputedStyle(el).boxShadow), "none", "switch focus-visible ring is visible");
 	assert.deepEqual(await page.evaluate(() => window.pi.multiCatalog("auto")), {controllers:[],sources:[]});
 	await detection.click();
 	for (const tier of ["极致","性价比","平民"]) {
-		await multiDialog.getByRole("button",{name:"应用"+tier,exact:true}).click();
+		const applyBtn = multiDialog.getByRole("button",{name:"应用"+tier,exact:true});
+		await until(async () => !(await applyBtn.isDisabled()), "preset " + tier + " ready");
+		if (tier === "极致") {
+			// Clicking inside the 12px top-left padding corner of the preset card must activate the apply button.
+			await applyBtn.click({ position: { x: 4, y: 4 } });
+		} else {
+			await applyBtn.click();
+		}
 		await until(async()=>(await snapshot()).settings.multiProfiles?.active===tier,"applying "+tier);
 		const preset = (await snapshot()).settings.multiAgent;
 		assert.ok(preset.controller?.model && preset.executors?.[preset.implementation]?.model && preset.reviewer?.model);
 	}
 	checks.push("opt-in inventory is off on a new profile and all three verified plans apply their three roles");
-	await roleModel("主控").selectOption(route("desktop-demo-2"));
-	await roleEffort("主控").selectOption("high");
-	await roleModel("实现").selectOption(route("desktop-demo-1"));
-	await roleEffort("实现").selectOption("low");
-	await roleModel("审查").selectOption(route("desktop-demo-2"));
-	await roleEffort("审查").selectOption("medium");
+	await selectValue(roleModel("主控"), route("desktop-demo-2"));
+	await selectValue(roleEffort("主控"), "high");
+	await selectValue(roleModel("实现"), route("desktop-demo-1"));
+	await selectValue(roleEffort("实现"), "low");
+	await selectValue(roleModel("审查"), route("desktop-demo-2"));
+	await selectValue(roleEffort("审查"), "medium");
+	const dirtyHint = multiDialog.locator(".multi-dirty-hint");
+	await dirtyHint.waitFor();
+	assert.notEqual(await dirtyHint.evaluate((el) => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)", "unsaved hint has amber badge styling");
 	await multiDialog.getByLabel("方案名称",{exact:true}).fill("本地角色验证");
 	await multiDialog.getByRole("button",{name:"保存并应用",exact:true}).click();
 	await until(async()=>(await snapshot()).settings.multiProfiles?.active==="本地角色验证","saving all three model routes");
@@ -2148,10 +2180,10 @@ try {
 	assert.deepEqual(cfg.reviewer,{executor:"pi-model",model:"desktop-demo/desktop-demo-2",effort:"medium"});
 	await closeMultiSettings();
 	await openMultiSettings();
-	assert.equal(await roleModel("主控").inputValue(),route("desktop-demo-2"));
-	assert.equal(await roleEffort("审查").inputValue(),"medium");
+	assert.equal(await roleModel("主控").getAttribute("data-value"),route("desktop-demo-2"));
+	assert.equal(await roleEffort("审查").getAttribute("data-value"),"medium");
 	if (workspaceScreenshots) await multiSettingsGroup.screenshot({path:join(workspaceScreenshots,"multi-settings.png"),scale:"css",animations:"disabled"});
-	await roleEffort("实现").selectOption("high");
+	await selectValue(roleEffort("实现"), "high");
 	const settingsSearch = multiDialog.getByRole("searchbox", { name: "搜索设置项" });
 	await settingsSearch.fill("外观");
 	const appearance = selectControl("外观");
@@ -2163,7 +2195,7 @@ try {
 	await multiDialog.getByRole("button", { name: "保存设置", exact: true }).click();
 	await until(async () => (await snapshot()).settings.theme === themeBeforeDraft, "restoring the fixture theme");
 	await settingsSearch.fill("multi");
-	assert.equal(await roleEffort("实现").inputValue(), "high");
+	assert.equal(await roleEffort("实现").getAttribute("data-value"), "high");
 	checks.push("saving appearance settings preserves the unsaved Multi draft");
 	await multiDialog.getByRole("button",{name:"关闭对话框"}).click();
 	await page.getByRole("dialog", {name:"放弃未保存的设置更改？"}).getByRole("button",{name:"放弃更改"}).click();
@@ -2198,7 +2230,7 @@ try {
 	await openMultiSettings();
 	await multiDialog.getByRole("button", {name:"应用极致",exact:true}).click();
 	await until(async()=>(await snapshot()).settings.multiProfiles.active==="极致","applying a discovered profile");
-	await multiDialog.getByLabel("编辑方案").selectOption("本地角色验证");
+	await selectValue(multiDialog.getByRole("combobox", { name: "编辑方案", exact: true }), "本地角色验证");
 	await multiDialog.getByLabel("方案名称").fill("本地开发");
 	await multiDialog.getByRole("button",{name:"仅保存",exact:true}).click();
 	await until(async()=>(await snapshot()).settings.multiProfiles.saved.some(p=>p.name==="本地开发"),"saving a custom profile without activating it");

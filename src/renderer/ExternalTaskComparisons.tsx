@@ -1,7 +1,18 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { truncateText } from "../delegation-limits.ts";
 import type { ExternalExecutor, ExternalProvider, ExternalTask } from "../external-types.ts";
+import { SelectPopover } from "./SelectPopover.tsx";
 import { candidateDelta, groupExternalComparisons, type CandidateDelta } from "./external-comparisons.ts";
+
+const EXTERNAL_EFFORT_OPTIONS = [
+	{ value: "", label: "思考强度 · 默认" },
+	{ value: "minimal", label: "极简 (minimal)" },
+	{ value: "low", label: "低 (low)" },
+	{ value: "medium", label: "中 (medium)" },
+	{ value: "high", label: "高 (high)" },
+	{ value: "xhigh", label: "极高 (xhigh)" },
+	{ value: "max", label: "最大 (max)" },
+];
 
 interface DraftAlternative { executor: ExternalProvider; model: string; effort: string }
 
@@ -88,12 +99,25 @@ export function ExternalTaskComparisons({ task, tasks, executors, executorLabel,
 					{draft.map((alternative, index) => (
 						<div className="cc-external-candidate-config" key={index}>
 							<span>方案 {index + 1}</span>
-							<select aria-label={`方案 ${index + 1} 执行器`} value={alternative.executor}
-								onChange={(change) => updateDraft(index, { executor: change.target.value as ExternalProvider, model: "", effort: "" })}>
-								{available.map((executor) => <option key={executor.id} value={executor.id}>{executorLabel(executor.id)}</option>)}
-							</select>
+							<SelectPopover
+								ariaLabel={`方案 ${index + 1} 执行器`}
+								field
+								direction="down"
+								value={alternative.executor}
+								disabled={busy}
+								options={available.map((executor) => ({ value: executor.id, label: executorLabel(executor.id) }))}
+								onChange={(val) => updateDraft(index, { executor: val as ExternalProvider, model: "", effort: "" })}
+							/>
 							<input aria-label={`方案 ${index + 1} 模型`} placeholder="模型 · 默认" value={alternative.model} maxLength={200} spellCheck={false} onChange={(change) => updateDraft(index, { model: change.target.value })} />
-							<input aria-label={`方案 ${index + 1} 思考强度`} placeholder="思考强度 · 默认" value={alternative.effort} maxLength={32} spellCheck={false} onChange={(change) => updateDraft(index, { effort: change.target.value })} />
+							<SelectPopover
+								ariaLabel={`方案 ${index + 1} 思考强度`}
+								field
+								direction="down"
+								value={alternative.effort}
+								disabled={busy}
+								options={EXTERNAL_EFFORT_OPTIONS}
+								onChange={(val) => updateDraft(index, { effort: val })}
+							/>
 						</div>
 					))}
 					<div className="cc-tool-ctrl-actions cc-external-comparison-actions">

@@ -2,7 +2,31 @@
 	display: flex;
 	flex-basis: 100%;
 	flex-wrap: wrap;
-	gap: 6px;
+	gap: 8px;
+}
+
+.cc-external-launch-options input,
+.cc-external-launch-options .cc-select-popover.is-field {
+	flex: 1 1 180px;
+	min-width: 0;
+}
+
+.cc-external-launch-options input {
+	min-height: 32px;
+	padding: 5px 10px;
+	border: 1px solid var(--cl-line);
+	border-radius: var(--r-sm);
+	background: var(--cl-bg);
+	color: var(--cl-text);
+	font: inherit;
+	font-size: var(--fs-sm);
+	transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+
+.cc-external-launch-options input:focus-visible {
+	outline: none;
+	border-color: var(--cl-clay);
+	box-shadow: var(--focus-ring);
 }
 
 .cc-external-task-output {
@@ -12,10 +36,113 @@
 .cc-external-task-content > * + * { margin-top: 8px; }
 .cc-external-task-error { white-space: pre-wrap; overflow-wrap: anywhere; }
 
+.cc-external-timeline,
+.cc-external-comparisons,
+.live-external-changes {
+	border: 1px solid var(--cl-line);
+	border-radius: var(--r-md);
+	background: var(--cl-surface);
+}
+
+.live-external-changes {
+	display: grid;
+	gap: 10px;
+	padding: 12px 14px;
+}
+
+.live-external-changes h4 {
+	margin: 0;
+	font-size: var(--fs-md);
+}
+
+.live-external-changes p {
+	margin: 2px 0 0;
+}
+
+.cc-external-changes-head {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 10px;
+}
+
+.cc-external-file-select {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	flex: 1 1 240px;
+	max-width: 420px;
+	min-width: 0;
+	font-size: var(--fs-sm);
+	font-weight: 600;
+	color: var(--cl-2);
+}
+
+.cc-external-file-select span {
+	flex-shrink: 0;
+}
+
+.cc-external-file-select select {
+	flex: 1;
+	min-width: 0;
+	height: 32px;
+	padding: 0 10px;
+	border: 1px solid var(--cl-line);
+	border-radius: var(--r-sm);
+	background: var(--cl-bg);
+	color: var(--cl-text);
+	font: inherit;
+	font-size: var(--fs-sm);
+	transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+
+.cc-external-file-select select:focus-visible {
+	outline: none;
+	border-color: var(--cl-clay);
+	box-shadow: var(--focus-ring);
+}
+
+.cc-external-changes-actions {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-top: 2px;
+}
+
+.cc-external-review-box {
+	display: grid;
+	gap: 8px;
+	padding-top: 10px;
+	border-top: 1px solid var(--cl-line-soft);
+}
+
+.cc-external-review-box textarea {
+	width: 100%;
+	min-height: 58px;
+	padding: 8px 10px;
+	border: 1px solid var(--cl-line);
+	border-radius: var(--r-sm);
+	background: var(--cl-bg);
+	color: var(--cl-text);
+	font: inherit;
+	font-size: var(--fs-sm);
+	resize: vertical;
+	transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+
+.cc-external-review-box textarea:focus-visible {
+	outline: none;
+	border-color: var(--cl-clay);
+	box-shadow: var(--focus-ring);
+}
+
 .cc-external-timeline {
 	display: grid;
 	gap: 12px;
-	padding: 10px;
+	padding: 12px 14px;
 	font-size: var(--fs-sm);
 }
 
@@ -59,29 +186,65 @@
 .cc-external-plan-steps > li { display: flex; gap: 6px; align-items: baseline; padding: 2px 0; }
 .cc-external-plan-steps .cc-source-tag { flex: none; }
 
-.cc-external-comparisons { padding: 8px 10px 10px; }
+.cc-external-comparisons { padding: 12px 14px; }
 .cc-external-comparisons h3 { margin: 8px 0; font-size: var(--fs-md); }
 .cc-external-comparison-actions { flex-wrap: wrap; justify-content: flex-start; }
 .cc-external-comparison-form {
 	display: grid;
-	gap: 8px;
+	gap: 10px;
 	min-width: 0;
-	margin: 8px 0 0;
-	padding: 10px;
+	margin: 10px 0 0;
+	padding: 12px;
 	border: 1px solid var(--cl-line);
 	border-radius: var(--r-md);
+	background: var(--cl-bg);
+}
+.cc-external-comparison-form legend {
+	padding: 0 6px;
+	font-size: var(--fs-xs);
+	font-weight: 600;
+	color: var(--cl-2);
 }
 .cc-external-comparison-form p { margin: 0; }
-.cc-external-candidate-config { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.cc-external-candidate-config input { min-width: 110px; flex: 1; }
-.cc-external-candidate-config select {
+.cc-external-candidate-config { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.cc-external-candidate-config > span {
+	font-size: var(--fs-xs);
+	font-weight: 600;
+	color: var(--cl-2);
+	min-width: 44px;
+}
+.cc-external-candidate-config input {
+	min-width: 120px;
+	flex: 1;
 	height: 32px;
-	padding: 0 8px;
+	padding: 0 10px;
 	border: 1px solid var(--cl-line);
 	border-radius: var(--r-sm);
 	background: var(--cl-surface);
 	color: var(--cl-text);
+	font: inherit;
 	font-size: var(--fs-sm);
+	transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+.cc-external-candidate-config select {
+	height: 32px;
+	padding: 0 10px;
+	border: 1px solid var(--cl-line);
+	border-radius: var(--r-sm);
+	background: var(--cl-surface);
+	color: var(--cl-text);
+	font: inherit;
+	font-size: var(--fs-sm);
+	transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+.cc-external-candidate-config .cc-select-popover.is-field {
+	flex: 1 1 140px;
+	min-width: 120px;
+}
+.cc-external-candidate-config :is(select, input):focus-visible {
+	outline: none;
+	border-color: var(--cl-clay);
+	box-shadow: var(--focus-ring);
 }
 .cc-external-candidate-grid { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); }
 .cc-external-candidate { border: 1px solid var(--cl-line); border-radius: var(--r-md); padding: 10px; }

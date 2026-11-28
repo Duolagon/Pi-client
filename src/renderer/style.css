@@ -2532,18 +2532,26 @@
 }
 
 /* ── Shared dialog helpers used by Settings / Permission / Workspace panels ── */
-.live-error {
+.live-error,
+.live-notice {
 	display: flex;
 	gap: 8px;
 	align-items: flex-start;
-	background: var(--cl-remove);
-	color: var(--cl-red);
 	padding: 12px 16px;
 	font-size: var(--fs-sm);
 	line-height: var(--lh-body);
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 	border-radius: var(--r-lg);
+}
+.live-error {
+	background: var(--cl-remove);
+	color: var(--cl-red);
+}
+.live-notice {
+	background: color-mix(in srgb, var(--cl-green) 11%, var(--cl-surface));
+	border: 1px solid color-mix(in srgb, var(--cl-green) 28%, transparent);
+	color: var(--cl-green);
 }
 .live-settings {
 	overflow: auto;

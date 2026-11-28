@@ -348,7 +348,10 @@ export function LiveComposer({
 		draft.trimStart().startsWith("/") ? [] : ultracodeKeywordRanges(draft);
 	// The mirror mounts when the keyword appears; start it at the textarea's scroll position.
 	useLayoutEffect(() => {
-		if (mirrorRef.current && textarea.current) mirrorRef.current.scrollTop = textarea.current.scrollTop;
+		if (mirrorRef.current && textarea.current) {
+			mirrorRef.current.scrollTop = textarea.current.scrollTop;
+			mirrorRef.current.scrollLeft = textarea.current.scrollLeft;
+		}
 	});
 	const submit = async () => {
 		const trimmed = draft.trim();
@@ -843,7 +846,12 @@ export function LiveComposer({
 				)}
 				<textarea
 					className={keywordRanges.length ? "has-keyword" : undefined}
-					onScroll={(event) => { if (mirrorRef.current) mirrorRef.current.scrollTop = event.currentTarget.scrollTop; }}
+					onScroll={(event) => {
+						if (mirrorRef.current) {
+							mirrorRef.current.scrollTop = event.currentTarget.scrollTop;
+							mirrorRef.current.scrollLeft = event.currentTarget.scrollLeft;
+						}
+					}}
 					ref={(el) => {
 						textarea.current = el;
 						if (inputRef) inputRef.current = el;
@@ -1008,8 +1016,8 @@ export function LiveComposer({
 						}
 					}}
 				/>
-				{keywordRanges.length > 0 && <span className="cc-keyword-hint">本轮按 ultracode 运行</span>}
 				</div>
+				{keywordRanges.length > 0 && <span className="cc-keyword-hint">本轮按 ultracode 运行</span>}
 				<div className="cc-dock-toolbar">
 					<div className="cc-dock-left">
 						<button className="cl-icon-btn" type="button" aria-label="添加附件" title="添加图片或代码附件" onClick={() => fileInput.current?.click()}>

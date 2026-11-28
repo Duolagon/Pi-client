@@ -1,9 +1,19 @@
 import { useState, type FormEvent } from "react";
 import { Bot, Check, HelpCircle } from "lucide-react";
+import { externalExecutorDefinitions } from "../external-registry.ts";
 import type { ExternalApprovalRequest, ExternalApprovalResponse, ExternalTask } from "../external-types.ts";
 import { externalQuestionFields } from "./external-questions.ts";
 import { SelectPopover } from "./SelectPopover.tsx";
 import "./external-approval.css";
+
+const EXECUTOR_LABELS: Record<string, string> = {
+	...Object.fromEntries(externalExecutorDefinitions.map((d) => [d.id, d.label])),
+	"pi-model": "Pi",
+	codex: "Codex",
+	claude: "Claude Code",
+	kimi: "Kimi Code",
+	antigravity: "Antigravity",
+};
 
 export function ExternalApprovalCard({
 	task,
@@ -54,7 +64,7 @@ export function ExternalApprovalCard({
 				<span className="cc-inline-approval-icon" aria-hidden="true">
 					{question ? <HelpCircle size={15} /> : <Bot size={15} />}
 				</span>
-				<h3>{task.executor} · {task.title} · {question ? "需要回答" : request.toolName}</h3>
+				<h3>{EXECUTOR_LABELS[task.executor] ?? task.executor} · {task.title} · {question ? "需要回答" : request.toolName}</h3>
 			</div>
 			{request.description && <p className="subtle-note">{request.description}</p>}
 			{detailText && <pre className="permission-detail cc-bash-out">{detailText}</pre>}

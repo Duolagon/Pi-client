@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ChevronRight, Eye, Play, Square } from "lucide-react";
 import type { WorkflowRecord } from "../workflow-types.ts";
-import { SmoothCollapse } from "./SmoothCollapse.tsx";
+import { AnimatedDetails, SmoothCollapse } from "./SmoothCollapse.tsx";
 import { stepMetrics, stepState, workflowResultText, workflowState, workflowSummary, workflowTree } from "./workflow-tree.ts";
 
 const MAX_LOG_LINES = 6;
@@ -82,16 +82,14 @@ export function WorkflowTree({
 					))}
 					{!groups.length && <p className="cc-wf-log">{running ? "尚未启动任何步骤。" : "没有运行任何步骤。"}</p>}
 					{state === "err" && record.error && (
-						<details className="cc-wf-output">
-							<summary>错误详情</summary>
+						<AnimatedDetails className="cc-wf-output" summary="错误详情">
 							<pre>{record.error}</pre>
-						</details>
+						</AnimatedDetails>
 					)}
 					{resultText && (
-						<details className="cc-wf-output">
-							<summary>脚本返回值</summary>
+						<AnimatedDetails className="cc-wf-output" summary="脚本返回值">
 							<pre>{resultText}</pre>
-						</details>
+						</AnimatedDetails>
 					)}
 					<div className="cc-wf-actions">
 						{running && onStop && (
