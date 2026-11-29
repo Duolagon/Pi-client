@@ -212,6 +212,14 @@
 	gap: 10px;
 	padding-top: 10px;
 }
+/* Keep inventory menus inside the scrollable accordion, including its last row. */
+.multi-model-inventory .cc-select-popover.is-field {
+	flex-direction: column;
+}
+.multi-model-inventory .cc-select-popover.is-field .cc-select-menu {
+	position: static;
+	margin-top: 4px;
+}
 .multi-supplement summary {
 	cursor: pointer;
 	font-weight: 600;

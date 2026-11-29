@@ -523,7 +523,7 @@ export function MultiProfileEditor({
 					<small>主控或指定的审查模型不可用时会报告错误。</small>
 				</AnimatedDetails>
 				<AnimatedDetails
-					bodyClassName="multi-details-body"
+					bodyClassName="multi-details-body multi-model-inventory"
 					summary={
 						<>
 							本机模型与通道{" "}

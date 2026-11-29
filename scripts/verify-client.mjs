@@ -2162,6 +2162,42 @@ try {
 		assert.ok(preset.controller?.model && preset.executors?.[preset.implementation]?.model && preset.reviewer?.model);
 	}
 	checks.push("opt-in inventory is off on a new profile and all three verified plans apply their three roles");
+	const ratingWindow = await application.browserWindow(page);
+	const previousRatingBounds = await ratingWindow.evaluate(win => win.getBounds());
+	try {
+		await ratingWindow.evaluate(win => win.setSize(780, 680));
+		await page.waitForFunction(() => window.innerWidth === 780);
+		const inventory = multiDialog.locator("summary").filter({ hasText: "本机模型与通道" });
+		await inventory.click();
+		const resource = route("desktop-demo-1");
+		await selectValue(multiDialog.getByRole("combobox", { name: "模型资源", exact: true }), resource);
+		const cost = multiDialog.getByRole("combobox", { name: "成本标记", exact: true });
+		for (const value of ["low", "medium", "high", ""]) {
+			const menu = await selectListbox(cost);
+			const option = menu.getByRole("option").and(page.locator(`[value=${JSON.stringify(value)}]`));
+			const trigger = await cost.boundingBox();
+			await page.mouse.move(trigger.x + trigger.width / 2, trigger.y + trigger.height / 2);
+			// A locator click would scroll even a clipped overflow:hidden ancestor.
+			// Use the settings pane's real wheel and verify the pointer hit before clicking.
+			const hit = () => option.evaluate(node => {
+				const rect = node.getBoundingClientRect();
+				const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+				return node.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
+			});
+			let point = await hit();
+			if (!point) {
+				await page.mouse.wheel(0, 180);
+				await until(async () => Boolean(point = await hit()), "pointer reaches cost option " + (value || "auto"));
+			}
+			await page.mouse.click(point.x, point.y);
+			await menu.waitFor({ state: "hidden" });
+			await until(async () => ((await snapshot()).settings.multiProfiles.ratings?.[resource]?.cost ?? "") === value, "saving cost rating");
+		}
+		await inventory.click();
+	} finally {
+		await ratingWindow.evaluate((win, bounds) => win.setBounds(bounds), previousRatingBounds);
+	}
+	checks.push("all four Multi cost ratings accept real pointer clicks and persist at the 780px minimum window width");
 	await selectValue(roleModel("主控"), route("desktop-demo-2"));
 	await selectValue(roleEffort("主控"), "high");
 	await selectValue(roleModel("实现"), route("desktop-demo-1"));
