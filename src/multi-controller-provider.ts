@@ -6,6 +6,7 @@ import {
 	type AssistantMessage,
 } from "@earendil-works/pi-ai";
 import type { ProviderConfig } from "@earendil-works/pi-coding-agent";
+import { controllerTranscript, type ControllerBlock } from "./multi-controller-input.ts";
 import { CODEX_CONTROLLER } from "./multi-agent.ts";
 
 type Invoke = (
@@ -59,13 +60,13 @@ export function nativeControllerProvider(id: string, nativeEffort: string | unde
 							const content =
 								typeof m.content === "string"
 									? m.content
-									: m.content.flatMap((block) => {
+									: m.content.flatMap<ControllerBlock>((block) => {
 											if (block.type === "image")
 												throw new Error(
 													"Codex CLI 主控仅支持文本，请切换到支持图片的 Pi 主控。",
 												);
 											if (block.type === "text")
-												return [{ type: "text", text: block.text } as object];
+												return [{ type: "text", text: block.text }];
 											if (block.type === "toolCall")
 												return [
 													{
@@ -91,11 +92,7 @@ export function nativeControllerProvider(id: string, nativeEffort: string | unde
 						{
 							model: model.id,
 							effort: nativeEffort,
-							transcript: JSON.stringify({
-								system: getCurrentSystemPrompt(context.messages),
-								tools,
-								messages,
-							}),
+							transcript: controllerTranscript(getCurrentSystemPrompt(context.messages), tools, messages),
 						},
 						options?.signal,
 					);

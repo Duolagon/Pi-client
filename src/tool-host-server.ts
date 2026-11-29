@@ -1,3 +1,4 @@
+import { controllerMaxChars } from "./multi-controller-input.ts";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { MAX_CONCURRENT_TOOL_CALLS_PER_TOKEN, MAX_PROGRESS_LINE_BYTES } from "./delegation-limits.ts";
@@ -130,10 +131,12 @@ export class ToolHostServer {
 		let streamed = false;
 		try {
 			const chunks: Buffer[] = [];
+			// A controller code point can occupy four UTF-8 bytes on the loopback wire.
+			const maxBytes = request.url === "/multi-controller" ? 4 * controllerMaxChars : 3 * 1024 * 1024;
 			let bytes = 0;
 			for await (const chunk of request) {
 				bytes += chunk.length;
-				if (bytes > 3 * 1024 * 1024) {
+				if (bytes > maxBytes) {
 					reply(413, { ok: false, error: "Tool request is too large" });
 					request.resume();
 					return;

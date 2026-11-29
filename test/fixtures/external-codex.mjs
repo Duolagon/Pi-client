@@ -8,6 +8,22 @@ if (process.argv.includes("--version")) {
 	process.exit(0);
 }
 
+// Exercise the controller's stdin/output-file protocol independently of the task App Server.
+if (process.argv[2] === "exec" && process.argv.includes("--output-schema")) {
+	let prompt = "";
+	process.stdin.setEncoding("utf8");
+	for await (const chunk of process.stdin) prompt += chunk;
+	const length = Array.from(prompt).length;
+	if (length > 1_048_576) throw new Error(`turn/start: input_too_large, actual_chars=${length}`);
+	const transcript = JSON.parse(prompt.slice(prompt.indexOf("\n") + 1));
+	const last = transcript.messages.at(-1);
+	if (!transcript.system || !transcript.tools.length || !transcript.historyNotice ||
+		last.role !== "user" || !JSON.stringify(last.content).includes("验证 Codex 长历史主控") || prompt.includes("OLD_CONTROLLER_HISTORY"))
+		throw new Error("Incomplete or unexpected controller transcript");
+	await writeFile(process.argv[process.argv.indexOf("-o") + 1], JSON.stringify({ text: "Codex 主控长历史回放成功", calls: [] }));
+	process.exit(0);
+}
+
 const pending = new Map();
 const input = createInterface({ input: process.stdin });
 let serial = 0;

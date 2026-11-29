@@ -128,6 +128,8 @@ npm run verify:client
 npm run verify:client -- --screenshots
 ```
 
+可用 `npm run verify:client -- --controller-smoke` 单独回放 Codex 主控长历史场景。测试通过打包应用发送真实会话，由本地模拟 CLI 检查最终输入长度、当前请求和工具声明。
+
 交互验证会启动正式打包应用，使用独立临时目录和本地演示模型，检查模型／思考选择、附件隔离与限制、工具审批、流式重载恢复与停止、文件修改与 Git 差异、命令面板，以及真实 preload 的会话树、检查点、PTY、后台任务和 Worktree 接口。
 
 测试使用独立临时目录与脚本化本地测试模型，运行真实 Pi Agent 循环和读写/命令工具，不使用真实模型凭据或付费 API。

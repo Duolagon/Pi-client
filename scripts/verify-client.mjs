@@ -123,7 +123,7 @@ let application;
 let page;
 const checks = [];
 let previewServer;
-try {
+async function verifyClient() {
 	application = await electron.launch({ executablePath: executable, args: testArgs, env, timeout: 30000 });
 	page = await application.firstWindow();
 	page.setDefaultTimeout(15000);
@@ -179,6 +179,40 @@ try {
 	};
 	await ready();
 	assert.ok((await snapshot()).models.length >= 2);
+	const installCodexFixture = async () => {
+		const binary = join(root, "codex-fixture");
+		await cp(join(repo, "test/fixtures/external-codex.mjs"), binary);
+		await chmod(binary, 0o700);
+		await page.evaluate(executable => window.pi.externalAgents.configure({ id: "codex", executable, enabled: true }), binary);
+	};
+	const verifyControllerLimit = async () => {
+		await page.evaluate(async () => {
+			const { active } = await window.pi.snapshot();
+			await window.pi.sendPrompt(active.id, { text: "OLD_CONTROLLER_HISTORY " + "fixture log ".repeat(110_000).slice(0, 1_186_247), attachments: [] });
+		});
+		await page.waitForFunction(async () => {
+			const { messages, state } = await window.pi.snapshot();
+			return !state?.isStreaming && messages.some(message => message.role === "assistant" &&
+				message.content?.some(part => part.type === "text" && part.text.includes("客户端与 Pi 引擎连接正常")));
+		}, undefined, { timeout: 60_000, polling: 500 });
+		await page.evaluate(async () => {
+			const { settings } = await window.pi.snapshot();
+			await window.pi.saveSettings({ permission: settings.permission, theme: settings.theme,
+				multiAgent: { controller: { model: { provider: "desktop-codex-cli", id: "fixture-large" }, nativeEffort: "low" } } });
+		});
+		await selectValue(selectControl("编排档位"), "multi");
+		await submit("验证 Codex 长历史主控");
+		await page.getByText("Codex 主控长历史回放成功", { exact: true }).waitFor();
+		await idle();
+		checks.push("the packaged Multi controller sends the current request, system and tools through codex exec after a 1,186,247-character history");
+	};
+	if (process.argv.includes("--controller-smoke")) {
+		await installCodexFixture();
+		await verifyControllerLimit();
+		assert.deepEqual(pageErrors, []);
+		console.log(JSON.stringify({ passed: checks }, null, 2));
+		return;
+	}
 	// Stub only the separate Kaggle browser profile. The app and its conversation
 	// still use the same Chromium and host IPC as the packaged build.
 	const fixtureNotebook = "https://www.kaggle.com/code/fixture/local-notebook/edit";
@@ -771,15 +805,12 @@ try {
 	const answeredExternalQuestion = await page.evaluate((id) => window.pi.externalAgents.snapshot(id), externalQuestionTask.id);
 	assert.deepEqual(JSON.parse(answeredExternalQuestion.output), { action: "accept", content: { q0: "blue", q1: ["test"] } });
 	checks.push("external structured questions stay inline, preserve the chat focus and return native structured answers");
-	const fakeCodex = join(root, "codex-fixture");
-	await cp(join(repo, "test/fixtures/external-codex.mjs"), fakeCodex);
-	await chmod(fakeCodex, 0o700);
-	await page.evaluate(async (executable) => {
-		await window.pi.externalAgents.configure({ id: "codex", executable, enabled: true });
+	await installCodexFixture();
+	await page.evaluate(async () => {
 		for (const { id } of await window.pi.externalAgents.executors()) {
 			if (id !== "codex" && id !== "kimi") await window.pi.externalAgents.configure({ id, enabled: false });
 		}
-	}, fakeCodex);
+	});
 	await page.getByRole("button", { name: "后台任务与 Worktree", exact: true }).click();
 	const nativeTasksDrawer = page.getByRole("dialog", { name: "后台任务、子 Agent 与 Worktree (/tasks)", exact: true });
 	const assertEffortOptions = async (control, expected) => {
@@ -2348,6 +2379,9 @@ try {
 	checks.push(await verifyCommitDraft(executable));
 	if (process.platform === "darwin") checks.push(await verifyWerewolf(executable, workspaceScreenshots ? join(workspaceScreenshots, "werewolf-evidence.png") : undefined));
 
+	await newChat();
+	await verifyControllerLimit();
+
 	assert.deepEqual(pageErrors, []);
 	if (capture)
 		for (const name of ["client-light.png", "client-dark.png"])
@@ -2360,6 +2394,10 @@ try {
 		await new Promise((resolve) => process.stdin.once("data", resolve));
 		process.stdin.pause();
 	}
+}
+
+try {
+	await verifyClient();
 } catch (error) {
 	const artifacts = join(repo, "artifacts");
 	await mkdir(artifacts, { recursive: true });

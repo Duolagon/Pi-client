@@ -1,3 +1,4 @@
+import { controllerPrompt } from "./multi-controller-input.ts";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -33,6 +34,7 @@ export async function runCodexController(
 	signal: AbortSignal,
 ) {
 	signal.throwIfAborted();
+	const prompt = controllerPrompt(transcript);
 	const dir = await mkdtemp(join(tmpdir(), "pi-controller-"));
 	try {
 		const output = join(dir, "response.json"),
@@ -115,10 +117,7 @@ export async function runCodexController(
 			);
 		});
 		proc.stdin.on("error", () => {}); // An early CLI exit is reported with its native diagnostic.
-		proc.stdin.end(
-			"Act as the main Pi Desktop controller. Use the system instructions and tool declarations in the supplied transcript. Return the next assistant turn. To use Pi tools, return calls with exact tool names and JSON object arguments encoded as strings. Pi will execute and return their results. Use no local Codex tools. Return an empty calls array for a final response.\n" +
-				transcript,
-		);
+		proc.stdin.end(prompt);
 		try {
 			await completion;
 		} finally {
