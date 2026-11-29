@@ -3480,6 +3480,22 @@ export class DesktopService {
 
 	subscribeExternal(listener: (event: ExternalEvent) => void): () => void { return this.external.subscribe(listener); }
 	async externalExecutors(options?: { verifyCompatibility?: boolean }) { return (await this.external.executors(options)).filter(item => item.id !== "pi-model"); }
+	async externalModels(executor: ExternalProvider, owner: string) {
+		const pinned = this.effectiveTier(owner) === "multi" ? this.multiSettingsFor(owner)?.executors?.[executor]?.model : undefined;
+		const [source] = await discoverMultiSources(await this.externalExecutors(), [], this.externalDiscoveryOptions(), [executor]);
+		return source.models.filter(row => row.access !== "unsupported").map(({ id, efforts, current }) => ({
+			id, efforts, current: pinned ? id === pinned : current,
+		}));
+	}
+
+	private externalDiscoveryOptions() {
+		const runtimeDir = this.options.runtimeDir ?? (this.options.entry ? dirname(dirname(dirname(this.options.entry))) : this.options.dataDir);
+		return {
+			env: { ...process.env, ...this.options.env, ...networkEnvironment(this.store.settings) },
+			nodeExecutable: this.options.executable, helperPath: this.options.claudeHelperPath ?? join(runtimeDir, "external-claude-helper.mjs"),
+		};
+	}
+
 	private startMultiScan() {
 		if (this.store.settings.multiProfiles?.autoDetect) void this.multiCatalog("auto").catch(() => {});
 	}
@@ -3513,10 +3529,7 @@ export class DesktopService {
 			} catch { /* Native CLI discovery also works without an available Pi runtime. */ }
 			finally { await agent?.stop(); await rm(cwd,{recursive:true,force:true}); }
 		}
-		const sources = await discoverMultiSources(await this.external.executors({multiInventory:true}), this.external.list(), {
-			env: { ...process.env, ...this.options.env, ...networkEnvironment(this.store.settings) },
-			nodeExecutable: this.options.executable, helperPath: this.options.claudeHelperPath ?? join(runtimeDir, "external-claude-helper.mjs"),
-		});
+		const sources = await discoverMultiSources(await this.external.executors({multiInventory:true}), this.external.list(), this.externalDiscoveryOptions());
 		return { controllers: controllers.filter(m => m.provider !== CODEX_CONTROLLER), sources, observations: this.store.settings.multiProfiles?.observations };
 	}
 

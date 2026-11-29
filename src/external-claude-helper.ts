@@ -10,6 +10,8 @@ import { redactDiagnostic, type ExternalFailureKind } from "./external-errors.ts
 import { parseAgentOutputSchema, type AgentOutputSchema } from "./agent-output-schema.ts";
 import { externalPlan } from "./external-plan.ts";
 
+const claudeEfforts = ["low", "medium", "high", "xhigh", "max"] as const;
+
 export interface ClaudeHelperConfig {
 	executable: string;
 	cwd: string;
@@ -19,7 +21,7 @@ export interface ClaudeHelperConfig {
 	maxBudgetUsd?: number;
 	/** Native model id or alias (e.g. `opus`, `claude-sonnet-5-5`); absent keeps the CLI default. */
 	model?: string;
-	effort?: "low" | "medium" | "high" | "xhigh" | "max";
+	effort?: typeof claudeEfforts[number];
 	outputSchema?: AgentOutputSchema;
 }
 export type ClaudeHelperRequest =
@@ -108,7 +110,7 @@ export class ClaudeSdkHelper {
 					throw new Error("Invalid Claude budget");
 				if (config.model !== undefined && (typeof config.model !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:/@[\]-]{0,199}$/.test(config.model)))
 					throw new Error("Invalid Claude model");
-				if (config.effort !== undefined && !["low", "medium", "high", "xhigh", "max"].includes(config.effort as string)) throw new Error("Invalid Claude effort");
+				if (config.effort !== undefined && !claudeEfforts.some(level => level === config.effort)) throw new Error("Invalid Claude effort");
 				this.config = { executable: config.executable, cwd: config.cwd, policy: validateRuntimePolicy(config.policy),
 					model: config.model as string | undefined, effort: config.effort as ClaudeHelperConfig["effort"],
 					outputSchema: config.outputSchema === undefined ? undefined : parseAgentOutputSchema(config.outputSchema),
@@ -126,7 +128,9 @@ export class ClaudeSdkHelper {
 				const missingAuth = account?.apiProvider === "firstParty" && !account.email &&
 					!([account.tokenSource, account.apiKeySource].some(source => source && source !== "none"));
 				this.respond(request.id, models.flatMap(model => [...new Set([model.value, model.resolvedModel].filter(Boolean))].map(id => ({
-					id, efforts: model.supportedEffortLevels ?? [], access: missingAuth ? "auth" : "listed",
+					id, ...(id === "default" ? { current: true } : {}),
+					efforts: model.supportsEffort === false ? [] : claudeEfforts.filter(level => model.supportedEffortLevels?.includes(level)),
+					access: missingAuth ? "auth" : "listed",
 					...(account?.subscriptionType && account.subscriptionType !== "none" ? { billing: "subscription" } : {}),
 				}))));
 				return;

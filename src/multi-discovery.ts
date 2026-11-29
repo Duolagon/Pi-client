@@ -40,10 +40,10 @@ async function probe(id: MultiExecutorId, executable: string, cwd: string, optio
 			const help = subscription ? await promisify(execFile)(executable, ["exec", "--help"], { cwd, env, timeout: 4000 }).then(r => r.stdout, () => "") : "";
 			const controller = ["--ignore-user-config", "--output-schema", "--ephemeral", "--ignore-rules"].every(flag => help.includes(flag));
 			return models.filter(item => !item.hidden).map(item => ({ id: String(item.model ?? item.id ?? ""),
-				controller, current: config?.config?.model ? config.config.model === item.model : item.isDefault === true,
+				controller, current: config?.config?.model ? [item.model, item.id].includes(config.config.model) : item.isDefault === true,
 				access: (!provider || provider === "openai") && account?.requiresOpenaiAuth && account.account === null ? "auth" : "listed",
 				...(subscription ? { billing: "subscription" as const } : {}),
-				efforts: strings(item.supportedReasoningEfforts).concat(list(item.supportedReasoningEfforts).map(v => String(v.reasoningEffort))) }));
+				efforts: strings(item.supportedReasoningEfforts).concat(strings(list(item.supportedReasoningEfforts).map(v => v.reasoningEffort))) }));
 		}
 		const acp = await rpc.request<{ protocolVersion: number; agentCapabilities?: { sessionCapabilities?: { close?: object } } }>("initialize", { protocolVersion: 1, clientInfo, clientCapabilities: {} }, 8000);
 		if (acp.protocolVersion !== 1) throw new Error("Unsupported ACP protocol");
@@ -66,7 +66,7 @@ async function probe(id: MultiExecutorId, executable: string, cwd: string, optio
 				const row: NativeModel = { id: model, efforts: [], access: "listed", billing: routes.get(model.split("/")[0]), current: (selector?.currentValue ?? session.models?.currentModelId) === model };
 				if (!selector && session.models?.currentModelId !== model) row.access = "unsupported";
 				rows.push(row);
-				if (selector?.currentValue === model) row.efforts = configValues(thought?.options);
+				if (row.current) row.efforts = configValues(thought?.options);
 				else if (selector?.id && Date.now() < deadline && isExternalModelId(model, id)) {
 					// This changes only the disposable ACP session. Legacy set_model can change the CLI default.
 					try {
@@ -106,10 +106,10 @@ export function recentModelAccess(tasks: readonly ExternalTask[], executor: Mult
 	return latestObservation(tasks, executor, model, probe)?.access;
 }
 
-export async function discoverMultiSources(executors: ExternalExecutor[], tasks: ExternalTask[], options: DiscoveryOptions): Promise<NativeSource[]> {
+export async function discoverMultiSources(executors: ExternalExecutor[], tasks: ExternalTask[], options: DiscoveryOptions, ids: readonly MultiExecutorId[] = MULTI_EXECUTORS): Promise<NativeSource[]> {
 	const cwd = await mkdtemp(join(tmpdir(), "pi-models-"));
 	try {
-		return await Promise.all(MULTI_EXECUTORS.filter(id => id !== "pi-model").map(async id => {
+		return await Promise.all(ids.filter(id => id !== "pi-model").map(async id => {
 			const exe = executors.find(item => item.id === id);
 			const source: NativeSource = { id, readOnly: !!exe?.capabilities.readOnly, models: [] };
 			if (!exe?.enabled || !exe.available || !exe.executable) {

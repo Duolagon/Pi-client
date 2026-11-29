@@ -12,6 +12,7 @@ const api: DesktopAPI = {
 	verifyMultiResource: key => ipcRenderer.invoke("pi:multi:verify", key),
 	updateMultiProfile: (action) => ipcRenderer.invoke("pi:multi:profile", action),
 	externalAgents: {
+		models: (executor, conversationId) => ipcRenderer.invoke("pi:external:models", executor, conversationId),
 		executors: (options) => ipcRenderer.invoke("pi:external:executors", options),
 		configure: (input) => ipcRenderer.invoke("pi:external:configure", input),
 		start: (input) => ipcRenderer.invoke("pi:external:start", input),

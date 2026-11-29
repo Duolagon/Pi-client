@@ -97,7 +97,7 @@ test("external IPC exposes all endpoints through the host gate, continues exact 
 	const data = await setup(); t.after(data.cleanup);
 	assert.deepEqual([...data.handlers.keys()].sort(), [
 		"pi:external:cancel", "pi:external:change-files", "pi:external:compare", "pi:external:configure", "pi:external:diff",
-		"pi:external:executors", "pi:external:list", "pi:external:replay", "pi:external:respond", "pi:external:result",
+		"pi:external:executors", "pi:external:list", "pi:external:models", "pi:external:replay", "pi:external:respond", "pi:external:result",
 		"pi:external:review", "pi:external:send", "pi:external:snapshot", "pi:external:start",
 	]);
 	const executors = await data.invoke<ExternalExecutor[]>("pi:external:executors");
@@ -165,6 +165,7 @@ test("external IPC rejects malformed fields, enums, local paths, owner IDs, wait
 	const data = await setup(); t.after(data.cleanup);
 	const start = { executor: "codex", description: "Valid", prompt: "valid" };
 	const invalid: Array<[string, ...unknown[]]> = [
+		["pi:external:models", "unknown"], ["pi:external:models", "pi-model"],
 		["pi:external:configure", null], ["pi:external:configure", []],
 		["pi:external:configure", { id: ["codex"] }], ["pi:external:configure", { id: "unknown" }],
 		["pi:external:configure", { id: "codex", enabled: "true" }], ["pi:external:configure", { id: "codex", executable: "relative/path" }],

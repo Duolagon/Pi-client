@@ -458,5 +458,12 @@ test("applying a saved profile validates native resources before replacing setti
 		assert.equal(next.settings.multiProfiles?.active, "开发");
 		assert.deepEqual(next.settings.multiProfiles?.saved[0].config, mutable);
 		assert.deepEqual(next.settings.multiAgent, mutable);
+		await service.saveSettings({ ...next.settings, multiAgent: { ...mutable, executors: { codex: { model: "fixture-small", effort: "low" } } } });
+		await service.updateConversationMeta(data.parentId, { codingTier: "multi" });
+		const catalog = await service.externalModels("codex", data.parentId);
+		assert.deepEqual(catalog.find(row => row.current)?.efforts, ["low"]);
+		const override = await service.startExternal({ executor: "codex", model: "fixture-large", description: "Override", prompt: "Override" });
+		assert.equal(override.model, "fixture-large");
+		assert.equal(override.effort, undefined);
 	} finally { await service.close(); await data.fixture.cleanup(); }
 });

@@ -1,3 +1,4 @@
+import { formatEffort } from "./effort-labels.ts";
 import { useEffect, useState } from "react";
 import { Crown, Code2, ScanLine } from "lucide-react";
 import { CODEX_CONTROLLER } from "../multi-agent.ts";
@@ -33,20 +34,6 @@ const channels: Record<string, string> = {
 	claude: "Claude Code",
 	kimi: "Kimi Code",
 };
-const EFFORT_LABELS: Record<string, string> = {
-	off: "关闭 (off)",
-	on: "开启 (on)",
-	minimal: "极简 (minimal)",
-	low: "低 (low)",
-	medium: "中 (medium)",
-	high: "高 (high)",
-	xhigh: "极高 (xhigh)",
-	max: "最大 (max)",
-	ultra: "超强 (ultra)",
-};
-function formatEffort(effort?: string): string {
-	return effort ? (EFFORT_LABELS[effort] ?? effort) : "通道默认";
-}
 const roles = [
 	{ name: "主控", icon: Crown },
 	{ name: "实现", icon: Code2 },

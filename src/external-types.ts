@@ -203,7 +203,10 @@ export type ExternalEvent = {
 	event: ExternalAdapterEvent | { type: "task_updated"; task: ExternalTask } | { type: "approval"; request: ExternalApprovalRequest } | { type: "approval_resolved"; id: string };
 };
 export interface ExternalReplay { events: ExternalEvent[]; latestSequence: number; truncated: boolean }
+export interface ExternalModelEfforts { id: string; efforts: string[]; current?: boolean }
+
 export interface DesktopExternalAgentsAPI {
+	models(executor: ExternalProvider, conversationId: string): Promise<ExternalModelEfforts[]>;
 	executors(options?: { verifyCompatibility?: boolean }): Promise<ExternalExecutor[]>;
 	configure(input: ExternalExecutorInput): Promise<ExternalExecutor[]>;
 	start(input: ExternalTaskStartInput): Promise<ExternalTask>;

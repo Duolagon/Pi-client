@@ -774,13 +774,37 @@ try {
 	const fakeCodex = join(root, "codex-fixture");
 	await cp(join(repo, "test/fixtures/external-codex.mjs"), fakeCodex);
 	await chmod(fakeCodex, 0o700);
-	await page.evaluate((executable) => window.pi.externalAgents.configure({ id: "codex", executable, enabled: true }), fakeCodex);
+	await page.evaluate(async (executable) => {
+		await window.pi.externalAgents.configure({ id: "codex", executable, enabled: true });
+		for (const { id } of await window.pi.externalAgents.executors()) {
+			if (id !== "codex" && id !== "kimi") await window.pi.externalAgents.configure({ id, enabled: false });
+		}
+	}, fakeCodex);
 	await page.getByRole("button", { name: "后台任务与 Worktree", exact: true }).click();
 	const nativeTasksDrawer = page.getByRole("dialog", { name: "后台任务、子 Agent 与 Worktree (/tasks)", exact: true });
-	await selectValue(nativeTasksDrawer.getByRole("combobox", { name: "任务执行器", exact: true }), "kimi");
+	const assertEffortOptions = async (control, expected) => {
+		const list = await selectListbox(control);
+		assert.deepEqual(await list.getByRole("option").evaluateAll(nodes => nodes.map(node => node.value)), ["", ...expected]);
+		await control.press("Escape");
+		await list.waitFor({ state: "hidden" });
+	};
+	const launcher = nativeTasksDrawer.getByRole("combobox", { name: "任务执行器", exact: true });
+	const launchModel = nativeTasksDrawer.getByRole("textbox", { name: "任务模型", exact: true });
+	const launchEffort = nativeTasksDrawer.getByRole("combobox", { name: "任务思考强度", exact: true });
+	await selectValue(launcher, "codex");
+	await assertEffortOptions(launchEffort, ["low", "high", "max"]);
+	await selectValue(launchEffort, "max");
+	await launchModel.fill("fixture-small");
+	assert.equal(await launchEffort.getAttribute("data-value"), "");
+	await assertEffortOptions(launchEffort, ["low"]);
+	await launchModel.fill("unknown-model");
+	await assertEffortOptions(launchEffort, []);
+	await selectValue(launcher, "kimi");
+	await assertEffortOptions(launchEffort, ["low"]);
 	await nativeTasksDrawer.getByRole("textbox", { name: "新建后台任务指令", exact: true }).fill("timeline");
-	await nativeTasksDrawer.getByRole("textbox", { name: "任务模型", exact: true }).fill("kimi-k3");
-	await selectValue(nativeTasksDrawer.getByRole("combobox", { name: "任务思考强度", exact: true }), "high");
+	await launchModel.fill("kimi-k3");
+	await assertEffortOptions(launchEffort, ["low", "high"]);
+	await selectValue(launchEffort, "high");
 	await nativeTasksDrawer.getByRole("button", { name: "启动", exact: true }).click();
 	const nativeTimeline = nativeTasksDrawer.getByRole("region", { name: "执行时间线", exact: true });
 	await nativeTimeline.getByText("读取时间线演示文件", { exact: true }).waitFor();
@@ -793,6 +817,7 @@ try {
 	const timelineTask = await page.evaluate(async () => (await window.pi.externalAgents.list()).find((task) => task.title === "timeline"));
 	assert.equal(timelineTask.model, "kimi-k3");
 	assert.equal(timelineTask.effort, "high");
+	checks.push("task launch filters effort by the executor and effective model and submits the selected level");
 	await nativeTasksDrawer.getByRole("button", { name: "返回列表", exact: true }).click();
 	await nativeTasksDrawer.locator(".cc-tool-ctrl-row").filter({ has: page.getByText("timeline", { exact: true }) })
 		.getByRole("button", { name: "详情", exact: true }).click();
@@ -812,11 +837,31 @@ try {
 	await candidateForm.getByRole("button", { name: "添加第三种方案", exact: true }).click();
 	await candidateForm.getByRole("combobox", { name: "方案 3 执行器", exact: true }).waitFor();
 	await candidateForm.getByRole("button", { name: "移除第三种方案", exact: true }).click();
-	for (const index of [1, 2]) await selectValue(candidateForm.getByRole("combobox", { name: `方案 ${index} 执行器`, exact: true }), "kimi");
+	const candidateControl = (index, field) => candidateForm.getByRole("combobox", { name: `方案 ${index} ${field}`, exact: true });
+	const firstEffort = candidateControl(1, "思考强度");
+	const secondEffort = candidateControl(2, "思考强度");
+	const firstModel = candidateForm.getByRole("textbox", { name: "方案 1 模型", exact: true });
+	await selectValue(candidateControl(1, "执行器"), "codex");
+	await assertEffortOptions(firstEffort, ["low", "high", "max"]);
+	await selectValue(firstEffort, "max");
+	await selectValue(candidateControl(2, "执行器"), "kimi");
+	await candidateForm.getByRole("textbox", { name: "方案 2 模型", exact: true }).fill("kimi-k3");
+	await assertEffortOptions(secondEffort, ["low", "high"]);
+	await selectValue(secondEffort, "high");
+	await selectValue(candidateControl(1, "执行器"), "kimi");
+	assert.equal(await firstEffort.getAttribute("data-value"), "");
+	await firstModel.fill("kimi-k3");
+	await selectValue(firstEffort, "high");
+	await firstModel.fill("kimi-default");
+	await assertEffortOptions(firstEffort, ["low"]);
+	assert.equal(await firstEffort.getAttribute("data-value"), "");
+	assert.equal(await secondEffort.getAttribute("data-value"), "high");
 	await candidateForm.getByRole("button", { name: "运行 2 种方案", exact: true }).click();
 	await nativeTasksDrawer.getByText("相同结果 ×2", { exact: true }).waitFor();
 	const comparisonTasks = await page.evaluate(async () => (await window.pi.externalAgents.list()).filter((task) => task.comparisonId));
 	assert.equal(comparisonTasks.length, 2);
+	assert.deepEqual(comparisonTasks.map(task => [task.model, task.effort]).sort(), [["kimi-default", undefined], ["kimi-k3", "high"]]);
+	checks.push("comparison candidates filter effort independently and never submit a level left over from a different executor or model");
 	assert.equal(new Set(comparisonTasks.map((task) => task.comparisonId)).size, 1);
 	assert.equal(new Set(comparisonTasks.map((task) => task.worktreeId)).size, 2);
 	checks.push("explicit comparison launches separate candidate worktrees and deduplicates equivalent successful outputs in the result view");
@@ -2116,10 +2161,6 @@ try {
 	await page.locator(".cc-dock-header .cc-ultracode-badge").waitFor({ state: "detached" });
 	checks.push("the ultracode keyword glows while typed, runs only its own turn, marks that prompt, and a standing ultracode conversation shows a dock badge");
 
-	await page.evaluate(async () => {
-		for (const {id} of await window.pi.externalAgents.executors())
-			if (id !== "kimi" && id !== "codex") await window.pi.externalAgents.configure({id,enabled:false});
-	});
 	const multiDialog = page.getByRole("dialog", { name: "设置与模型连接", exact: true });
 	const multiSettingsGroup = multiDialog.getByRole("region", { name: "Multi 协作方案", exact: true });
 	const openMultiSettings = async () => {

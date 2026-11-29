@@ -304,7 +304,10 @@ export class ExternalAgents {
 		return this.serialize(async () => {
 			if (this.options.delegated(owner)) throw new Error("子任务不能再委派外部 Agent。");
 			validatePrompt(input.prompt); validateDescription(input.description);
-			const model = externalModelOptions(input.model === "inherit" ? defaults?.model : input.model ?? defaults?.model, input.effort ?? defaults?.effort, input.executor);
+			const modelId = input.model === "inherit" ? defaults?.model : input.model ?? defaults?.model;
+			// A profile's effort belongs to its model. An override uses the new model's native default.
+			const effort = input.effort ?? (modelId === defaults?.model ? defaults?.effort : undefined);
+			const model = externalModelOptions(modelId, effort, input.executor);
 			const outputSchema = input.output_schema === undefined ? undefined : parseAgentOutputSchema(input.output_schema);
 			if (!isExternalProvider(input.executor)) throw new Error("未知外部执行器。");
 			const previous = toolCallId && [...this.tasks.values()].find(({ task }) => task.parentConversationId === owner && task.parentToolCallId === toolCallId);

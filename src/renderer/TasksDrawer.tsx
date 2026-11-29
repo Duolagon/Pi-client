@@ -1,3 +1,4 @@
+import { ExternalEffortSelect } from "./ExternalEffortSelect.tsx";
 import { useEffect, useState } from "react";
 import { ArrowDownToLine, Check, Circle, Clock, Eye, GitBranch, GitMerge, ListTodo, LoaderCircle, Play, Send, Square, Trash2, Users, Workflow } from "lucide-react";
 import { Modal } from "../prototype/ui.tsx";
@@ -48,15 +49,6 @@ const TASK_STOP_REASON_LABELS: Record<string, string> = {
 
 const EXECUTOR_LABELS: Record<string, string> = { "pi-model":"Pi", codex: "Codex", claude: "Claude Code", kimi: "Kimi Code", antigravity: "Antigravity" };
 
-const EXTERNAL_EFFORT_OPTIONS = [
-	{ value: "", label: "思考强度 · 默认" },
-	{ value: "minimal", label: "极简 (minimal)" },
-	{ value: "low", label: "低 (low)" },
-	{ value: "medium", label: "中 (medium)" },
-	{ value: "high", label: "高 (high)" },
-	{ value: "xhigh", label: "极高 (xhigh)" },
-	{ value: "max", label: "最大 (max)" },
-];
 
 function formatStatusBadge(status: string): string {
 	return TASK_STATUS_LABELS[status] ?? status;
@@ -571,14 +563,14 @@ export function TasksDrawer({
 								<Play size={13} /> 启动
 							</button>
 							{externalOnly && <div className="cc-external-launch-options">
-								<input aria-label="任务模型" placeholder="模型 · 默认" value={nativeModel} onChange={(event) => setNativeModel(event.target.value)} disabled={busy} maxLength={200} spellCheck={false} />
-								<SelectPopover
+								<input aria-label="任务模型" placeholder="模型 · 默认" value={nativeModel} onChange={(event) => { setNativeModel(event.target.value); setNativeEffort(""); }} disabled={busy} maxLength={200} spellCheck={false} />
+								<ExternalEffortSelect
 									ariaLabel="任务思考强度"
-									field
-									direction="down"
+									executor={selectedExecutor}
+									conversationId={conversationId}
+									model={nativeModel}
 									value={nativeEffort}
 									disabled={busy}
-									options={EXTERNAL_EFFORT_OPTIONS}
 									onChange={setNativeEffort}
 								/>
 							</div>}

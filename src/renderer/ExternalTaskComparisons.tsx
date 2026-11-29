@@ -1,18 +1,10 @@
+import { ExternalEffortSelect } from "./ExternalEffortSelect.tsx";
 import { useEffect, useState, type FormEvent } from "react";
 import { truncateText } from "../delegation-limits.ts";
 import type { ExternalExecutor, ExternalProvider, ExternalTask } from "../external-types.ts";
 import { SelectPopover } from "./SelectPopover.tsx";
 import { candidateDelta, groupExternalComparisons, type CandidateDelta } from "./external-comparisons.ts";
 
-const EXTERNAL_EFFORT_OPTIONS = [
-	{ value: "", label: "思考强度 · 默认" },
-	{ value: "minimal", label: "极简 (minimal)" },
-	{ value: "low", label: "低 (low)" },
-	{ value: "medium", label: "中 (medium)" },
-	{ value: "high", label: "高 (high)" },
-	{ value: "xhigh", label: "极高 (xhigh)" },
-	{ value: "max", label: "最大 (max)" },
-];
 
 interface DraftAlternative { executor: ExternalProvider; model: string; effort: string }
 
@@ -108,14 +100,14 @@ export function ExternalTaskComparisons({ task, tasks, executors, executorLabel,
 								options={available.map((executor) => ({ value: executor.id, label: executorLabel(executor.id) }))}
 								onChange={(val) => updateDraft(index, { executor: val as ExternalProvider, model: "", effort: "" })}
 							/>
-							<input aria-label={`方案 ${index + 1} 模型`} placeholder="模型 · 默认" value={alternative.model} maxLength={200} spellCheck={false} onChange={(change) => updateDraft(index, { model: change.target.value })} />
-							<SelectPopover
+							<input aria-label={`方案 ${index + 1} 模型`} placeholder="模型 · 默认" value={alternative.model} maxLength={200} spellCheck={false} onChange={(change) => updateDraft(index, { model: change.target.value, effort: "" })} />
+							<ExternalEffortSelect
 								ariaLabel={`方案 ${index + 1} 思考强度`}
-								field
-								direction="down"
+								executor={available.find(item => item.id === alternative.executor)}
+								conversationId={task.parentConversationId}
+								model={alternative.model}
 								value={alternative.effort}
 								disabled={busy}
-								options={EXTERNAL_EFFORT_OPTIONS}
 								onChange={(val) => updateDraft(index, { effort: val })}
 							/>
 						</div>

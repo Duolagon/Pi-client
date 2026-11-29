@@ -11,6 +11,10 @@ export function installExternalHandlers(handle: Handle, service: DesktopService)
 		const options = object(value ?? {}, ["verifyCompatibility"]);
 		return service.externalExecutors({ verifyCompatibility: optionalBoolean(options.verifyCompatibility) });
 	});
+	handle("pi:external:models", (executor, owner) => {
+		if (!isExternalProvider(executor) || executor === "pi-model") throw new Error("未知外部执行器。");
+		return service.externalModels(executor, id(owner));
+	});
 	handle("pi:external:configure", (value) => service.configureExternal(validateExecutorInput(value)));
 	handle("pi:external:start", (value) => {
 		const input = object(value, ["executor", "conversationId", "description", "prompt", "subagent_type", "isolation", "worktree_id", "run_in_background", "model", "effort", "output_schema"]);
