@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { _electron as electron } from "playwright";
 import { verifyCommitDraft } from "./verify-commit-draft.mjs";
+import { verifyMultiRoles } from "./verify-multi-roles.mjs";
 import { verifyWerewolf } from "./verify-werewolf.mjs";
 import { verifyWorkspaceNavigation } from "./verify-workspace-navigation.mjs";
 
@@ -67,6 +68,7 @@ case "$1 $2" in
 	*) exit 1 ;;
 esac
 `, { mode: 0o755 });
+await cp(join(repo, "test/fixtures/helpers"), join(agentDir, "extensions/helpers"), { recursive: true });
 await cp(join(repo, "test/fixtures/ui-provider.js"), join(agentDir, "extensions/ui-provider.js"));
 await writeFile(
 	join(agentDir, "settings.json"),
@@ -206,6 +208,12 @@ async function verifyClient() {
 		await idle();
 		checks.push("the packaged Multi controller sends the current request, system and tools through codex exec after a 1,186,247-character history");
 	};
+	if (process.argv.includes("--multi-smoke")) {
+		checks.push(...await verifyMultiRoles({ page, repo, root, project }));
+		assert.deepEqual(pageErrors, []);
+		console.log(JSON.stringify({ passed: checks }, null, 2));
+		return;
+	}
 	if (process.argv.includes("--controller-smoke")) {
 		await installCodexFixture();
 		await verifyControllerLimit();
@@ -2381,6 +2389,7 @@ async function verifyClient() {
 
 	await newChat();
 	await verifyControllerLimit();
+	checks.push(...await verifyMultiRoles({ page, repo, root, project }));
 
 	assert.deepEqual(pageErrors, []);
 	if (capture)

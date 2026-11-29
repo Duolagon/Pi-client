@@ -128,6 +128,8 @@ npm run verify:client
 npm run verify:client -- --screenshots
 ```
 
+用 `npm run verify:client -- --multi-smoke` 单独回放 Multi 的主控派发、工作树写入及只读补丁审查。它覆盖 Pi 和 Codex 主控、所有已注册的实现通道，以及 Pi、Codex 和 Claude 审查。五种桌面模型连接也会通过各自的 SDK 协议跑完三个角色。回放使用打包应用、本地模拟 CLI 和 HTTP 端点，不消耗模型额度。全量验证包含这些用例。
+
 可用 `npm run verify:client -- --controller-smoke` 单独回放 Codex 主控长历史场景。测试通过打包应用发送真实会话，由本地模拟 CLI 检查最终输入长度、当前请求和工具声明。
 
 交互验证会启动正式打包应用，使用独立临时目录和本地演示模型，检查模型／思考选择、附件隔离与限制、工具审批、流式重载恢复与停止、文件修改与 Git 差异、命令面板，以及真实 preload 的会话树、检查点、PTY、后台任务和 Worktree 接口。

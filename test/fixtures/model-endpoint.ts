@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { IncomingHttpHeaders } from "node:http";
 
@@ -7,8 +8,10 @@ export interface ModelRequest {
 	body: Record<string, unknown>;
 }
 
+type Reply = string | { tool: string; args: Record<string, unknown> };
+
 /** Serve disposable model protocols over loopback without external credentials or requests. */
-export async function createModelEndpoint(replyTo?: (request: ModelRequest) => string | Promise<string>) {
+export async function createModelEndpoint(replyTo?: (request: ModelRequest) => Reply | Promise<Reply>) {
 	const requests: ModelRequest[] = [];
 	let failure: string | undefined;
 	let text = "WIRE_OK";
@@ -38,21 +41,25 @@ export async function createModelEndpoint(replyTo?: (request: ModelRequest) => s
 		}
 		const content = replyTo ? await replyTo(modelRequest) : text;
 		response.writeHead(200, { "content-type": "text/event-stream" });
-		if (path === "/v1/messages") {
+		const call = typeof content === "object" ? { id: randomUUID(), name: content.tool, args: content.args } : undefined;
+		if (path.endsWith(":streamGenerateContent")) {
+			const part = call ? { functionCall: { name: call.name, args: call.args } } : { text: content };
+			response.write(`data: ${JSON.stringify({ candidates: [{ content: { role: "model", parts: [part] }, finishReason: "STOP" }] })}\n\n`);
+		} else if (path === "/v1/messages") {
 			for (const event of [
 				{
 					type: "message_start",
 					message: { id: "msg_desktop_test", usage: { input_tokens: 1, output_tokens: 0 } },
 				},
-				{ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-				{ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: content } },
+				{ type: "content_block_start", index: 0, content_block: call ? { type: "tool_use", id: call.id, name: call.name, input: {} } : { type: "text", text: "" } },
+				{ type: "content_block_delta", index: 0, delta: call ? { type: "input_json_delta", partial_json: JSON.stringify(call.args) } : { type: "text_delta", text: content } },
 				{ type: "content_block_stop", index: 0 },
-				{ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
+				{ type: "message_delta", delta: { stop_reason: call ? "tool_use" : "end_turn" }, usage: { output_tokens: 1 } },
 				{ type: "message_stop" },
 			])
 				response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
 		} else if (path === "/v1/responses") {
-			const item = {
+			const item = call ? { type: "function_call", id: "fc_" + call.id, call_id: call.id, name: call.name, arguments: JSON.stringify(call.args), status: "completed" } : {
 				type: "message",
 				id: "msg_desktop_test",
 				role: "assistant",
@@ -68,10 +75,10 @@ export async function createModelEndpoint(replyTo?: (request: ModelRequest) => s
 				response.write(`data: ${JSON.stringify(event)}\n\n`);
 		} else if (path === "/v1/chat/completions" || path === "/chat/completions") {
 			for (const chunk of [
-				{ id: "chatcmpl_desktop_test", choices: [{ index: 0, delta: { content } }] },
+				{ id: "chatcmpl_desktop_test", choices: [{ index: 0, delta: call ? { tool_calls: [{ index: 0, id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } }] } : { content } }] },
 				{
 					id: "chatcmpl_desktop_test",
-					choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+					choices: [{ index: 0, delta: {}, finish_reason: call ? "tool_calls" : "stop" }],
 					usage: { prompt_tokens: 1, completion_tokens: 1 },
 				},
 			])

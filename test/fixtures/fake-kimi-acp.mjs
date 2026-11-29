@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { basename } from "node:path";
 import { createInterface } from "node:readline";
 import { appendFileSync, writeFileSync } from "node:fs";
 
@@ -13,8 +14,9 @@ const send = (value) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ..
 const result = (id, data) => send({ id, result: data });
 const update = (value, id = session) => send({ method: "session/update", params: { sessionId: id, update: value } });
 const text = (value) => update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: value } });
+const route = basename(process.argv[1]);
 const modes = { currentModeId: "yolo", availableModes: [{ id: "default", name: "Default" }, { id: "plan", name: "Plan" }] };
-if (process.env.ACP_TEST_CATALOG_MODE === "1") modes.availableModes = [{ id: "approve", name: "Approve" }, { id: "auto", name: "Auto" }];
+if (process.env.ACP_TEST_CATALOG_MODE === "1" || route === "acp-goose") modes.availableModes = [{ id: "approve", name: "Approve" }, { id: "auto", name: "Auto" }];
 if (process.env.ACP_TEST_ODD_MODES === "1") modes.availableModes = [{ id: "manual", name: "Manual" }, { id: "auto", name: "Auto" }];
 let model = "kimi-default";
 let effort = "low";
@@ -68,6 +70,12 @@ line.on("line", (raw) => {
 	prompt = message;
 	turns++;
 	const request = message.params.prompt[0].text;
+	if (request.startsWith("ROLE_WRITE ")) {
+		const token = request.split(" ")[1];
+		writeFileSync("multi-role.txt", `role-patch-${token}\n`);
+		text(`wrote:${token}:${model}:${effort}:${route}:${process.argv.slice(2).join(" ")}`);
+		return finish();
+	}
 	if (request.startsWith("Do not use tools. Return one JSON object with receipt, plan, code, review.")) {
 		text("Your subscription does not include Kimi Code.");
 		return finish();

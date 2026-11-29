@@ -1,5 +1,6 @@
 // Scripted local model for real desktop interaction tests and README captures.
-import { fauxAssistantMessage, fauxProvider, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
+import { controllerStep, patchToken } from "./helpers/multi-role-wire.mjs";
+import { getCurrentTools, fauxAssistantMessage, fauxProvider, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
 
 const options = {
 	provider: "desktop-demo",
@@ -44,7 +45,19 @@ export default function uiProvider(pi) {
 				return slow.provider.streamSimple(model, context, streamOptions);
 			}
 			let response;
-			if (prompt.startsWith("Do not use tools. Return one JSON object with receipt, plan, code, review.")) {
+			if (prompt.startsWith("ROLE_PARENT ")) {
+				const step = controllerStep(prompt, results, `pi:${model.id}:${streamOptions?.reasoning}`);
+				response = step.args ? fauxAssistantMessage(fauxToolCall("Agent", step.args), { stopReason: "toolUse" }) : fauxAssistantMessage(step.text);
+			} else if (prompt.startsWith("ROLE_WRITE ")) {
+				const token = prompt.split(" ")[1];
+				response = results.length ? fauxAssistantMessage(`wrote:${token}:${model.id}:${streamOptions?.reasoning}`) :
+					fauxAssistantMessage(fauxToolCall("write", { path: "multi-role.txt", content: `role-patch-${token}\n` }), { stopReason: "toolUse" });
+			} else if (prompt.startsWith("Review this patch independently") && prompt.includes("ROLE_WRITE ")) {
+				if (getCurrentTools(context.messages).some(tool => ["write", "edit", "bash"].includes(tool.name))) {
+					throw new Error("Pi reviewer received a writable tool");
+				}
+				response = fauxAssistantMessage(`reviewed:${patchToken(prompt)}:${model.id}:${streamOptions?.reasoning}`);
+			} else if (prompt.startsWith("Do not use tools. Return one JSON object with receipt, plan, code, review.")) {
 				const receipt = /receipt is (PI-[a-f0-9]+)/.exec(prompt)[1];
 				const n = Number(/an array of length (\d+)/.exec(prompt)[1]);
 				response = fauxAssistantMessage(JSON.stringify({ receipt, plan: "CBA", code: n % 2 ? n + 1 : 2 * n + 2, review: n }));

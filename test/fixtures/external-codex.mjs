@@ -16,6 +16,19 @@ if (process.argv[2] === "exec" && process.argv.includes("--output-schema")) {
 	const length = Array.from(prompt).length;
 	if (length > 1_048_576) throw new Error(`turn/start: input_too_large, actual_chars=${length}`);
 	const transcript = JSON.parse(prompt.slice(prompt.indexOf("\n") + 1));
+	const userIndex = transcript.messages.findLastIndex(m => m.role === "user");
+	const user = transcript.messages[userIndex];
+	if (JSON.stringify(user?.content ?? "").includes("ROLE_PARENT ")) {
+		if (!transcript.tools.some(tool => tool.name === "Agent")) throw new Error("Codex controller was not offered Agent");
+		const { controllerStep, messageText } = await import("./helpers/multi-role-wire.mjs");
+		const model = process.argv[process.argv.indexOf("--model") + 1];
+		const effort = process.argv.find(s => s.startsWith("model_reasoning_effort="))?.split("=")[1];
+		const step = controllerStep(messageText(user), transcript.messages.slice(userIndex + 1).filter(m => m.role === "toolResult"),
+			`codex:${model}:${JSON.parse(effort)}`);
+		await writeFile(process.argv[process.argv.indexOf("-o") + 1], JSON.stringify({ text: step.text ?? "",
+			calls: step.args ? [{ name: "Agent", arguments: JSON.stringify(step.args) }] : [] }));
+		process.exit(0);
+	}
 	const last = transcript.messages.at(-1);
 	if (!transcript.system || !transcript.tools.length || !transcript.historyNotice ||
 		last.role !== "user" || !JSON.stringify(last.content).includes("验证 Codex 长历史主控") || prompt.includes("OLD_CONTROLLER_HISTORY"))
@@ -44,7 +57,18 @@ const complete = (text, status = "completed") => {
 	notification("turn/completed", { threadId, turn: { id, status, error: status === "failed" ? { message: "scripted native failure" } : null } });
 	active = undefined;
 };
-async function run(prompt, turnId) {
+async function run(prompt, turnId, params) {
+	if (prompt.startsWith("ROLE_WRITE ")) {
+		if (params.sandboxPolicy.type !== "workspaceWrite") throw new Error("Expected a writable Codex turn");
+		const token = prompt.split(" ")[1];
+		await writeFile(join(params.cwd, "multi-role.txt"), `role-patch-${token}\n`);
+		return complete(`wrote:${token}:${params.model}:${params.effort}`);
+	}
+	if (prompt.startsWith("Review this patch independently") && prompt.includes("ROLE_WRITE ")) {
+		if (params.sandboxPolicy.type !== "readOnly") throw new Error("Expected a read-only Codex review");
+		const { patchToken } = await import("./helpers/multi-role-wire.mjs");
+		return complete(`reviewed:${patchToken(prompt)}:${params.model}:${params.effort}`);
+	}
 	const base = { threadId, turnId };
 	if (prompt === "invalid") { process.stdout.write("NOT_JSON private stdout\n"); return; }
 	if (prompt === "exit") process.exit(3);
@@ -148,7 +172,7 @@ input.on("line", (line) => {
 			active = { id: `turn-${++serial}` };
 			notification("turn/started", { threadId, turn: active });
 			response(message.id, { turn: active });
-			void run(message.params.input[0].text, active.id);
+			await run(message.params.input[0].text, active.id, message.params);
 		} else if (message.method === "turn/interrupt") {
 			response(message.id, {}); complete("", "interrupted");
 		} else if (message.method === "turn/steer" && !process.env.CODEX_FIXTURE_NO_STEER) {
