@@ -1,6 +1,6 @@
 import { acceptanceGuidance, extendRequirements, storedRequirements, type ExternalRequirements, type FollowUpInstruction } from "./external-requirements.ts";
 import { createHash, randomUUID } from "node:crypto";
-import { appendFile, mkdir, readFile, rename, realpath, stat, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, open, readFile, rename, realpath, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseMultiAgentSettings } from "./multi-agent.ts";
@@ -27,6 +27,8 @@ const active = new Set(["queued", "running", "waiting_for_input"]);
 const outputLimit = MAX_AGENT_OUTPUT;
 const maxPendingMessages = 8;
 const maxUndeliveredResults = 8;
+const maxEventCount = 2000;
+const maxEventBytes = 4 * 1024 * 1024;
 const policyModesByRestriction: RuntimePermissionPolicy["mode"][] = ["read", "plan", "ask", "acceptEdits", "auto"];
 /**
  * Why an external task stopped. A background parent is told about every stop except its own
@@ -79,7 +81,8 @@ interface Runtime {
 	abort?: AbortController;
 	running?: Promise<void>;
 	closing?: Promise<void>;
-	events: ExternalEvent[];
+	events: Map<number, { packet: ExternalEvent; bytes: number }>;
+	eventBytes: number;
 	logBytes: number;
 	logWrites: Promise<void>;
 	approvals: Map<string, { request: ExternalApprovalRequest; resolve(response: ExternalApprovalResponse): void }>;
@@ -135,14 +138,27 @@ export class ExternalAgents {
 	private executorsCache?: { at: number; values: ExternalExecutor[] };
 	constructor(options: ExternalAgentOptions) { this.options = options; }
 
-	async initialize(): Promise<void> {
+	initialize(): Promise<void> {
+		return this.serialize(() => this.loadArchive(), true);
+	}
+
+	private async loadArchive(): Promise<void> {
+		if (this.initialized) return;
 		await mkdir(join(this.options.dataDir, "external-events"), { recursive: true, mode: 0o700 });
-		try {
-			const raw = JSON.parse(await readFile(join(this.options.dataDir, "external-agents.json"), "utf8"));
+		const saved = await readFile(join(this.options.dataDir, "external-agents.json"), "utf8").catch((error: NodeJS.ErrnoException) => {
+			if (error.code !== "ENOENT") throw error;
+			return undefined;
+		});
+		const settings: ExternalExecutorSettings = {};
+		const verified = new Map<ExternalProvider, VerifiedExecutor>();
+		const tasks = new Map<string, StoredTask>();
+		const logSizes = new Map<string, number>();
+		if (saved !== undefined) {
+			const raw = JSON.parse(saved);
 			if (!raw || raw.version !== 1 || !Array.isArray(raw.tasks) || !raw.settings || typeof raw.settings !== "object") throw new Error("外部 Agent 存档无效。");
 			for (const [id, entry] of Object.entries(raw.settings)) {
 				const input = validateExecutorInput({ ...(entry as object), id });
-				this.settings[input.id] = { enabled: input.enabled ?? true, executable: input.executable ?? undefined };
+				settings[input.id] = { enabled: input.enabled ?? true, executable: input.executable ?? undefined };
 			}
 			for (const [id, value] of Object.entries(raw.verified ?? {})) {
 				const check = value as Partial<VerifiedExecutor> | null;
@@ -150,7 +166,7 @@ export class ExternalAgents {
 					(check.compatibility !== "compatible" && check.compatibility !== "incompatible") ||
 					typeof check.continuation !== "boolean" || (check.version !== undefined && typeof check.version !== "string") ||
 					(check.error !== undefined && typeof check.error !== "string")) continue;
-				this.verified.set(id, { executable: check.executable, version: check.version, compatibility: check.compatibility,
+				verified.set(id, { executable: check.executable, version: check.version, compatibility: check.compatibility,
 					continuation: check.continuation, error: check.error });
 			}
 			for (const record of raw.tasks) {
@@ -180,7 +196,7 @@ export class ExternalAgents {
 				// A turn the app lost while it ran is reported to a background parent as stopped.
 				// Records interrupted before stop reasons existed carry none and are never replayed.
 				if (active.has(task.status)) { task.status = "interrupted"; task.error = "应用已重启；未重放任务，可显式发送新指令恢复原生会话。"; record.stopReason = "restart"; }
-				this.tasks.set(task.id, { task, policy: validateRuntimePolicy(record.policy), prompt: record.prompt, notify: Boolean(record.notify), notifiedTurn: record.notifiedTurn, stopReason: record.stopReason,
+				tasks.set(task.id, { task, policy: validateRuntimePolicy(record.policy), prompt: record.prompt, notify: Boolean(record.notify), notifiedTurn: record.notifiedTurn, stopReason: record.stopReason,
 					usage: validatedUsage(record.usage), outputSchema,
 					originalPrompt: typeof record.originalPrompt === "string" ? record.originalPrompt.slice(0, 2 * 1024 * 1024) : undefined,
 					requirements: storedRequirements(record.requirements, task.turn) ?? (task.turn > 1 ?
@@ -188,16 +204,20 @@ export class ExternalAgents {
 					cumulativeChanges: validatedChanges(record.cumulativeChanges), notifyForFollowUp: record.notifyForFollowUp === true,
 					followUps, undelivered: storedNotifications(record.undelivered, task, outputSchema), ...(record.multiRegistry === true && task.executor.startsWith("acp-") ? {multiRegistry:true} : {}), ...(record.usesMultiSettings === true ? { usesMultiSettings: true } : {}) });
 				// The event log can be newer than the last atomic task snapshot after a crash.
-				const recovered = await this.replay(task.id);
-				task.eventSequence = Math.max(task.eventSequence, recovered.latestSequence);
+				const recovered = await this.readEventLog(task.id);
+				task.eventSequence = Math.max(task.eventSequence, recovered.events.at(-1)?.sequence ?? 0);
 				const session = [...recovered.events].reverse().find((event) => event.event.type === "session")?.event;
 				if (session?.type === "session" && typeof session.sessionId === "string" && session.sessionId.length <= 500) task.nativeSessionId = session.sessionId;
-				const runtime = this.runtime(task.id);
-				runtime.logBytes = await stat(join(this.options.dataDir, "external-events", `${task.id}.jsonl`)).then((info) => info.size, (error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return 0; throw error; });
+				logSizes.set(task.id, recovered.bytes);
 			}
-		} catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+		}
+		// Publish the recovered snapshot only after the atomic replacement succeeds.
+		await this.writeArchive(settings, verified, tasks);
+		this.settings = settings;
+		this.verified = verified;
+		this.tasks = tasks;
+		for (const [id, bytes] of logSizes) this.runtime(id).logBytes = bytes;
 		this.initialized = true;
-		await this.persist();
 	}
 
 	subscribe(listener: (event: ExternalEvent) => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
@@ -570,19 +590,32 @@ export class ExternalAgents {
 		if (!Number.isSafeInteger(afterSequence) || afterSequence < 0) throw new Error("输出序号无效。");
 		const runtime = this.runtimes.get(id);
 		await runtime?.logWrites;
-		let events = runtime?.events;
-		if (!events?.length || afterSequence < events[0].sequence - 1) {
-			try {
-				const path = join(this.options.dataDir, "external-events", `${id}.jsonl`);
-				if ((await stat(path)).size > 16 * 1024 * 1024) throw new Error("外部事件日志过大。");
-				events = (await readFile(path, "utf8")).split("\n").filter(Boolean).flatMap((line) => {
-					try { const event = JSON.parse(line) as ExternalEvent; return event.taskId === id && Number.isSafeInteger(event.sequence) ? [event] : []; } catch { return []; }
-				}).slice(-2000);
-			} catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; events = []; }
-		}
+		const oldest = runtime?.events.keys().next().value;
+		const events = runtime && oldest !== undefined && afterSequence >= oldest - 1
+			? Array.from(runtime.events.values(), entry => entry.packet)
+			: (await this.readEventLog(id)).events;
 		const latestSequence = Math.max(task.eventSequence, events.at(-1)?.sequence ?? 0);
 		return structuredClone({ events: events.filter((event) => event.sequence > afterSequence), latestSequence,
 			truncated: Boolean(events.length && afterSequence < events[0].sequence - 1) });
+	}
+
+	private async readEventLog(id: string): Promise<{ events: ExternalEvent[]; bytes: number }> {
+		const path = join(this.options.dataDir, "external-events", `${id}.jsonl`);
+		const file = await open(path, "r").catch((error: NodeJS.ErrnoException) => {
+			if (error.code !== "ENOENT") throw error;
+			return undefined;
+		});
+		if (!file) return { events: [], bytes: 0 };
+		try {
+			const { size } = await file.stat();
+			if (size > 16 * 1024 * 1024) throw new Error("外部事件日志过大。");
+			const events = (await file.readFile("utf8")).split("\n").filter(Boolean).flatMap(line => {
+				try { const event = JSON.parse(line) as ExternalEvent; return event.taskId === id && Number.isSafeInteger(event.sequence) ? [event] : []; } catch { return []; }
+			}).slice(-maxEventCount);
+			return { events, bytes: size };
+		} finally {
+			await file.close();
+		}
 	}
 
 	pump(): void {
@@ -625,7 +658,10 @@ export class ExternalAgents {
 		}
 		await Promise.allSettled([...this.runtimes.values()].map(async (runtime) => { await runtime.session?.close(); await runtime.running; await runtime.logWrites; }));
 		await this.operation;
-		await this.persist(); await this.persistence;
+		if (this.initialized) {
+			await this.persist();
+			await this.persistence;
+		}
 		this.listeners.clear();
 	}
 
@@ -879,11 +915,25 @@ export class ExternalAgents {
 		const packet: ExternalEvent = { taskId: task.id, executor: task.executor, parentConversationId: task.parentConversationId,
 			sequence: ++task.eventSequence, turn: task.turn, timestamp: Date.now(), event };
 		let line = JSON.stringify(packet);
-		if (Buffer.byteLength(line) > 256 * 1024) { packet.event = { type: "diagnostic", message: "此事件超过 256 KiB，已省略；结果可从原生会话查询。" }; line = JSON.stringify(packet); }
-		runtime.events.push(packet); while (runtime.events.length > 2000 || Buffer.byteLength(JSON.stringify(runtime.events)) > 4 * 1024 * 1024) runtime.events.shift();
-		const payload = `${line}\n`; runtime.logBytes += Buffer.byteLength(payload);
+		let lineBytes = Buffer.byteLength(line);
+		if (lineBytes > 256 * 1024) {
+			packet.event = { type: "diagnostic", message: "此事件超过 256 KiB，已省略；结果可从原生会话查询。" };
+			line = JSON.stringify(packet);
+			lineBytes = Buffer.byteLength(line);
+		}
+		const bytes = lineBytes + 1;
+		runtime.events.set(packet.sequence, { packet, bytes });
+		runtime.eventBytes += bytes;
+		// Each cached row accounts for one separator; the JSON array occupies one extra byte.
+		while (runtime.events.size > maxEventCount || runtime.eventBytes + 1 > maxEventBytes) {
+			const oldest = runtime.events.values().next().value!;
+			runtime.eventBytes -= oldest.bytes;
+			runtime.events.delete(oldest.packet.sequence);
+		}
+		const payload = `${line}\n`;
+		runtime.logBytes += bytes;
 		const rotate = runtime.logBytes > 8 * 1024 * 1024;
-		if (rotate) runtime.logBytes = Buffer.byteLength(payload);
+		if (rotate) runtime.logBytes = bytes;
 		runtime.logWrites = runtime.logWrites.catch(() => {}).then(() => rotate
 			? writeFile(join(this.options.dataDir, "external-events", `${task.id}.jsonl`), payload, { mode: 0o600 })
 			: appendFile(join(this.options.dataDir, "external-events", `${task.id}.jsonl`), payload, { mode: 0o600 })).catch((error) => {
@@ -893,7 +943,7 @@ export class ExternalAgents {
 	}
 	private runtime(id: string): Runtime {
 		let runtime = this.runtimes.get(id);
-		if (!runtime) { runtime = { events: [], logBytes: 0, logWrites: Promise.resolve(), approvals: new Map() }; this.runtimes.set(id, runtime); }
+		if (!runtime) { runtime = { events: new Map(), eventBytes: 0, logBytes: 0, logWrites: Promise.resolve(), approvals: new Map() }; this.runtimes.set(id, runtime); }
 		return runtime;
 	}
 	private record(id: string, owner?: string): StoredTask {
@@ -901,12 +951,20 @@ export class ExternalAgents {
 		if (!record || owner && record.task.parentConversationId !== owner) throw new Error("此会话没有该外部子任务。");
 		return record;
 	}
-	private serialize<T>(action: () => Promise<T>): Promise<T> {
-		const promise = this.operation.then(() => { if (this.closed) throw new Error("外部执行器已关闭。"); return action(); });
+	private serialize<T>(action: () => Promise<T>, initializing = false): Promise<T> {
+		const promise = this.operation.then(() => {
+			if (this.closed) throw new Error("外部执行器已关闭。");
+			if (!initializing && !this.initialized) throw new Error("外部 Agent 存档尚未成功载入。");
+			return action();
+		});
 		this.operation = promise.then(() => {}, () => {}); return promise;
 	}
 	private persist(): Promise<void> {
-		const body = JSON.stringify({ version: 1, settings: this.settings, verified: Object.fromEntries(this.verified), tasks: [...this.tasks.values()] });
+		if (!this.initialized) return Promise.reject(new Error("外部 Agent 存档尚未成功载入。"));
+		return this.writeArchive(this.settings, this.verified, this.tasks);
+	}
+	private writeArchive(settings: ExternalExecutorSettings, verified: Map<ExternalProvider, VerifiedExecutor>, tasks: Map<string, StoredTask>): Promise<void> {
+		const body = JSON.stringify({ version: 1, settings, verified: Object.fromEntries(verified), tasks: [...tasks.values()] });
 		this.persistence = this.persistence.catch(() => {}).then(async () => {
 			const target = join(this.options.dataDir, "external-agents.json");
 			await writeFile(`${target}.tmp`, body, { mode: 0o600 }); await rename(`${target}.tmp`, target);

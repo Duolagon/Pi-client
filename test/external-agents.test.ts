@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
-import { mkdtemp, mkdir, writeFile, readFile, rm, realpath } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, rename, rm, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -161,6 +161,67 @@ test("completed history does not consume active task capacity, including after r
 		await restored.close();
 		await data.cleanup();
 	}
+});
+
+test("an incomplete external archive load never exposes partial tasks or overwrites the original", async () => {
+	const data = await setup();
+	const archive = join(data.dataDir, "external-agents.json");
+	try {
+		const task = await data.manager.start({ executor: "codex", description: "Saved", prompt: "complete" }, "parent-a");
+		await until(() => data.manager.snapshot(task.id), terminal, "saved task");
+		await data.manager.close();
+		const saved = await readFile(archive, "utf8");
+		const unopened = new ExternalAgents(data.options);
+		await unopened.close();
+		assert.equal(await readFile(archive, "utf8"), saved);
+		const stored = JSON.parse(saved);
+		const valid = stored.tasks[0];
+		const invalid = { task: { id: "invalid" } };
+		for (const tasks of [[valid, invalid], [invalid, valid]]) {
+			const bytes = JSON.stringify({ ...stored, tasks }, null, 1);
+			await writeFile(archive, bytes);
+			const failed = new ExternalAgents(data.options);
+			await assert.rejects(failed.initialize(), /存档无效/);
+			assert.deepEqual(failed.list(), []);
+			await assert.rejects(failed.configure({ id: "codex", enabled: false }), /尚未成功载入/);
+			await failed.close();
+			assert.equal(await readFile(archive, "utf8"), bytes);
+		}
+		await writeFile(archive, saved);
+		const restored = new ExternalAgents(data.options);
+		try {
+			await restored.initialize();
+			assert.equal(restored.snapshot(task.id).status, "completed");
+		} finally { await restored.close(); }
+	} finally { await data.cleanup(); }
+});
+
+test("external archive recovery retries after its first atomic write fails", async () => {
+	const data = await setup();
+	const archive = join(data.dataDir, "external-agents.json");
+	const blocker = archive + ".tmp";
+	const retry = new ExternalAgents(data.options);
+	try {
+		const task = await data.manager.start({ executor: "codex", description: "Restore", prompt: "complete" }, "parent-a");
+		await until(() => data.manager.snapshot(task.id), terminal, "saved task");
+		await data.manager.close();
+		const stored = JSON.parse(await readFile(archive, "utf8"));
+		stored.tasks[0].task.status = "running";
+		const original = JSON.stringify(stored);
+		await writeFile(archive, original);
+		await mkdir(blocker);
+		const stopping = new ExternalAgents(data.options);
+		await assert.rejects(stopping.initialize(), { path: blocker });
+		await assert.rejects(retry.initialize(), { path: blocker });
+		assert.deepEqual(retry.list(), []);
+		await rm(blocker, { recursive: true });
+		await assert.rejects(stopping.configure({ id: "codex", enabled: false }), /尚未成功载入/);
+		await stopping.close();
+		assert.equal(await readFile(archive, "utf8"), original);
+		await retry.initialize();
+		assert.equal(retry.snapshot(task.id).status, "interrupted");
+		assert.equal(JSON.parse(await readFile(archive, "utf8")).tasks[0].task.status, "interrupted");
+	} finally { await retry.close(); await data.cleanup(); }
 });
 
 test("ACP follow-ups queue for the same native session and both background results survive restart", async () => {
@@ -573,6 +634,31 @@ test("external events and final output are bounded, sequence replay survives res
 			assert.ok(history.events.every((event) => event.sequence > replay.latestSequence - 2));
 			assert.equal(history.latestSequence, replay.latestSequence);
 		} finally { await reopened.close(); }
+	} finally { await data.cleanup(); }
+});
+
+test("stream replay keeps the newest four MiB of UTF-8 packets in memory and older events on disk", async () => {
+	const data = await setup();
+	try {
+		const task = await data.manager.start({ executor: "codex", description: "Replay", prompt: "hold stream" }, "parent-a");
+		await until(() => data.adapter.releases.has("hold stream"), Boolean, "native session");
+		for (let i = 0; i < 40; i++) {
+			data.adapter.opens[0].onEvent({ type: "tool_update", id: String(i), text: "界".repeat(40_000) });
+		}
+		const { events } = await data.manager.replay(task.id);
+		const sizes = events.map(event => Buffer.byteLength(JSON.stringify(event)) + 1);
+		let first = 0;
+		let bytes = 1 + sizes.reduce((sum, size) => sum + size, 0);
+		while (bytes > 4 * 1024 * 1024) bytes -= sizes[first++];
+		assert.ok(first > 0 && first < events.length - 1);
+		const log = join(data.dataDir, "external-events", `${task.id}.jsonl`);
+		await rename(log, log + ".saved");
+		try {
+			const cached = await data.manager.replay(task.id, events[first].sequence - 1);
+			assert.deepEqual(cached.events.map(event => event.sequence), events.slice(first).map(event => event.sequence));
+			const fromDisk = await data.manager.replay(task.id, events[first - 1].sequence - 1);
+			assert.deepEqual(fromDisk.events, []);
+		} finally { await rename(log + ".saved", log); }
 	} finally { await data.cleanup(); }
 });
 
