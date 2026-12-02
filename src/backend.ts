@@ -6,7 +6,7 @@ import { runCodexController } from "./multi-codex-controller.ts";
 import { CODEX_CONTROLLER } from "./multi-agent.ts";
 import type { Api, Model as PiNativeModel } from "@earendil-works/pi-ai";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
-import { editProfile, loadLibrary, multiResources, workerRatingKey, validateProfileResources, type MultiCatalog, type MultiResource, type ModelAccess, type ProfileAction } from "./multi-profiles.ts";
+import { editProfile, loadLibrary, multiResources, taskRoute, ACCESS_LABELS, workerRatingKey, validateProfileResources, type MultiCatalog, type MultiResource, type ModelAccess, type ProfileAction } from "./multi-profiles.ts";
 import { discoverMultiSources, recentModelAccess } from "./multi-discovery.ts";
 import { draftPrompt, mergeDrafts, type ComposerDraft, type Prompt } from "./composer-draft.ts";
 import { QueuedPrompts, type NativeQueue } from "./queued-prompts.ts";
@@ -1387,6 +1387,39 @@ export class DesktopService {
 		const configured = Object.keys(settings?.executors ?? {}) as MultiExecutorId[];
 		const executors = await this.external.executors({multiInventory:configured}).catch(() => []);
 		return MULTI_EXECUTORS.filter((id) => executors.some((item) => item.id === id && item.enabled && item.available));
+	}
+
+	private async multiReadOnlyRoute(settings: MultiAgentSettings | undefined, input: Record<string, unknown>): Promise<NonNullable<MultiAgentSettings["reviewer"]>> {
+		const pinned = settings?.reviewer;
+		const requested = input.executor === "pi" ? undefined : input.executor as ExternalProvider | undefined;
+		const preferred = pinned?.executor ?? requested;
+		const executors = await this.external.executors({ multiInventory: Object.keys(settings?.executors ?? {}) as MultiExecutorId[] });
+		const available = executors.filter(item => item.enabled && item.available && item.capabilities.readOnly &&
+			(!settings?.allowed || settings.allowed.includes(item.id)));
+		const hint = "请在 Multi 协作方案中选择可用的只读模型与通道。";
+		if (preferred && !available.some(item => item.id === preferred))
+			throw new Error(`只读通道 ${preferred} 不可用或无法强制只读。${hint}`);
+
+		const explicitModel = typeof input.model === "string" && input.model !== "inherit" ? input.model : undefined;
+		if (preferred) {
+			const model = pinned ? pinned.model : explicitModel ?? settings?.executors?.[preferred]?.model;
+			const effort = pinned ? pinned.effort : typeof input.effort === "string" ? input.effort : undefined;
+			if (preferred === "pi-model" && !model) throw new Error("Pi 只读通道缺少模型。" + hint);
+			const probe = model ? this.store.settings.multiProfiles?.observations?.[workerRatingKey(preferred, model)] : undefined;
+			const access = recentModelAccess(this.external.list(), preferred, model, probe);
+			if (access && access !== "confirmed" && access !== "listed")
+				throw new Error(`只读模型 ${model}（${preferred}）不可用：${ACCESS_LABELS[access]}。${hint}`);
+			return { executor: preferred, model, effort };
+		}
+
+		const rows = available.length ? multiResources(await this.multiCatalog()) : [];
+		for (const row of rows) {
+			if (!row.review || row.access !== "confirmed") continue;
+			const route = taskRoute(row);
+			if ((!explicitModel || route.model === explicitModel) && available.some(item => item.id === route.executor))
+				return { ...route, effort: typeof input.effort === "string" ? input.effort : undefined };
+		}
+		throw new Error("缺少已验证可用的只读通道。" + hint);
 	}
 
 	private async refreshMultiTierFiles(): Promise<void> {
@@ -3208,6 +3241,14 @@ export class DesktopService {
 		}
 		if (request.tool === "Agent" && this.effectiveTier(context.conversationId) === "multi") {
 			const settings = this.multiSettingsFor(context.conversationId);
+			const localOnly = input.name || input.team_name || input.scope_paths || input.fork;
+			const localRead = localOnly && !settings?.reviewer && (!input.executor || input.executor === "pi") &&
+				settings?.controller?.model?.provider !== CODEX_CONTROLLER;
+			if ((input.subagent_type === "Explore" || input.subagent_type === "Plan") && !localRead) {
+				if (localOnly)
+					throw new Error("multi 只读通道不支持具名队友、限定目录或 fork。请使用普通 Explore 或 Plan。");
+				Object.assign(input, await this.multiReadOnlyRoute(settings, input));
+			}
 			const ordinary = !input.subagent_type || input.subagent_type === "general-purpose";
 			if ((!input.executor || (input.executor === "pi" && settings?.implementation === "pi-model")) && ordinary && !input.fork && !input.scope_paths && !input.name && !input.team_name && settings?.implementation) {
 				const choices = [settings.implementation, ...(settings.fallbacks ?? [])];

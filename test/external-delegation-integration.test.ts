@@ -52,6 +52,10 @@ function adapters() {
 						assert.equal(executor === "codex" ? options.outputSchema?.type : prompt.includes("JSON Schema"), executor === "codex" ? "object" : true);
 						return { status: "completed", text: '{"count":7}', sessionId: nativeId };
 					}
+					if (prompt === "READ_ONLY_FIXTURE") {
+						assert.equal(options.policy.mode, "read");
+						return { status: "completed", text: "READ_ONLY_OK", sessionId: nativeId };
+					}
 					if (prompt === "BLOCK") return new Promise((resolve) => {
 						stopped = () => resolve({ status: "cancelled", text: "external cancelled", sessionId: nativeId });
 						signal?.addEventListener("abort", stopped, { once: true });
@@ -404,6 +408,29 @@ test("a running external task durably records its native session before completi
 		}, (value) => value === task.nativeSessionId, "running native session persisted", 2500);
 		await data.service.cancelExternal(task.id);
 	} finally { await data.service.close(); await data.fixture.cleanup(); }
+});
+
+test("multi Explore and Plan use the review role and fail clearly when its channel is disabled", { timeout: 45000 }, async () => {
+	const { service, fixture, parentId, native } = await setup();
+	try {
+		const profile = { implementation: "kimi" as const, executors: { codex: { model: "review-model", effort: "high" } } };
+		await service.updateConversationMeta(parentId, { codingTier: "multi" });
+		for (const [type, effort] of [["Explore", "medium"], ["Plan", undefined]] as const) {
+			await service.saveSettings({ permission: "auto", theme: "light",
+				multiAgent: { ...profile, reviewer: { executor: "codex", model: "review-model", effort } } });
+			const result = await run(service, "MULTI_" + type.toUpperCase(), "READ_ONLY_RESULT");
+			assert.ok(contains(result, "READ_ONLY_OK"));
+			const task = service.listExternal(parentId)[0];
+			assert.deepEqual([task.executor, task.model, task.effort, task.readOnly, task.subagentType, task.worktreeId],
+				["codex", "review-model", effort, true, type, undefined]);
+			assert.equal(native.opened.at(-1)?.effort, effort);
+		}
+		await service.configureExternal({ id: "codex", enabled: false });
+		await run(service, "MULTI_EXPLORE", "只读通道 codex 不可用");
+		await service.saveSettings({ permission: "auto", theme: "light", multiAgent: profile });
+		await run(service, "MULTI_PLAN", "缺少已验证可用的只读通道");
+		assert.equal(service.listExternal(parentId).length, 2);
+	} finally { await service.close(); await fixture.cleanup(); }
 });
 
 test("multi dispatches the default writer, pins continuations and sends the diff to the configured read-only reviewer", { timeout: 45000 }, async () => {

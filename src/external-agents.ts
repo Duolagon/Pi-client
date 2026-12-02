@@ -320,7 +320,9 @@ export class ExternalAgents {
 	start(input: ExternalTaskStartInput, owner: string, toolCallId?: string, provenance?: { reviewOf?: string; comparisonId?: string }): Promise<ExternalTask> {
 		const usesMultiSettings = this.options.usesMultiSettings?.(owner) === true;
 		const assignedReviewer = usesMultiSettings && !provenance?.reviewOf ? this.options.reviewer?.(owner) : undefined;
-		const defaults = usesMultiSettings && !provenance?.reviewOf ? this.options.executorModel?.(input.executor, owner) : undefined;
+		const readRole = input.subagent_type === "Explore" || input.subagent_type === "Plan";
+		const defaults = readRole ? (assignedReviewer?.executor === input.executor ? assignedReviewer : undefined)
+			: usesMultiSettings && !provenance?.reviewOf ? this.options.executorModel?.(input.executor, owner) : undefined;
 		return this.serialize(async () => {
 			if (this.options.delegated(owner)) throw new Error("子任务不能再委派外部 Agent。");
 			validatePrompt(input.prompt); validateDescription(input.description);

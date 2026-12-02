@@ -133,7 +133,7 @@ export function multiTierPromptSection(settings: MultiAgentSettings | undefined,
 	];
 	if (!settings?.implementation && available.length) lines.push("Specify the native executor in the Agent executor parameter.");
 	if (settings?.implementation) lines.push(`For implementation, omit executor to use the configured default (${settings.implementation}). Only explicitly choose a different allowed executor when needed.`);
-	if (settings?.reviewer) lines.push(`For review_of omit executor, model and effort to use the configured reviewer (${settings.reviewer.executor}).`);
+	if (settings?.reviewer) lines.push(`For Explore, Plan and review_of, omit executor, model and effort to use the configured read-only reviewer (${settings.reviewer.executor}).`);
 	if (settings?.reviewPolicy) lines.push({
 		always: "Request an independent read-only review of each completed implementation diff.",
 		important: "Request an independent review for complex or high-impact changes.",
