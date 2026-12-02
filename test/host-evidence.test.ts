@@ -122,6 +122,9 @@ test("check kind follows the runner or script name, and builds count as none", (
 	assert.equal(checkKind("npx vitest run"), "test");
 	assert.equal(checkKind("python -m pytest -q"), "test");
 	assert.equal(checkKind("npm run build"), undefined);
+	for (const info of ["tsc --version", "npx tsc -v", "tsc --showConfig", "tsc --showconfig", "jest --listTests", "pytest --collect-only", "npm test -- --help"])
+		assert.equal(checkKind(info), undefined, info);
+	assert.equal(checkKind("pytest -v"), "test");
 	assert.equal(runScope("node --test test/a.test.ts"), "subset");
 	assert.equal(runScope("npx vitest run -t parser"), "subset");
 	assert.equal(runScope("pytest tests/test_a.py::test_b"), "subset");

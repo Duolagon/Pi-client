@@ -68,6 +68,12 @@ test("a successful tool response without a recorded exit code cannot certify the
 	assert.equal(verdict.checks[0].status, "pending");
 });
 
+test("a version query after an edit leaves the change unverified", () => {
+	const turn = [assistant(null, { tools: [edit()] }), toolResult("e1", false), bashExec("tsc --version", 0)];
+	assert.equal(scoreTurn(turn).omen, "unverified");
+	assert.deepEqual(scoreTurn(turn).checks, []);
+});
+
 const checkShellId = "shell_0123456789ab";
 
 function backgroundTestLaunch(): Message[] {
