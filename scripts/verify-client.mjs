@@ -1337,9 +1337,9 @@ async function verifyClient() {
 	if (sbStatus.supported) {
 		assert.equal(await page.getByRole("checkbox", { name: "快捷开启 macOS Seatbelt 命令沙箱", exact: true }).isChecked(), true);
 		const offlineBox = page.getByRole("checkbox", { name: "快捷禁止 Bash 命令访问网络", exact: true });
-		await offlineBox.check();
+		await offlineBox.click();
 		await until(async () => (await snapshot()).settings.sandboxOffline === true && !(await offlineBox.isDisabled()), "sandbox offline enabled via popover");
-		await offlineBox.uncheck();
+		await offlineBox.click();
 		await until(async () => (await snapshot()).settings.sandboxOffline === false && !(await offlineBox.isDisabled()), "sandbox offline disabled via popover");
 	}
 	await page.getByRole("button", { name: "命令沙箱设置", exact: true }).click();
@@ -1357,6 +1357,16 @@ async function verifyClient() {
 	assert.notEqual(secondSession.id, approvalSession.id);
 	assert.equal(await input.inputValue(), "");
 	assert.equal((await snapshot()).activity[approvalSession.id], "approval");
+	if (sbStatus.supported) {
+		await page.getByRole("button", { name: "命令沙箱设置", exact: true }).click();
+		const offlineBox = page.getByRole("checkbox", { name: "快捷禁止 Bash 命令访问网络", exact: true });
+		await offlineBox.click();
+		await page.getByRole("button", { name: "关闭错误提示", exact: true }).waitFor();
+		assert.equal((await snapshot()).settings.sandboxOffline, false);
+		assert.equal(await offlineBox.isChecked(), false);
+		assert.equal(await page.getByText("已开启 macOS Seatbelt 离线命令沙箱。", { exact: true }).count(), 0);
+		await closeError();
+	}
 	await submit("停止生成验证");
 	await page.waitForFunction(() => document.querySelector(".cl-transcript")?.textContent.includes("流式恢复验证："));
 	await input.fill("第二条会话草稿");

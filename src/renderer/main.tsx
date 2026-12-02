@@ -879,6 +879,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	};
 	const saveSandbox = async (next: { sandbox: boolean; sandboxOffline: boolean }) => {
 		if (!snapshot) return;
+		app.setNotice("");
 		await app.switchTo(() =>
 			api.saveSettings({
 				permission: snapshot.settings.permission,
@@ -886,15 +887,13 @@ function Desktop({ api }: { api: DesktopAPI }) {
 				sandbox: next.sandbox,
 				sandboxOffline: next.sandbox && next.sandboxOffline,
 			}),
-		);
-		const status = await api.sandboxStatus().catch(() => null);
-		if (status) setSandboxStatus(status);
-		app.setNotice(
-			next.sandbox
-				? next.sandboxOffline
-					? "已开启 macOS Seatbelt 离线命令沙箱。"
-					: "已开启 macOS Seatbelt 命令沙箱。"
-				: "已关闭 OS 命令沙箱。",
+			saved => app.setNotice(
+				saved.settings.sandbox
+					? saved.settings.sandboxOffline
+						? "已开启 macOS Seatbelt 离线命令沙箱。"
+						: "已开启 macOS Seatbelt 命令沙箱。"
+					: "已关闭 OS 命令沙箱。",
+			),
 		);
 	};
 	const selectWorkspace = (path: string) => {

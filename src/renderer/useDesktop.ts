@@ -274,7 +274,7 @@ export function useDesktop(api: DesktopAPI) {
 		media.addEventListener("change", applyTheme);
 		return () => media.removeEventListener("change", applyTheme);
 	}, [snapshot?.settings.theme]);
-	const switchTo = async (operation: () => Promise<Snapshot | null>, afterApply?: () => void) => {
+	const switchTo = async (operation: () => Promise<Snapshot | null>, afterApply?: (next: Snapshot) => void) => {
 		if (selecting.current) return;
 		selecting.current = true;
 		setChanging(true);
@@ -284,7 +284,7 @@ export function useDesktop(api: DesktopAPI) {
 			const next = await operation();
 			if (next && token === generation.current) {
 				apply(next);
-				afterApply?.();
+				afterApply?.(next);
 			}
 		} catch (cause) {
 			fail(cause);

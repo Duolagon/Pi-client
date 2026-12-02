@@ -23,14 +23,7 @@ export function SandboxControl({
 	onChange: (next: { sandbox: boolean; sandboxOffline: boolean }) => Promise<void> | void;
 }) {
 	const [busy, setBusy] = useState(false);
-	const [draftEnabled, setDraftEnabled] = useState(enabled);
-	const [draftOffline, setDraftOffline] = useState(offline);
 	const rootRef = useRef<HTMLDivElement>(null);
-
-	useEffect(() => {
-		setDraftEnabled(enabled);
-		setDraftOffline(offline);
-	}, [enabled, offline]);
 
 	useEffect(() => {
 		if (!open) return;
@@ -49,21 +42,14 @@ export function SandboxControl({
 	}, [open, onOpenChange]);
 
 	const unsupported = status?.supported === false;
-	const stateClass = draftEnabled ? (draftOffline ? "offline" : "on") : "off";
-	const pillText = draftEnabled ? (draftOffline ? "离线沙箱" : "命令沙箱") : "无沙箱";
+	const stateClass = enabled ? (offline ? "offline" : "on") : "off";
+	const pillText = enabled ? (offline ? "离线沙箱" : "命令沙箱") : "无沙箱";
 
 	const apply = async (next: { sandbox: boolean; sandboxOffline: boolean }) => {
 		if (busy || disabled) return;
-		const prevEnabled = draftEnabled;
-		const prevOffline = draftOffline;
-		setDraftEnabled(next.sandbox);
-		setDraftOffline(next.sandbox && next.sandboxOffline);
 		setBusy(true);
 		try {
 			await onChange(next);
-		} catch {
-			setDraftEnabled(prevEnabled);
-			setDraftOffline(prevOffline);
 		} finally {
 			setBusy(false);
 		}
@@ -78,16 +64,16 @@ export function SandboxControl({
 				aria-expanded={open}
 				disabled={disabled}
 				title={
-					draftEnabled
-						? draftOffline
+					enabled
+						? offline
 								? "已开启命令沙箱与内置文件保护，Bash 无法联网"
 								: "已开启命令沙箱与内置文件保护"
 						: "当前未开启 OS 命令沙箱，点击配置"
 				}
 				onClick={() => onOpenChange(!open)}
 			>
-				{draftEnabled ? (
-					draftOffline ? (
+				{enabled ? (
+					offline ? (
 						<WifiOff size={12} />
 					) : (
 						<ShieldCheck size={13} />
@@ -104,19 +90,19 @@ export function SandboxControl({
 						<div>
 							<strong>macOS Seatbelt 命令沙箱</strong>
 							<span className={`cc-sandbox-badge ${stateClass}`}>
-								{unsupported ? "不可用" : draftEnabled ? (draftOffline ? "离线隔离" : "已保护") : "未开启"}
+								{unsupported ? "不可用" : enabled ? (offline ? "离线隔离" : "已保护") : "未开启"}
 							</span>
 						</div>
 						<p>Seatbelt 隔离 Bash 与 Monitor。开启沙箱时，内置文件工具也会限制写入范围并保护凭据。</p>
 					</div>
 
-					<label className={`cc-sandbox-toggle ${unsupported && !draftEnabled ? "disabled" : ""}`}>
+					<label className={`cc-sandbox-toggle ${unsupported && !enabled ? "disabled" : ""}`}>
 						<input
 							type="checkbox"
 							aria-label="快捷开启 macOS Seatbelt 命令沙箱"
-							checked={draftEnabled}
-							disabled={busy || disabled || (!draftEnabled && unsupported)}
-							onChange={(event) => void apply({ sandbox: event.target.checked, sandboxOffline: event.target.checked ? draftOffline : false })}
+							checked={enabled}
+							disabled={busy || disabled || (!enabled && unsupported)}
+							onChange={(event) => void apply({ sandbox: event.target.checked, sandboxOffline: event.target.checked ? offline : false })}
 						/>
 						<span>
 							<strong>开启 OS 命令沙箱</strong>
@@ -124,12 +110,12 @@ export function SandboxControl({
 						</span>
 					</label>
 
-					<label className={`cc-sandbox-toggle ${!draftEnabled ? "disabled" : ""}`}>
+					<label className={`cc-sandbox-toggle ${!enabled ? "disabled" : ""}`}>
 						<input
 							type="checkbox"
 							aria-label="快捷禁止 Bash 命令访问网络"
-							checked={draftEnabled && draftOffline}
-							disabled={busy || disabled || !draftEnabled}
+							checked={enabled && offline}
+							disabled={busy || disabled || !enabled}
 							onChange={(event) => void apply({ sandbox: true, sandboxOffline: event.target.checked })}
 						/>
 						<span>
