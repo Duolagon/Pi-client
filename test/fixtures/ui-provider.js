@@ -146,6 +146,20 @@ export default function uiProvider(pi) {
 			} else if (prompt === "请删除演示云端作业") {
 				response = results.length ? fauxAssistantMessage("演示远端操作结束。")
 					: fauxAssistantMessage(fauxToolCall("bash", { command: ".venv/bin/kaggle kernels delete -k research/demo" }), { stopReason: "toolUse" });
+			} else if (prompt === "验证长等待的后台状态") {
+				const receipt = JSON.stringify(results[0]?.content ?? "").match(/shell_[a-f0-9]{12}/)?.[0];
+				if (!results.length) response = fauxAssistantMessage(fauxToolCall("bash", {
+					command: "sleep 60; date", description: "长等待回归",
+				}), { stopReason: "toolUse" });
+				else if (results.length === 1 && receipt) response = fauxAssistantMessage(fauxToolCall("BashOutput", {
+					bash_id: receipt, status_only: true,
+				}), { stopReason: "toolUse" });
+				else {
+					const body = results[1]?.content?.find(part => part.type === "text")?.text;
+					const status = body && !results[1].isError ? JSON.parse(body) : {};
+					response = fauxAssistantMessage(status.shell_id === receipt && status.status === "running" && status.next_cursor === 0 && !("stdout" in status)
+						? "已读取后台状态，前台可继续。" : "长等待未返回预期状态。");
+				}
 			} else if (prompt === "登记旧的本机后台命令" || prompt === "登记本轮本机后台命令") {
 				const previous = prompt === "登记旧的本机后台命令";
 				const description = previous ? "演示旧轮后台命令" : "演示本轮后台命令";

@@ -5,7 +5,7 @@ import { isIP } from "node:net";
 import type { Readable } from "node:stream";
 import { Script, createContext } from "node:vm";
 import { escapeMarkup } from "./delegation-format.ts";
-import { HostResourceGuard, buildSafeComputeEnv, killProcessGroup, resolveNiceCommand } from "./host-guard.ts";
+import { HostResourceGuard, buildSafeComputeEnv, defaultUnixBash, killProcessGroup, resolveNiceCommand } from "./host-guard.ts";
 import type { DeliverCustomType, NotificationDelivery, NotificationDisposition } from "./tool-control-types.ts";
 import { MAX_BACKGROUND_SHELL_TIMEOUT_SECONDS, type MonitorEvent, type MonitorRecord, type MonitorStartInput, type MonitorStatus } from "./monitor-types.ts";
 
@@ -422,6 +422,18 @@ export class MonitorService {
 		return structuredClone(record);
 	}
 
+	shellOutputStatus(id: string) {
+		const live = this.monitors.get(id);
+		if (!live?.shell) throw new Error(`Background shell not found: ${id}`);
+		const buffer = live.shell;
+		const next = Math.max(buffer.baseSeq, buffer.cursor);
+		return {
+			shell_id: id, status: shellStatus(live.record), exit_code: live.record.exitCode ?? null,
+			next_cursor: next, truncated: buffer.cursor < buffer.baseSeq,
+			has_more: next < buffer.baseSeq + buffer.entries.length || Boolean(buffer.partial.stdout || buffer.partial.stderr),
+		};
+	}
+
 	/**
 	 * Read new shell output, or search and replay the retained history with a caller-owned cursor.
 	 */
@@ -545,7 +557,9 @@ export class MonitorService {
 		const wrapped = sandboxProfileFile
 			? `/usr/bin/sandbox-exec -f ${shellQuote(sandboxProfileFile)} /bin/sh -c ${shellQuote(command)}`
 			: command;
-		const launch = resolveNiceCommand("/bin/sh", ["-c", wrapped]);
+		// A Bash tool moved into the background keeps the foreground tool's default interpreter.
+		const shell = live.shell && process.platform !== "win32" ? defaultUnixBash() : "/bin/sh";
+		const launch = resolveNiceCommand(shell, ["-c", wrapped]);
 		const child = spawn(launch.command, launch.args, {
 			cwd,
 			env: buildSafeComputeEnv(env ?? process.env),

@@ -5,12 +5,11 @@ import { constants, existsSync } from "node:fs";
 import { access as fsAccess } from "node:fs/promises";
 import { constants as osConstants } from "node:os";
 import { createLocalBashOperations, type BashOperations } from "@earendil-works/pi-coding-agent";
-import { DEFAULT_NICE_VALUE, HostResourceGuard, buildSafeComputeEnv, killProcessGroup, resolveNiceCommand, sharedHostGuard } from "./host-guard.ts";
+import { DEFAULT_NICE_VALUE, HostResourceGuard, buildSafeComputeEnv, defaultUnixBash, killProcessGroup, resolveNiceCommand, sharedHostGuard } from "./host-guard.ts";
 
 function resolveUnixShell(shellPath?: string): string {
 	if (shellPath && existsSync(shellPath)) return shellPath;
-	if (existsSync("/bin/bash")) return "/bin/bash";
-	return "/bin/sh";
+	return defaultUnixBash();
 }
 
 /**

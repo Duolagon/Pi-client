@@ -1369,7 +1369,7 @@ export function toolFileTarget(name: string, args: unknown): { path: string; lin
 	return { path: path.trim(), ...(line ? { line } : {}) };
 }
 
-function presentTool(name: string, args: unknown, output: string | undefined, status: string): ToolPresentation {
+function presentTool(name: string, args: unknown, output: string | undefined, status: string, details: unknown): ToolPresentation {
 	const a = asRecord(args);
 	const path = typeof a.path === "string" ? a.path : typeof a.file_path === "string" ? a.file_path : "";
 	const lineCount = output ? countLines(output) : 0;
@@ -1440,7 +1440,7 @@ function presentTool(name: string, args: unknown, output: string | undefined, st
 		return {
 			verb: "命令",
 			target: cmd,
-			badge: status === "error" ? "失败" : status === "done" ? (a.run_in_background === true ? "后台运行" : "完成") : undefined,
+			badge: status === "error" ? "失败" : status === "done" ? (asRecord(details).background === true || a.run_in_background === true ? "后台运行" : "完成") : undefined,
 			treeSummary: firstLine,
 		};
 	}
@@ -1698,7 +1698,7 @@ function ToolCard({
 		? result.content.filter((block): block is Extract<typeof block, { type: "image" }> => block.type === "image")
 		: [];
 	const status = result ? (result.isError ? "error" : "done") : (progress?.status ?? "running");
-	const info = presentTool(name, args, output, status);
+	const info = presentTool(name, args, output, status, result?.details);
 	const matchedActive = matchedTask ? ["queued", "running", "waiting_for_input"].includes(matchedTask.status) : false;
 	const matchedKind: "pi" | "external" = matchedTask && "executor" in matchedTask ? "external" : "pi";
 	const canBackground =

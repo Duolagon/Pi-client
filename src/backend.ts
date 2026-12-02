@@ -3319,6 +3319,7 @@ export class DesktopService {
 			// Shells are shared within one root conversation (its subagents included), never across roots.
 			if (!record || record.kind !== "shell" || record.rootConversationId !== this.rootConversationId(context.conversationId))
 				throw new Error(`Background shell not found: ${id}`);
+			if (request.tool === "BashOutput" && input.status_only === true) return this.monitors.shellOutputStatus(id);
 			if (request.tool === "BashOutput")
 				return this.monitors.readShell(id, typeof input.filter === "string" ? input.filter : undefined, typeof input.cursor === "number" ? input.cursor : undefined);
 			if (record.status === "running") await this.monitors.stop(id, undefined, "model_stop");

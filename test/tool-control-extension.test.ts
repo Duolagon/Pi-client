@@ -63,6 +63,33 @@ async function fixture(extra: Record<string, string> = {}) {
 		cleanup: () => rm(directory, { recursive: true, force: true }) };
 }
 
+test("a standalone status query shortens earlier shell logs for this model request only", async (t) => {
+	const fixtureState = await fixture();
+	t.after(fixtureState.cleanup);
+	const context = fixtureState.handlers.get("context_with_system")!;
+	const receipt = { role: "toolResult", toolName: "BashOutput", toolCallId: "r1", isError: false,
+		content: [{ type: "text", text: "shell_123\n" + "old line\n".repeat(4000) + "exit_code=0" }] };
+	const failed = { ...receipt, isError: true };
+	const output = { ...receipt, toolCallId: "r2" };
+	const question = { role: "user", content: "查看当前任务状态" };
+	const initialPrompt = { role: "system", content: "initial instructions" };
+	const changedTools = { role: "system", content: "updated tool declarations" };
+	const history = [initialPrompt, { role: "user", content: "run tests" }, receipt, changedTools, failed, question, output];
+	const result = context({ messages: history });
+	assert.equal(result.messages.length, history.length);
+	assert.equal(result.messages[0], initialPrompt);
+	assert.equal(result.messages[3], changedTools);
+	const shortened = result.messages[2].content[0].text;
+	assert.ok(shortened.length < 1200);
+	assert.match(shortened, /^shell_123/);
+	assert.match(shortened, /exit_code=0$/);
+	assert.equal(result.messages[4], failed);
+	assert.equal(result.messages[6], output);
+	assert.ok(receipt.content[0].text.length > 30_000);
+	assert.equal(context({ messages: [...history, { role: "user", content: "分析完整日志并修复" }] }), undefined);
+	assert.equal(context({ messages: [...history, { role: "custom", customType: "desktop_cron_wakeup" }] }), undefined);
+});
+
 test("tool inventory reports actual registry source and model visibility separately", async () => {
 	const item = await fixture();
 	try {

@@ -8,6 +8,10 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
+export function defaultUnixBash(): string {
+	return existsSync("/bin/bash") ? "/bin/bash" : "/bin/sh";
+}
+
 const NICE_BIN = "/usr/bin/nice";
 export const DEFAULT_NICE_VALUE = 10;
 const DEFAULT_POLL_MS = 2000;

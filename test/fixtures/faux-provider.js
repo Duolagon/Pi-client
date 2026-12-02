@@ -87,7 +87,7 @@ export default function desktopTestProvider(pi) {
 							);
 			} else if (text.includes("launch-managed-shell-fixture")) {
 				response = results.length === 0
-					? fauxAssistantMessage(fauxToolCall("bash", { command: "sleep 30", run_in_background: true }), { stopReason: "toolUse" })
+					? fauxAssistantMessage(fauxToolCall("bash", { command: "sleep 30" }), { stopReason: "toolUse" })
 					: fauxAssistantMessage("MANAGED_SHELL_LAUNCHED");
 			} else if (text.includes("deny-write")) {
 				response =

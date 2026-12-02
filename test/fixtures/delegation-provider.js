@@ -1,4 +1,5 @@
 // Local scripted model only. Pi and desktop delegation execute the real tools and subprocesses.
+import { createHash } from "node:crypto";
 import { fauxProvider, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 
 const options = {
@@ -40,6 +41,12 @@ export default function delegationFixture(pi) {
 			let response;
 			if (text.includes("<task-notification>") && text.includes("<task-id>") && text.includes("<status>")) {
 				response = fauxAssistantMessage("BACKGROUND_HANDBACK_COMPLETE " + text);
+			} else if (text === "PROBE_STATUS_LOG" && !results.length) {
+				response = tool("bash", { command: "cat status-log.txt" });
+			} else if (["PROBE_STATUS_LOG", "查看当前任务状态", "显示完整日志"].includes(text)) {
+				const result = context.messages.findLast(item => item.role === "toolResult" && item.toolName === "bash");
+				const log = resultText(result);
+				response = fauxAssistantMessage(`STATUS_LOG ${text} ${log.length} ${createHash("sha256").update(log).digest("hex")}`);
 			} else if (text.startsWith("CHILD_EXPLORE")) {
 				const steps = [
 					["read", { path: "seed.txt" }],

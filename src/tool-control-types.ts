@@ -268,7 +268,7 @@ export function validateDesktopToolInput(tool: HostToolName, value: unknown): Re
 		TodoUpdate: ["id", "subject", "description", "status", "activeForm", "owner", "addBlocks", "addBlockedBy", "metadata", "estimatedSeconds"],
 		TodoList: ["include_completed"],
 		Monitor: ["description", "command", "url", "timeout_ms", "persistent"],
-		BashOutput: ["bash_id", "filter", "cursor"],
+		BashOutput: ["bash_id", "filter", "cursor", "status_only"],
 		KillShell: ["shell_id"],
 		BashBackground: ["command", "description", "timeout"],
 		ScheduleWakeup: ["delay_seconds", "reason", "prompt"],
@@ -399,6 +399,9 @@ export function validateDesktopToolInput(tool: HostToolName, value: unknown): Re
 		optionalBoolean(input.persistent, "persistent");
 	} else if (tool === "BashOutput") {
 		text(input.bash_id, "bash_id", 200);
+		optionalBoolean(input.status_only, "status_only");
+		if (input.status_only === true && (input.filter !== undefined || input.cursor !== undefined))
+			throw new Error("Use status_only by itself to check a background shell");
 		if (input.filter !== undefined) text(input.filter, "filter", 1000);
 		if (input.cursor !== undefined && (typeof input.cursor !== "number" || !Number.isSafeInteger(input.cursor) || input.cursor < 0))
 			throw new Error("Invalid BashOutput cursor");

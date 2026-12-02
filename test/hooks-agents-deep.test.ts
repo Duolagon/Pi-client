@@ -717,21 +717,14 @@ test("P6: fork tool parity, SubagentStart additionalContext, SubagentStop transc
 	const fauxProviderFile = join(fixture.agentDir, "extensions", "faux-provider.js");
 	const originalFaux = await readFile(fauxProviderFile, "utf8");
 	const patchedFaux = originalFaux
-		.replace('import { appendFileSync } from "node:fs";', 'import { appendFileSync, writeFileSync } from "node:fs";')
+		.replace('import { appendFileSync } from "node:fs";', 'import { appendFileSync, writeFileSync } from "node:fs";\nimport { getCurrentTools } from "@earendil-works/pi-ai";')
 		.replace(
 			"\t\t\t} else {\n\t\t\t\tresponse = fauxAssistantMessage(`STREAM_COMPLETE ${model.id}: ${text}`);",
 			`\t\t\t} else if (text.includes("P6_FORK_PROBE")) {
 				if (results.length === 0) {
 					if (process.env.PI_P6_TOOLS_FILE) {
-						const declaredSet = new Set();
-						for (const m of context.messages) {
-							if (m.role === "system") {
-								for (const t of m.toolsAdded ?? []) declaredSet.add(t.name ?? t);
-								for (const t of m.toolsRemoved ?? []) declaredSet.delete(t.name ?? t);
-							}
-						}
-						for (const t of context.tools ?? []) declaredSet.add(t.name);
-						writeFileSync(process.env.PI_P6_TOOLS_FILE, JSON.stringify([...declaredSet].sort()));
+						const declared = getCurrentTools(context.messages).map((tool) => tool.name).sort();
+						writeFileSync(process.env.PI_P6_TOOLS_FILE, JSON.stringify(declared));
 					}
 					response = fauxAssistantMessage(fauxToolCall("Agent", { description: "nested attempt", prompt: "hi", subagent_type: "Explore" }), { stopReason: "toolUse" });
 				} else {

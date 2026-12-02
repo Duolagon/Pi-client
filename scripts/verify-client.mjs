@@ -1801,6 +1801,14 @@ async function verifyClient() {
 	await newChat();
 	await setPermissionMode("auto");
 	const listShells = () => page.evaluate(async () => window.pi.monitors.list((await window.pi.snapshot()).active.id));
+	await submit("验证长等待的后台状态");
+	await page.getByText("已读取后台状态，前台可继续。", { exact: true }).waitFor();
+	await idle();
+	const delayedCheck = (await listShells()).find(shell => shell.description === "长等待回归");
+	assert.equal(delayedCheck?.status, "running");
+	await page.getByRole("button", { name: "停止本轮后台命令", exact: true }).click();
+	await until(async () => (await listShells()).find(shell => shell.id === delayedCheck.id)?.status === "stopped", "stopped delayed check");
+	checks.push("a long sleep releases the composer and the model can read just its status and cursor");
 	const olderPidPath = join(project, "previous-shell.pid");
 	const latestPidPath = join(project, "current-shell.pid");
 	await submit("登记旧的本机后台命令");

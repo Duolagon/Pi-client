@@ -19,6 +19,7 @@ import { formatAgentListing, parseAgentListing } from "./agent-listing.ts";
 import { TASK_NOTIFICATION_TYPE, formatTaskProgressSummary } from "./delegation-format.ts";
 import { postLoopbackJson, postLoopbackNdjson } from "./loopback-request.ts";
 import { visiblePromptText } from "./file-references.ts";
+import { statusQueryContext } from "./status-query-context.ts";
 import { isLspSupportedFile } from "./language-service.ts";
 import { createGuardedBashOperations } from "./host-guard-bash.ts";
 import { loadRuntimePermissionPolicy } from "./permission-policy.ts";
@@ -128,6 +129,7 @@ export const toolSchemas: Record<DesktopModelToolName, JsonSchema> = {
 	}),
 	BashOutput: schema({
 		bash_id: { ...boundedText(200), description: "The shell_id returned by Bash with run_in_background: true" },
+		status_only: { type: "boolean", description: "Return status, exit code and the first unread cursor, leaving output unread." },
 		filter: { ...boundedText(1000), description: "Optional line regexp that searches retained output without consuming any lines" },
 		cursor: { type: "integer", minimum: 0, description: "Read-only replay position, or next_cursor from the preceding search page; 0 starts at the oldest retained line" },
 	}, ["bash_id"]),
@@ -267,7 +269,7 @@ const descriptions: Record<DesktopModelToolName, string> = {
 	TodoUpdate: "Update a task item on the shared checklist (status: pending | in_progress | completed | deleted, owner, activeForm, dependency edges, or merged metadata).",
 	TodoList: "List persistent tasks on the shared checklist for this root conversation, showing statuses, owners, and dependency blockers.",
 	Monitor: "Start a background command or WebSocket (wss:// or loopback ws://) monitor. Output is coalesced and delivered asynchronously via <monitor-event> follow-ups; stop it anytime with TaskStop.",
-	BashOutput: "Read new output and exit status for a background shell in this conversation. filter searches retained output line by line without consuming it. Pass cursor=0 to replay or pass next_cursor to continue reading search or replay pages.",
+	BashOutput: "For a status check use bash_id and status_only=true. To read output, omit status_only for new lines, or use a filter or cursor for read-only replay. Pass next_cursor for the next replay page.",
 	KillShell: "Stop a background shell started by Bash with run_in_background: true, addressed by its shell_id. Only shells of this conversation can be stopped.",
 	ScheduleWakeup: "Schedule a one-shot reminder wakeup after delay_seconds (only fires when parent session is idle, consumes quota, max 7 days, unavailable to subagents).",
 	CronCreate: "Create a recurring or one-shot scheduled task with jitter and 7-day lifetime (fires only when session is idle, consumes quota, unavailable to subagents).",
@@ -608,8 +610,12 @@ export default function toolControl(pi: ExtensionAPI): void {
 				},
 			});
 		}
-		registerBackgroundBash(pi, host);
+		registerBackgroundBash(pi, host, child);
 	}
+	pi.on("context_with_system", event => {
+		const messages = statusQueryContext(event.messages);
+		if (messages) return { messages };
+	});
 	const config = async (): Promise<ToolOverrides> => validateToolOverrides(JSON.parse(await readFile(toolsFile, "utf8")));
 	let previousOverrides: Record<string, boolean> = {};
 	const dynamicPermission = process.env.PI_DESKTOP_DYNAMIC_PERMISSION === "1";
@@ -851,7 +857,7 @@ function recordUsage(ctx: unknown, usage: NotificationUsage, key: string): void 
 	} catch {}
 }
 
-const BACKGROUND_BASH_NOTE = " Set run_in_background: true for long-running commands (dev servers, watchers, long builds) instead of appending '&': the call returns a shell_id at once, BashOutput reads new output, KillShell stops it, and you get one notice when it ends. The timeout is in seconds and defaults to 24 hours for background commands.";
+const BACKGROUND_BASH_NOTE = " In the parent conversation, use run_in_background=true for long-running commands such as dev servers, watchers, and long builds. The call returns a shell_id immediately. BashOutput reads new output, KillShell stops the shell, and completion sends one notice. Background timeouts are in seconds and default to 24 hours.";
 
 function shellQuote(value: string): string {
 	return `'${value.replaceAll("'", "'\\''")}'`;
@@ -876,7 +882,7 @@ export function unwrapSandboxedCommand(command: string, profile: string | undefi
  * A normal call runs Pi's own bash (same checks, sandbox rewrite and rendering); a background
  * call has passed the same `tool_call` checks and is started by the host.
  */
-function registerBackgroundBash(pi: ExtensionAPI, host: { url: string; token: string }): void {
+function registerBackgroundBash(pi: ExtensionAPI, host: { url: string; token: string }, child: boolean): void {
 	const template = createBashToolDefinition(process.cwd());
 	const foreground = (ctx: ExtensionContext | undefined) => {
 		let settings: { shellCommandPrefix?: string; shellPath?: string } = {};
@@ -897,18 +903,35 @@ function registerBackgroundBash(pi: ExtensionAPI, host: { url: string; token: st
 		description: `${template.description}${BACKGROUND_BASH_NOTE}`,
 		promptGuidelines: [
 			...(template.promptGuidelines ?? []),
-			"Use Bash run_in_background: true for servers and watchers; poll with BashOutput and stop with KillShell.",
+			child
+				? "Keep delayed checks in the foreground and await their output before returning to the parent. Any shells still running when this task finishes will be stopped."
+				: "For a delayed status check with the default shell settings, set run_in_background=true and continue on the completion notice. For a later check without a running shell, use ScheduleWakeup. Check a known shell with BashOutput status_only=true and read new lines only when needed.",
 			"Never detach heavy jobs with nohup ... & in foreground bash (use run_in_background: true so the host tracks and cleans up the process tree). Reserve at least 2-3 CPU cores and bound total memory well below 50% of host RAM for parallel workloads.",
 		],
 		parameters: {
 			type: "object",
 			properties: {
 				...(base.properties ?? {}),
-				run_in_background: { type: "boolean", description: "Run the command in the background and return a shell_id immediately (default false)" },
+				run_in_background: { type: "boolean", description: "Return a shell_id immediately. With default Unix shell settings, parent calls beginning with a sleep of 30s or longer default to background. Subagents default to foreground. Set false to wait for the result inline." },
 				description: { type: "string", maxLength: 160, description: "Optional short label for the command" },
 			},
 			required: base.required ?? ["command"],
 		} as JsonSchema,
+		// Prepare before validation and permission hooks, so they see the same mode as the executor.
+		prepareArguments(raw) {
+			if (child || process.platform === "win32" || !raw || typeof raw !== "object" || !("command" in raw) || typeof raw.command !== "string" || "run_in_background" in raw) return raw;
+			const wait = /^\s*(?:(?:\/usr)?\/bin\/)?sleep[ \t]+(\d+(?:\.\d+)?)([smhd]?)[ \t]*(?=$|&&|;|\r?\n)/.exec(raw.command);
+			if (!wait) return raw;
+			const seconds = Number(wait[1]) * ({ s: 1, m: 60, h: 3600, d: 86400 }[wait[2] || "s"] ?? 1);
+			if (seconds < 30) return raw;
+			// Foreground callers can supply commands or timeouts outside the host shell's bounds.
+			try {
+				const settings = pi.getSettings();
+				if (settings.shellPath || settings.shellCommandPrefix) return raw;
+				validateDesktopToolInput("BashBackground", raw);
+			} catch { return raw; }
+			return { ...raw, run_in_background: true };
+		},
 		async execute(toolCallId, input, signal, onUpdate, ctx) {
 			const { run_in_background: background, description, ...args } = input as { command: string; timeout?: number; run_in_background?: unknown; description?: unknown };
 			const shell = foreground(ctx);

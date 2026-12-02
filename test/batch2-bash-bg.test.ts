@@ -49,6 +49,10 @@ test("background shell: start, incremental reads, filter, completion notice", as
 	assert.equal(record.kind, "shell");
 	assert.match(record.id, /^shell_[a-f0-9]{12}$/);
 	await waitFor(() => (monitors.get(record.id)?.eventCount ?? 0) >= 3);
+	const status = monitors.shellOutputStatus(record.id);
+	assert.equal(status.next_cursor, 0);
+	assert.equal(status.has_more, true);
+	assert.ok(!("stdout" in status));
 	const first = monitors.readShell(record.id);
 	assert.equal(first.status, "running");
 	assert.equal(first.exit_code, null);
@@ -170,6 +174,8 @@ test("background Bash permission equals foreground bash; BashOutput and KillShel
 	assert.throws(() => validateDesktopToolInput("BashOutput", {}), /bash_id/);
 	assert.throws(() => validateDesktopToolInput("BashOutput", { bash_id: "x", extra: 1 }), /Unknown/);
 	assert.throws(() => validateDesktopToolInput("BashOutput", { bash_id: "x", cursor: -1 }), /cursor/);
+	assert.throws(() => validateDesktopToolInput("BashOutput", { bash_id: "x", status_only: "yes" }), /status_only/);
+	assert.throws(() => validateDesktopToolInput("BashOutput", { bash_id: "x", status_only: true, cursor: 0 }), /status_only/);
 	assert.throws(() => validateDesktopToolInput("KillShell", { shell_id: "" }), /shell_id/);
 	assert.throws(() => validateDesktopToolInput("BashBackground", { command: "x\0" }), /command/);
 	for (const badTimeout of [0, -1, Infinity, 86401, "30"]) {
@@ -196,16 +202,24 @@ test("bash wrapper keeps foreground runs native and sends run_in_background to t
 	const env: Record<string, string> = {
 		PI_DESKTOP_TOOLS_DIR: cwd, PI_DESKTOP_TOOLS_TOKEN: randomBytes(32).toString("hex"),
 		PI_DESKTOP_TOOLS_COMMAND: `desktop-tools-${randomBytes(16).toString("hex")}`, PI_DESKTOP_TOOLS_FILE: toolsFile,
-		PI_DESKTOP_HOST_URL: registration.url, PI_DESKTOP_HOST_TOKEN: registration.token,
+		PI_DESKTOP_HOST_URL: registration.url, PI_DESKTOP_HOST_TOKEN: registration.token, PI_DESKTOP_CHILD: "0",
 	};
 	const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
 	const definitions = new Map<string, ToolDefinition>();
+	const childDefinitions = new Map<string, ToolDefinition>();
+	let settings: { shellPath?: string; shellCommandPrefix?: string } = {};
 	Object.assign(process.env, env);
 	try {
-		toolControl({
+		const pi = {
 			registerTool(definition: ToolDefinition) { definitions.set(definition.name, definition); },
 			registerCommand() {}, on() {}, getAllTools: () => [], getActiveTools: () => [], setActiveTools() {},
-			getSettings: () => ({}),
+			getSettings: () => settings,
+		};
+		toolControl(pi as unknown as ExtensionAPI);
+		process.env.PI_DESKTOP_CHILD = "1";
+		toolControl({
+			...pi,
+			registerTool(definition: ToolDefinition) { childDefinitions.set(definition.name, definition); },
 		} as unknown as ExtensionAPI);
 	} finally {
 		for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
@@ -217,9 +231,34 @@ test("bash wrapper keeps foreground runs native and sends run_in_background to t
 	assert.ok("command" in properties && "timeout" in properties && "run_in_background" in properties);
 	assert.match(bash.description, /run_in_background/);
 	const ctx = { cwd, sessionManager: { getSessionId: () => "s", getSessionFile: () => undefined } } as never;
+	const prepare = bash.prepareArguments!;
+	const childBash = childDefinitions.get("bash")!;
+	assert.equal(childBash.description, bash.description, "a fork inherits the parent Bash declaration");
+	assert.deepEqual(childBash.parameters, bash.parameters);
+	assert.deepEqual(childBash.prepareArguments!({ command: "sleep 60" }), { command: "sleep 60" });
+	assert.match(childBash.promptGuidelines!.join(" "), /await their output before returning to the parent/);
+	for (const command of ["sleep 30; date", "sleep 0.5m && pwd", "/bin/sleep 90\ndate"])
+		assert.deepEqual(prepare({ command }), { command, run_in_background: true });
+	for (const command of ["sleep 29 && date", "sleep 30oops", "echo 'sleep 60'", "sleep 30 | cat"])
+		assert.deepEqual(prepare({ command }), { command });
+	assert.deepEqual(prepare({ command: "sleep 100", run_in_background: false }), { command: "sleep 100", run_in_background: false });
+	assert.deepEqual(prepare({ command: "sleep 100", timeout: 90_000 }), { command: "sleep 100", timeout: 90_000 });
+	for (settings of [{ shellPath: "/bin/zsh" }, { shellCommandPrefix: "set -e" }]) {
+		const input = { command: "sleep 60; items=(a b); print -l $items" };
+		assert.deepEqual(prepare(input), input);
+	}
+	settings = {};
 	const fg = await bash.execute("call-1", { command: "printf 'fg-output'" }, undefined, undefined, ctx);
 	assert.match(JSON.stringify(fg.content), /fg-output/);
 	assert.equal(requests.length, 0);
+	if (process.platform !== "win32") {
+		const native = await bash.execute("dialect", { command: 'printf "%s" "$0"' }, undefined, undefined, ctx);
+		const { monitors } = service();
+		t.after(() => monitors.close());
+		const job = monitors.startShell({ conversationId: "parent", rootConversationId: "parent", workingDirectory: cwd, command: 'printf "%s" "$0"' });
+		await waitFor(() => monitors.get(job.id)?.status === "exited");
+		assert.equal(monitors.readShell(job.id).stdout, native.content[0].type === "text" ? native.content[0].text : undefined);
+	}
 	const profile = "/tmp/profile 'x'.sb";
 	const previousProfile = process.env.PI_DESKTOP_SANDBOX_PROFILE;
 	process.env.PI_DESKTOP_SANDBOX_PROFILE = profile;
@@ -265,11 +304,16 @@ test("host runs background shells in the project, checks ownership and stops the
 		const started = await call("BashBackground", { command: "pwd; cat seed.txt; sleep 30" });
 		const id = started.shell_id as string;
 		assert.match(id, /^shell_/);
+		const status = await call("BashOutput", { bash_id: id, status_only: true });
+		assert.equal(status.status, "running");
+		assert.equal(status.exit_code, null);
+		assert.ok(!("stdout" in status));
 		await waitFor(async () => ((await call("BashOutput", { bash_id: id })).stdout as string) === "" ? false : true);
 		const listed = await desktop.listMonitors(conversationId);
 		assert.equal(listed.find((item) => item.id === id)?.kind, "shell");
 		// Another root conversation cannot read or stop the shell.
 		await assert.rejects(call("BashOutput", { bash_id: id }, "someone-else"), /not found/);
+		await assert.rejects(call("BashOutput", { bash_id: id, status_only: true }, "someone-else"), /not found/);
 		await assert.rejects(call("KillShell", { shell_id: id }, "someone-else"), /not found/);
 		await assert.rejects(call("BashOutput", { bash_id: "mon_000000000000" }), /not found/);
 
@@ -326,7 +370,7 @@ test("pwd of background shell is the project directory", { timeout: 60000 }, asy
 	}
 });
 
-test("stopping an idle turn persists its shell receipt across reinitialization without restarting the model", { timeout: 60000 }, async () => {
+test("an implicit long sleep releases the foreground and its stop receipt survives a restart", { timeout: 60000 }, async () => {
 	const fixture = await createCoreFixture();
 	const options = {
 		dataDir: fixture.dataDir,

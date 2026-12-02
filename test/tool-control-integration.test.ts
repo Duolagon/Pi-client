@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { access, cp, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -72,6 +73,26 @@ async function run(service: DesktopService, message: string, marker: string) {
 	await service.command({ type: "prompt", message });
 	return until(() => service.snapshot(), (snapshot) => assistant(snapshot, marker) && !snapshot.state?.isStreaming, marker);
 }
+
+test("real provider receives a shortened shell receipt for a status check and the original for full logs", { timeout: 25000 }, async () => {
+	const data = await setup({ git: false });
+	try {
+		await writeFile(join(data.project, "status-log.txt"), "BEGIN\n" + "step output ".repeat(600) + "\nEND\n");
+		const seeded = await run(data.service, "PROBE_STATUS_LOG", "STATUS_LOG PROBE_STATUS_LOG");
+		const receipt = seeded.messages.find(message => message.role === "toolResult" && message.toolName === "bash");
+		assert.ok(receipt && receipt.role === "toolResult" && !receipt.isError);
+		const full = content(receipt);
+		assert.ok(full.length > 4096 && full.includes("BEGIN") && full.includes("END"));
+		const fingerprint = (text: string) => `${text.length} ${createHash("sha256").update(text).digest("hex")}`;
+		assert.ok(assistant(seeded, "STATUS_LOG PROBE_STATUS_LOG " + fingerprint(full)));
+		const status = await run(data.service, "查看当前任务状态", "STATUS_LOG 查看当前任务状态");
+		const shortened = full.slice(0, 512) + "\n[… earlier shell output shortened for this status query …]\n" + full.slice(-512);
+		assert.ok(assistant(status, "STATUS_LOG 查看当前任务状态 " + fingerprint(shortened)));
+		assert.equal(content(status.messages.find(message => message.role === "toolResult" && message.toolName === "bash")!), full);
+		const detail = await run(data.service, "显示完整日志", "STATUS_LOG 显示完整日志");
+		assert.ok(assistant(detail, "STATUS_LOG 显示完整日志 " + fingerprint(full)));
+	} finally { await data.service.close(); await data.fixture.cleanup(); }
+});
 
 test("real Pi tool inventory and toggles persist and deny actual shell and file writes", { timeout: 45000 }, async () => {
 	const data = await setup();
