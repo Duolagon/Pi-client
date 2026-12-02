@@ -210,3 +210,100 @@ test("CronService stores durable tasks in private .pi/scheduled_tasks.json gated
 		await rm(dir, { recursive: true, force: true });
 	}
 });
+
+test("the first wakeup after restart preserves the project's existing schedules", async () => {
+	const root = await mkdtemp(join(tmpdir(), "pi-cron-reload-"));
+	const project = join(root, "project");
+	await mkdir(project);
+	const open = () => new CronService({ dataDir: () => root, isEnabled: () => true, isProjectTrusted: () => true, deliver: async () => "sent" });
+	let service = open();
+	const file = join(project, ".pi", "scheduled_tasks.json");
+	try {
+		const first = await service.create({ conversationId: "first", project, input: { prompt: "first job", interval_seconds: 600 } });
+		await service.close();
+		service = open();
+		await service.loadGlobal();
+		const second = await service.scheduleWakeup({ conversationId: "second", project, input: { delay_seconds: 600, reason: "second job" } });
+		assert.deepEqual(JSON.parse(await readFile(file, "utf8")).jobs.map((job: { id: string }) => job.id), [first.id, second.id]);
+		await service.close();
+		service = open();
+		await writeFile(file, "{");
+		await service.loadProject(project);
+		await assert.rejects(service.scheduleWakeup({ conversationId: "second", project, input: { delay_seconds: 60, reason: "retry" } }));
+		assert.equal(await readFile(file, "utf8"), "{");
+	} finally {
+		await service.close();
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("closing during a delivery persists its receipt and leaves later project schedules intact", async t => {
+	const dir = await mkdtemp(join(tmpdir(), "pi-cron-shutdown-"));
+	let now = Date.now();
+	t.mock.method(Date, "now", () => now);
+	const entered = Promise.withResolvers<void>();
+	const receipt = Promise.withResolvers<"sent">();
+	const calls: string[] = [];
+	const options = {
+		dataDir: () => dir, isEnabled: () => true, isProjectTrusted: () => true, applyJitter: false,
+		deliver: async (conversation: string) => { calls.push(conversation); entered.resolve(); return receipt.promise; },
+	};
+	const scheduler = new CronService(options);
+	const restored = new CronService(options);
+	try {
+		const create = (conversationId: string, interval_seconds: number) => scheduler.create({
+			conversationId, project: dir, input: { prompt: "check", interval_seconds, recurring: false },
+		});
+		const due = await create("first", 10);
+		const queued = await create("second", 10);
+		const future = await create("later", 3600);
+		now = due.nextRunAt;
+		const processing = scheduler.processDue();
+		await entered.promise;
+		let closed = false;
+		const stopping = scheduler.close().then(() => { closed = true; });
+		await new Promise<void>(resolve => setImmediate(resolve));
+		assert.equal(closed, false);
+		receipt.resolve("sent");
+		await Promise.all([processing, stopping]);
+		assert.deepEqual(calls, ["first"]);
+		assert.deepEqual((await restored.list(undefined, dir)).map(job => job.id), [queued.id, future.id]);
+	} finally {
+		receipt.resolve("sent");
+		await scheduler.close();
+		await restored.close();
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("seven-day intervals and wakeups fire exactly once when the final timer is a little late", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "pi-cron-boundary-"));
+	let now = Date.now();
+	t.mock.method(Date, "now", () => now);
+	const calls: string[] = [];
+	const service = new CronService({
+		dataDir: () => root, isEnabled: () => true, isProjectTrusted: () => true,
+		deliver: async (id) => { calls.push(id); return "sent"; },
+	});
+	try {
+		const interval = await service.create({ conversationId: "interval", input: { prompt: "once a week", interval_seconds: 604800, durable: false } });
+		const wakeup = await service.scheduleWakeup({ conversationId: "wakeup", input: { delay_seconds: 604800, reason: "full delay" } });
+		assert.equal(interval.nextRunAt, now + CRON_LIFETIME_MS);
+		assert.equal(wakeup.nextRunAt, interval.nextRunAt);
+		now = interval.nextRunAt - 1;
+		await service.processDue();
+		assert.deepEqual(calls, []);
+		now += 10;
+		await service.processDue();
+		await service.processDue();
+		assert.deepEqual(calls, ["interval", "wakeup"]);
+		assert.deepEqual(await service.list(), []);
+		const old = await service.scheduleWakeup({ conversationId: "expired", input: { delay_seconds: 604800, reason: "old" } });
+		now = old.expiresAt + 86400000;
+		await service.processDue();
+		assert.deepEqual(calls, ["interval", "wakeup"]);
+	} finally {
+		await service.close();
+		await rm(root, { recursive: true, force: true });
+	}
+});

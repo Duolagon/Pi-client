@@ -976,7 +976,6 @@ export class DesktopService {
 				task.result = { text: truncateText(text, MAX_AGENT_OUTPUT), truncated: text.length > MAX_AGENT_OUTPUT, partial: true };
 		}
 		await this.worktrees.initialize();
-		await this.cron.loadGlobal();
 		await this.workflows.initialize();
 		await this.remoteJobs.start().catch(() => {
 			this.options.onDiagnostic?.("warn", "remote_jobs_load_failed", {});
@@ -986,6 +985,9 @@ export class DesktopService {
 			if (seatbelt.supported) this.store.settings.sandbox = true;
 		}
 		await this.persist();
+		await this.cron.loadGlobal();
+		for (const project of new Set(this.store.conversations.map(conversation => conversation.project)))
+			await this.cron.loadProject(project);
 		const reapInterval = this.options.childRuntimeReapIntervalMs ?? CHILD_RUNTIME_REAP_INTERVAL_MS;
 		if (reapInterval > 0 && !this.reapTimer) {
 			this.reapTimer = setInterval(() => { void this.reapIdleRuntimes().catch(() => {}); }, reapInterval);

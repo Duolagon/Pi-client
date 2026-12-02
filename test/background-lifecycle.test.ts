@@ -23,7 +23,7 @@ async function waitFor(check: () => boolean | Promise<boolean>): Promise<void> {
 
 async function fixture() {
 	const data = await createCoreFixture();
-	const service = new DesktopService({
+	const options = {
 		dataDir: data.dataDir,
 		executable: process.execPath,
 		entry: data.entry,
@@ -32,7 +32,8 @@ async function fixture() {
 		initialProject: data.project,
 		env: { ...data.env, HOME: data.root },
 		childRuntimeReapIntervalMs: 0,
-	});
+	};
+	const service = new DesktopService(options);
 	const internals = service as unknown as {
 		runtimes: Map<string, unknown>;
 		reapIdleRuntimes(idleMs: number): Promise<number>;
@@ -42,7 +43,7 @@ async function fixture() {
 	const events: DesktopEvent[] = [];
 	service.subscribe((event) => events.push(event));
 	async function close() { await service.close(); await data.cleanup(); }
-	return { data, service, internals, events, close };
+	return { data, options, service, internals, events, close };
 }
 
 function hasNotification(events: DesktopEvent[], conversationId: string, customType: string, text: string): boolean {
@@ -102,5 +103,32 @@ test("a due Cron job wakes its cold session without changing the current convers
 		assert.equal((await service.snapshot()).active?.id, next);
 	} finally {
 		await close();
+	}
+});
+
+test("normal desktop restart automatically restores a trusted project's saved timers", { timeout: 20000 }, async () => {
+	const { service, options, data } = await fixture();
+	let current = service;
+	try {
+		const first = await current.initialize();
+		const owner = first.active!.id;
+		await current.setProjectTrust({ project: data.project, decision: "trusted" });
+		const job = await current.createCron(owner, { prompt: "restored cron fixture", interval_seconds: 600 });
+		const active = (await current.newConversation()).active!.id;
+		await current.close();
+		current = new DesktopService({ ...options, initialProject: undefined });
+		const events: DesktopEvent[] = [];
+		current.subscribe(event => events.push(event));
+		assert.equal((await current.initialize()).active?.id, active);
+		const { cron } = current as unknown as { cron: Pick<CronService, "processDue"> & { jobs: Map<string, CronJobRecord> } };
+		const restored = cron.jobs.get(job.id);
+		assert.ok(restored, "restored before the tasks drawer or project picker is opened");
+		restored.nextRunAt = Date.now() - 1;
+		await cron.processDue();
+		await waitFor(() => hasNotification(events, owner, CRON_WAKEUP_TYPE, "restored cron fixture"));
+		assert.equal((await current.snapshot()).active?.id, active);
+	} finally {
+		await current.close();
+		await data.cleanup();
 	}
 });

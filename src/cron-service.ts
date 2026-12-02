@@ -20,6 +20,12 @@ const MAX_JOBS_PER_CONVERSATION = 50;
 const MAX_PROMPT_LENGTH = 16000;
 const MAX_TIMER_SLEEP_MS = 60_000;
 
+// expiresAt is the last permitted scheduled time. Allow its final due timer one
+// polling interval to run late, without replaying stale work after a long sleep.
+function expired(job: CronJobRecord, now: number): boolean {
+	return now > job.expiresAt && (job.nextRunAt > job.expiresAt || now - job.nextRunAt > MAX_TIMER_SLEEP_MS);
+}
+
 interface ParsedCronField {
 	wildcard: boolean;
 	values: Set<number>;
@@ -345,42 +351,38 @@ export class CronService {
 
 	async loadGlobal(): Promise<void> {
 		if (this.closed) return;
-		await this.serialize(async () => {
-			if (this.globalLoaded) return;
-			this.globalLoaded = true;
-			const file = await managedFile(this.dataDir(), [], "scheduled_tasks.json", false).catch(() => undefined);
-			if (!file) return;
-			await this.readFileIntoMemory(file);
-			this.scheduleNextTick();
-		});
+		await this.serialize(() => this.loadScope()).catch(() => {});
 	}
 
 	async loadProject(project: string): Promise<void> {
 		if (this.closed || !project || !isAbsolute(project) || !this.isProjectTrusted(project)) return;
-		await this.serialize(async () => {
-			if (this.loadedProjects.has(project)) return;
-			this.loadedProjects.add(project);
-			const file = await managedFile(project, [".pi"], "scheduled_tasks.json", false).catch(() => undefined);
-			if (!file) return;
-			await this.readFileIntoMemory(file, project);
-			this.scheduleNextTick();
-		});
+		await this.serialize(() => this.loadScope(project)).catch(() => {});
 	}
 
-	private async readFileIntoMemory(file: string, project?: string): Promise<void> {
-		try {
-			const parsed = JSON.parse(await readFile(file, "utf8")) as unknown;
+	// Called under the scheduler lock. A failed read must never authorize a subsequent
+	// whole-file replacement from an incomplete map.
+	private async loadScope(project?: string): Promise<void> {
+		if (project && !this.isProjectTrusted(project)) return;
+		if (project ? this.loadedProjects.has(project) : this.globalLoaded) return;
+		const file = await managedFile(project ?? this.dataDir(), project ? [".pi"] : [], "scheduled_tasks.json", false);
+		const contents = file && await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
+			if (error.code !== "ENOENT") throw error;
+			return undefined;
+		});
+		if (contents !== undefined) {
+			const parsed = JSON.parse(contents) as unknown;
 			const obj = assertObject(parsed, "scheduled_tasks.json");
-			if (obj.version !== 1 || !Array.isArray(obj.jobs)) return;
+			if (obj.version !== 1 || !Array.isArray(obj.jobs)) throw new Error("定时任务文件格式无效。");
 			const now = Date.now();
 			for (const raw of obj.jobs) {
 				const job = validateStoredJob(raw);
-				if (!job || !job.durable || job.project !== project || this.jobs.has(job.id) || now >= job.expiresAt) continue;
+				if (!job || !job.durable || job.project !== project || this.jobs.has(job.id) || expired(job, now)) continue;
 				this.jobs.set(job.id, job);
 			}
-		} catch {
-			// Invalid or unreadable schedule file fails closed without loading stale/unsafe entries
 		}
+		if (project) this.loadedProjects.add(project);
+		else this.globalLoaded = true;
+		this.scheduleNextTick();
 	}
 
 	private async persistScope(project?: string): Promise<void> {
@@ -394,6 +396,19 @@ export class CronService {
 		const globalJobs = [...this.jobs.values()].filter((job) => job.durable && !job.project);
 		const file = (await managedFile(this.dataDir(), [], "scheduled_tasks.json", true))!;
 		await writeManagedFile(file, JSON.stringify({ version: 1, jobs: globalJobs }, null, 2));
+	}
+
+	private async addJob(job: CronJobRecord): Promise<CronJobRecord> {
+		this.jobs.set(job.id, job);
+		try {
+			if (job.durable) await this.persistScope(job.project);
+		} catch (error) {
+			this.jobs.delete(job.id);
+			throw error;
+		}
+		this.scheduleNextTick();
+		this.emit();
+		return structuredClone(job);
 	}
 
 	async create(params: {
@@ -428,21 +443,13 @@ export class CronService {
 		const recurring = raw.recurring ?? true;
 		const requestedDurable = raw.durable ?? true;
 
-		if (params.project && requestedDurable && !this.isProjectTrusted(params.project)) {
-			throw new Error("当前项目尚未被信任，无法向项目 .pi/scheduled_tasks.json 写入持久化定时任务。请先信任项目或设置 durable=false。");
-		}
-
 		return this.serialize(async () => {
-			if (params.project && this.isProjectTrusted(params.project) && !this.loadedProjects.has(params.project)) {
-				this.loadedProjects.add(params.project);
-				const file = await managedFile(params.project, [".pi"], "scheduled_tasks.json", false).catch(() => undefined);
-				if (file) await this.readFileIntoMemory(file, params.project);
-			}
-			if (!this.globalLoaded) {
-				this.globalLoaded = true;
-				const gFile = await managedFile(this.dataDir(), [], "scheduled_tasks.json", false).catch(() => undefined);
-				if (gFile) await this.readFileIntoMemory(gFile);
-			}
+			if (params.project && requestedDurable && !this.isProjectTrusted(params.project))
+				throw new Error("当前项目尚未被信任，无法向项目 .pi/scheduled_tasks.json 写入持久化定时任务。请先信任项目或设置 durable=false。");
+			await this.loadScope(params.project).catch(error => {
+				if (requestedDurable) throw error;
+			});
+			if (params.project) await this.loadScope().catch(() => {});
 
 			const existingCount = [...this.jobs.values()].filter((j) => j.conversationId === params.conversationId).length;
 			if (existingCount >= MAX_JOBS_PER_CONVERSATION) {
@@ -452,12 +459,12 @@ export class CronService {
 			const now = Date.now();
 			const id = `cron_${randomBytes(6).toString("hex")}`;
 			const periodMs = intervalMs ?? 60_000;
-			const jitterMs = this.applyJitter ? deterministicJitterMs(id, periodMs) : 0;
-			const nextRunAt = cron ? computeNextCronRun(cron, now, jitterMs) : now + periodMs + jitterMs;
 			const expiresAt = now + CRON_LIFETIME_MS;
-			if (nextRunAt > expiresAt) {
+			const due = cron ? computeNextCronRun(cron, now) : now + periodMs;
+			if (due > expiresAt) {
 				throw new Error("Next trigger time exceeds 7-day maximum cron lifetime");
 			}
+			const jitterMs = this.applyJitter ? Math.min(deterministicJitterMs(id, periodMs), expiresAt - due) : 0;
 
 			const job: CronJobRecord = {
 				id,
@@ -471,18 +478,12 @@ export class CronService {
 				jitterMs,
 				createdAt: now,
 				expiresAt,
-				nextRunAt,
+				nextRunAt: due + jitterMs,
 				runCount: 0,
 				enabled: true,
 				source: params.source ?? "tool",
 			};
-			this.jobs.set(id, job);
-			if (job.durable) {
-				await this.persistScope(job.project);
-			}
-			this.scheduleNextTick();
-			this.emit();
-			return structuredClone(job);
+			return this.addJob(job);
 		});
 	}
 
@@ -504,15 +505,15 @@ export class CronService {
 		}
 		const reason = assertText(raw.reason, "reason", 2000);
 		const promptText = raw.prompt !== undefined ? assertText(raw.prompt, "prompt", MAX_PROMPT_LENGTH) : reason;
-		const trustedProject = params.project && this.isProjectTrusted(params.project) ? params.project : undefined;
-
 		return this.serialize(async () => {
+			const trustedProject = params.project && this.isProjectTrusted(params.project) ? params.project : undefined;
+			if (trustedProject) await this.loadScope(trustedProject);
 			const now = Date.now();
 			const id = `wake_${randomBytes(6).toString("hex")}`;
 			const intervalMs = delaySeconds * 1000;
-			const jitterMs = this.applyJitter ? deterministicJitterMs(id, intervalMs) : 0;
+			const jitterMs = this.applyJitter ? Math.min(deterministicJitterMs(id, intervalMs), CRON_LIFETIME_MS - intervalMs) : 0;
 			const expiresAt = now + CRON_LIFETIME_MS;
-			const nextRunAt = Math.min(expiresAt - 1, now + intervalMs + jitterMs);
+			const nextRunAt = now + intervalMs + jitterMs;
 			const job: CronJobRecord = {
 				id,
 				conversationId: params.conversationId,
@@ -529,13 +530,7 @@ export class CronService {
 				enabled: true,
 				source: "wakeup",
 			};
-			this.jobs.set(id, job);
-			if (job.durable) {
-				await this.persistScope(job.project);
-			}
-			this.scheduleNextTick();
-			this.emit();
-			return structuredClone(job);
+			return this.addJob(job);
 		});
 	}
 
@@ -547,7 +542,7 @@ export class CronService {
 		const now = Date.now();
 		const out: CronJobRecord[] = [];
 		for (const job of this.jobs.values()) {
-			if (now >= job.expiresAt) continue;
+			if (expired(job, now)) continue;
 			if (conversationId && job.conversationId !== conversationId) continue;
 			out.push(structuredClone(job));
 		}
@@ -556,6 +551,7 @@ export class CronService {
 
 	async delete(id: string, conversationId?: string): Promise<boolean> {
 		if (typeof id !== "string" || !id.trim()) throw new Error("Invalid cron job id");
+		if (this.closed) return false;
 		return this.serialize(async () => {
 			const job = this.jobs.get(id);
 			if (!job) return false;
@@ -616,7 +612,8 @@ export class CronService {
 			let changed = false;
 
 			for (const job of [...this.jobs.values()]) {
-				if (now >= job.expiresAt) {
+				if (this.closed) break;
+				if (expired(job, now)) {
 					this.jobs.delete(job.id);
 					this.pendingOneShotRetries.delete(job.id);
 					if (job.durable) touchedProjects.add(job.project);
@@ -684,7 +681,7 @@ export class CronService {
 					this.jobs.delete(job.id);
 				} else {
 					this.advanceRecurring(job, now);
-					if (job.nextRunAt >= job.expiresAt) {
+					if (job.nextRunAt > job.expiresAt) {
 						this.jobs.delete(job.id);
 					}
 				}
@@ -717,6 +714,8 @@ export class CronService {
 			clearTimeout(this.tickTimer);
 			this.tickTimer = undefined;
 		}
+		// A delivery already in flight must persist its receipt against the complete job map.
+		await this.lock;
 		this.jobs.clear();
 		this.pendingOneShotRetries.clear();
 		this.unavailableUntil.clear();
