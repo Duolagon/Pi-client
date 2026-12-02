@@ -1110,7 +1110,15 @@ async function verifyClient() {
 	await page.getByText("等待 Pi 提交计划。也可以手动编写计划正文。", { exact: true }).waitFor();
 	assert.equal(await page.getByRole("button", { name: "批准计划 · 接受编辑", exact: true }).count(), 0);
 	await page.getByRole("button", { name: "编写计划正文", exact: true }).click();
-	await page.getByRole("textbox", { name: "编辑计划内容", exact: true }).fill("# E2E Plan\n1. Check plan persistence\n");
+	const reenteredDraft = "# E2E Plan\n1. Check plan persistence\n";
+	const planDraftBox = page.getByRole("textbox", { name: "编辑计划内容", exact: true });
+	await planDraftBox.fill(reenteredDraft);
+	await page.getByRole("button", { name: "退出 Plan", exact: true }).click();
+	await page.getByRole("region", { name: "计划审批", exact: true }).waitFor({ state: "hidden" });
+	await selectValue(permissionControl, "plan");
+	await page.getByRole("button", { name: "编写计划正文", exact: true }).click();
+	assert.equal(await planDraftBox.isEnabled(), true);
+	assert.equal(await planDraftBox.inputValue(), reenteredDraft);
 	await page.getByRole("button", { name: "使用这份计划", exact: true }).click();
 	const plan = await page.evaluate(() => window.pi.readPlan());
 	await mkdir(dirname(plan.path), { recursive: true });

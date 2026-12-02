@@ -1458,7 +1458,8 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const activeConvId = snapshot?.active?.id;
 	useEffect(() => {
 		if (!activeConvId || activePermMode !== "plan") {
-			setPlanState(null);
+			// A dirty draft must retain the disk revision it was edited against.
+			if (!planDraftEdited.current) setPlanState(null);
 			return;
 		}
 		let mounted = true;
