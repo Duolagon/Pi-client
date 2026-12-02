@@ -65,7 +65,7 @@ async function run(prompt, turnId, params) {
 		return complete(`wrote:${token}:${params.model}:${params.effort}`);
 	}
 	if (prompt.startsWith("Review this patch independently") && prompt.includes("ROLE_WRITE ")) {
-		if (params.sandboxPolicy.type !== "readOnly") throw new Error("Expected a read-only Codex review");
+		if (params.sandboxPolicy.type !== "readOnly" || params.approvalPolicy !== "never" || params.sandboxPolicy.networkAccess !== false) throw new Error("Expected a read-only Codex review");
 		const { patchToken } = await import("./helpers/multi-role-wire.mjs");
 		return complete(`reviewed:${patchToken(prompt)}:${params.model}:${params.effort}`);
 	}
@@ -158,7 +158,7 @@ input.on("line", (line) => {
 		else if (["thread/start", "thread/resume"].includes(message.method)) {
 			threadId = message.params.threadId ?? "thread-fixture";
 			const model = process.env.CODEX_FIXTURE_EFFECTIVE_MODEL ?? message.params.model ?? "fixture-large";
-			response(message.id, { thread: { id: threadId }, model, modelProvider: "fixture-provider", sandbox: { type: process.env.CODEX_FIXTURE_BAD_SANDBOX ? "dangerFullAccess" : message.params.sandbox === "read-only" ? "readOnly" : "workspaceWrite" }, approvalPolicy: "untrusted", approvalsReviewer: "user" });
+			response(message.id, { thread: { id: threadId }, model, modelProvider: "fixture-provider", sandbox: { type: process.env.CODEX_FIXTURE_BAD_SANDBOX ? "dangerFullAccess" : message.params.sandbox === "read-only" ? "readOnly" : "workspaceWrite" }, approvalPolicy: message.params.approvalPolicy, approvalsReviewer: "user" });
 		} else if (message.method === "model/list") {
 			if (process.env.CODEX_FIXTURE_NO_MODEL_LIST) send({ id: message.id, error: { code: -32601, message: "Unknown method" } });
 			else response(message.id, { data: [

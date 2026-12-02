@@ -44,7 +44,9 @@ export function assertCodexPolicy(options: Pick<ExternalSessionOptions, "policy"
 
 class CodexSession implements ExternalSession {
 	private options: ExternalSessionOptions;
-	private readOnly: boolean;
+	private readonly readOnly: boolean;
+	// Read-only turns run inside Codex's native sandbox with no approval-based escalation.
+	private readonly approvalPolicy: "never" | "untrusted";
 	private rpc: JsonLineProcess;
 	private nativeId?: string;
 	private active?: Turn;
@@ -59,6 +61,7 @@ class CodexSession implements ExternalSession {
 	constructor(options: ExternalSessionOptions) {
 		this.options = options;
 		this.readOnly = options.policy.mode === "read" || options.policy.mode === "plan";
+		this.approvalPolicy = this.readOnly ? "never" : "untrusted";
 		this.rpc = new JsonLineProcess({
 			executable: options.executable,
 			args: ["app-server", "--listen", "stdio://", "--disable", "multi_agent", "--strict-config",
@@ -77,7 +80,7 @@ class CodexSession implements ExternalSession {
 		const config = this.readOnly ? await this.rpc.request<{config?: {mcp_servers?: Record<string, unknown>}}>("config/read", {includeLayers:false}).catch(() => undefined) : undefined;
 		const servers = Object.fromEntries(Object.keys(config?.config?.mcp_servers ?? {}).map(name => [name,{enabled:false}]));
 		const parameters = {
-			cwd: this.options.cwd, approvalPolicy: "untrusted", approvalsReviewer: "user",
+			cwd: this.options.cwd, approvalPolicy: this.approvalPolicy, approvalsReviewer: "user",
 			sandbox: this.readOnly ? "read-only" : "workspace-write",
 			config: { "features.multi_agent": false, ...(this.readOnly ? {mcp_servers:servers} : {}) },
 			...(this.options.model ? { model: this.options.model } : {}),
@@ -91,8 +94,8 @@ class CodexSession implements ExternalSession {
 		const sandbox = object(response.sandbox);
 		if (this.readOnly ? sandbox.type !== "readOnly" : !["workspaceWrite", "readOnly"].includes(String(sandbox.type)))
 			throw new Error("unsupported_policy: Codex did not confirm the requested sandbox");
-		if (response.approvalPolicy !== "untrusted" || (response.approvalsReviewer !== undefined && response.approvalsReviewer !== "user"))
-			throw new Error("unsupported_policy: Codex did not confirm user-routed untrusted approvals");
+		if (response.approvalPolicy !== this.approvalPolicy || (response.approvalsReviewer !== undefined && response.approvalsReviewer !== "user"))
+			throw new Error("unsupported_policy: Codex did not confirm the requested approval policy");
 		await this.checkModel(typeof response.model === "string" ? response.model : undefined,
 			typeof response.modelProvider === "string" ? response.modelProvider : undefined);
 		this.nativeId = id;
@@ -149,7 +152,7 @@ class CodexSession implements ExternalSession {
 		try {
 			const response = await this.rpc.request<RecordValue>("turn/start", {
 				threadId: this.nativeId, cwd: this.options.cwd,
-				input: [{ type: "text", text: prompt }], approvalPolicy: "untrusted", approvalsReviewer: "user",
+				input: [{ type: "text", text: prompt }], approvalPolicy: this.approvalPolicy, approvalsReviewer: "user",
 				...(this.options.model ? { model: this.options.model } : {}),
 				...(this.options.effort ? { effort: this.options.effort } : {}),
 				...(this.options.outputSchema ? { outputSchema: this.options.outputSchema } : {}),
