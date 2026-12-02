@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { useConfirmation } from "./ConfirmationDialog.tsx";
 import { ArrowDownToLine, ArrowLeft, ArrowUp, Bot, Square } from "lucide-react";
 import { formatCompactDuration, formatCompactTokens, formatTaskProgressSummary } from "../delegation-format.ts";
-import type { DesktopAPI, DesktopTask, RpcExtensionUIRequest, TaskProgress } from "../shared.ts";
-import { applyEvent, transcript, type Transcript } from "./messages.ts";
+import type { DesktopAPI, DesktopTask, TaskProgress } from "../shared.ts";
+import { useTaskTranscript } from "./useTaskTranscript.ts";
 import { useSurfaceExit } from "./Presence.tsx";
 import { TranscriptView } from "./TranscriptView.tsx";
 import { PermissionDialog } from "./PermissionDialog.tsx";
@@ -56,9 +56,8 @@ export function SubagentTranscriptView({
 	fail: (error: unknown) => void;
 }) {
 	const { confirm, confirmation } = useConfirmation();
-	const [history, setHistory] = useState<Transcript>(() => transcript([]));
-	const [pendingUI, setPendingUI] = useState<RpcExtensionUIRequest[]>([]);
-	const [loading, setLoading] = useState(true);
+	const { view, respond } = useTaskTranscript(api, task, fail);
+	const pending = view?.pendingUI[0];
 	const [input, setInput] = useState("");
 	const [notifyParent, setNotifyParent] = useState(false);
 	const [sending, setSending] = useState(false);
@@ -69,55 +68,8 @@ export function SubagentTranscriptView({
 	const canBackground = active && !task.runInBackground && Boolean(task.readOnly || task.worktreeId);
 
 	useEffect(() => {
-		void api.tasks.viewing(task.conversationId, true).catch(() => {});
-		return () => {
-			void api.tasks.viewing(task.conversationId, false).catch(() => {});
-		};
-	}, [api, task.conversationId]);
-
-	useEffect(() => {
-		let mounted = true;
-		let appliedSeq = 0;
-		const loadSnapshot = async () => {
-			try {
-				const snap = await api.tasks.snapshot(task.id);
-				if (!mounted) return;
-				appliedSeq = snap.eventSequence ?? 0;
-				setHistory(transcript(snap.messages, snap.liveTranscript));
-				setPendingUI(snap.pendingUI.filter((r) => ["confirm", "select", "input", "editor"].includes(r.method)));
-			} catch (error) {
-				if (mounted) fail(error);
-			} finally {
-				if (mounted) setLoading(false);
-			}
-		};
-		void loadSnapshot();
-		const unsub = api.onEvent((packet) => {
-			if (packet.conversationId !== task.conversationId) return;
-			if (packet.sequence !== undefined) {
-				if (packet.sequence <= appliedSeq) return;
-				appliedSeq = packet.sequence;
-			}
-			const event = packet.event;
-			if (event.type === "extension_ui_request" && ["confirm", "select", "input", "editor"].includes(event.method)) {
-				setPendingUI((prev) => (prev.some((item) => item.id === event.id) ? prev : [...prev, event]));
-				return;
-			}
-			if (event.type === "agent_settled") {
-				setPendingUI([]);
-				void loadSnapshot();
-			}
-			setHistory((prev) => applyEvent(prev, event));
-		});
-		return () => {
-			mounted = false;
-			unsub();
-		};
-	}, [api, task.id, task.conversationId]);
-
-	useEffect(() => {
 		if (stickToEnd.current) scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
-	}, [history]);
+	}, [view?.history]);
 
 	const handleSubmit = async (event: React.FormEvent) => {
 		event.preventDefault();
@@ -203,11 +155,11 @@ export function SubagentTranscriptView({
 				</div>
 			</div>
 
-			{pendingUI[0] && task.parentConversationId && (
+			{pending && task.parentConversationId && (
 				<PermissionDialog
-					key={pendingUI[0].id}
+					key={pending.id}
 					inline
-					request={pendingUI[0]}
+					request={pending}
 					conversationId={task.conversationId}
 					project={task.project}
 					subagentSource={{
@@ -218,10 +170,7 @@ export function SubagentTranscriptView({
 						depth: task.delegationDepth ?? 1,
 						rootConversationId,
 					}}
-					respond={async (response) => {
-						await api.tasks.respond(task.id, response);
-						setPendingUI((prev) => prev.filter((request) => request.id !== response.id));
-					}}
+					respond={respond}
 					fail={fail}
 				/>
 			)}
@@ -234,12 +183,12 @@ export function SubagentTranscriptView({
 					stickToEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
 				}}
 			>
-				{loading ? (
+				{!view ? (
 					<div className="cl-working" role="status">
 						<span className="cl-spinner" /> <span className="cc-shimmer-text">正在加载子 Agent 记录…</span>
 					</div>
-				) : history.messages.length ? (
-					<TranscriptView transcript={history} onOpenFile={onOpenFile} />
+				) : view.history.messages.length ? (
+					<TranscriptView transcript={view.history} onOpenFile={onOpenFile} />
 				) : (
 					<p className="subtle-note cc-subagent-view-empty">子 Agent 尚无输出。</p>
 				)}

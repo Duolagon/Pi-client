@@ -2756,6 +2756,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 					<div className="cl-conversation">
 						{focusedSubagentTask ? (
 							<SubagentTranscriptView
+								key={focusedSubagentTask.id}
 								rootConversationId={snapshot.active?.id ?? focusedSubagentTask.conversationId}
 								api={api}
 								task={focusedSubagentTask}
@@ -4006,6 +4007,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 			)}
 			{tasksOpen && (
 				<TasksDrawer
+					key={snapshot.active?.id}
 					project={snapshot.active?.project}
 					conversationId={snapshot.active?.id}
 					readOnly={activePermMode === "read" || activePermMode === "plan"}

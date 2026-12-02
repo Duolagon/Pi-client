@@ -15,11 +15,11 @@ import { AnimatedDetails } from "./SmoothCollapse.tsx";
 import { SurfacePresence } from "./Presence.tsx";
 import { RemoteJobsPanel } from "./RemoteJobsPanel.tsx";
 import type { RemoteJobRecord } from "../remote-job-types.ts";
-import { applyEvent, transcript, type Transcript } from "./messages.ts";
+import { useTaskTranscript } from "./useTaskTranscript.ts";
 import { formatCompactDuration, formatCompactTokens, formatTaskProgressSummary } from "../delegation-format.ts";
 import { computeChecklistEta, computeMonitorTiming, computeTodoTiming } from "../task-eta.ts";
 import { truncateText } from "../delegation-limits.ts";
-import type { CronJobRecord, DesktopTask, ExternalExecutor, ExternalProvider, ExternalTask, MonitorRecord, RpcExtensionUIRequest, TaskProgress, TeamRecord, TodoRecord, WorkflowRecord, WorktreeInfo } from "../shared.ts";
+import type { CronJobRecord, DesktopTask, ExternalExecutor, ExternalProvider, ExternalTask, MonitorRecord, TaskProgress, TeamRecord, TodoRecord, WorkflowRecord, WorktreeInfo } from "../shared.ts";
 
 const TASK_STATUS_LABELS: Record<string, string> = {
 	running: "运行中",
@@ -106,9 +106,6 @@ export function TasksDrawer({
 	const [worktrees, setWorktrees] = useState<WorktreeInfo[]>([]);
 	const [confirmWorktreeCleanup, setConfirmWorktreeCleanup] = useState<string>();
 	const [retainedWorktreePath, setRetainedWorktreePath] = useState<string>();
-	const [detailTranscript, setDetailTranscript] = useState<Transcript | null>(null);
-	const [detailPendingUI, setDetailPendingUI] = useState<RpcExtensionUIRequest[]>([]);
-	const [detailSeq, setDetailSeq] = useState(0);
 	const [clockNow, setClockNow] = useState(() => Date.now());
 	const hasActiveItems =
 		monitors.some((m) => m.status === "running") ||
@@ -122,6 +119,7 @@ export function TasksDrawer({
 		return () => clearInterval(timer);
 	}, [hasActiveItems]);
 	const [detailTask, setDetailTask] = useState<DesktopTask | null>(null);
+	const { view: detail, respond: respondToTask } = useTaskTranscript(window.pi, detailTask, fail);
 	const [extDetail, setExtDetail] = useState<ExternalTask | null>(null);
 	const [checkpointTask, setCheckpointTask] = useState<string>();
 	const [extFollowUp, setExtFollowUp] = useState("");
@@ -273,65 +271,12 @@ export function TasksDrawer({
 		};
 	}, [conversationId]);
 
-	// A shown child conversation keeps its process; the host may stop idle finished ones otherwise.
-	const viewedConversationId = detailTask?.conversationId;
-	useEffect(() => {
-		if (!viewedConversationId) return;
-		void window.pi.tasks.viewing(viewedConversationId, true).catch(() => {});
-		return () => {
-			void window.pi.tasks.viewing(viewedConversationId, false).catch(() => {});
-		};
-	}, [viewedConversationId]);
-
-	// Keep the opened Pi task detail live instead of a one-shot snapshot.
-	const detailTaskId = detailTask?.id;
-	useEffect(() => {
-		if (!viewedConversationId || !detailTaskId) return;
-		let applied = detailSeq;
-		const unsub = window.pi.onEvent((packet) => {
-			if (packet.conversationId !== viewedConversationId) return;
-			if (packet.sequence !== undefined) {
-				if (packet.sequence <= applied) return;
-				applied = packet.sequence;
-			}
-			const event = packet.event;
-			if (event.type === "extension_ui_request" && ["confirm", "select", "input", "editor"].includes(event.method)) {
-				setDetailPendingUI((prev) => (prev.some((item) => item.id === event.id) ? prev : [...prev, event]));
-				return;
-			}
-			if (event.type === "agent_settled") {
-				setDetailPendingUI([]);
-				void window.pi.tasks
-					.snapshot(detailTaskId)
-					.then((snap) => {
-						applied = snap.eventSequence ?? applied;
-						setDetailSeq(applied);
-						setDetailTranscript(transcript(snap.messages, snap.liveTranscript));
-						setDetailPendingUI(snap.pendingUI.filter((r) => ["confirm", "select", "input", "editor"].includes(r.method)));
-					})
-					.catch(() => {});
-			}
-			setDetailTranscript((prev) => (prev ? applyEvent(prev, event) : prev));
-		});
-		return unsub;
-	}, [viewedConversationId, detailTaskId, detailSeq]);
-
-	const openDetail = async (task: DesktopTask) => {
-		try {
-			const snap = await window.pi.tasks.snapshot(task.id);
-			setExtDetail(null);
-			setDetailTask(task);
-			setDetailSeq(snap.eventSequence ?? 0);
-			setDetailTranscript(transcript(snap.messages, snap.liveTranscript));
-			setDetailPendingUI(snap.pendingUI.filter((r) => ["confirm", "select", "input", "editor"].includes(r.method)));
-		} catch (error) {
-			fail(error);
-		}
+	const openDetail = (task: DesktopTask) => {
+		setExtDetail(null);
+		setDetailTask(task);
 	};
 
 	const openExternalDetail = async (task: ExternalTask) => {
-		setDetailTranscript(null);
-		setDetailPendingUI([]);
 		setDetailTask(null);
 		setExtDetail(task);
 		setExtFollowUp("");
@@ -403,7 +348,7 @@ export function TasksDrawer({
 			});
 			setPiFollowUp("");
 			onNotice(sent.status === "delivered_to_running_agent" ? "消息已送达运行中的子 Agent。" : "已继续对话，任务正在执行。");
-			await openDetail(sent.task);
+			openDetail(sent.task);
 		} catch (error) {
 			fail(error);
 		} finally {
@@ -510,7 +455,7 @@ export function TasksDrawer({
 				)}
 				{tab === "tasks" && (
 					<div className="cc-controls-body">
-						{backgroundCount > 0 && !detailTranscript && !extDetail && (
+						{backgroundCount > 0 && !detailTask && !extDetail && (
 							<div className="cc-task-stop-all">
 								<span>当前会话有 {backgroundCount} 项活跃后台任务。</span>
 								<button
@@ -576,7 +521,7 @@ export function TasksDrawer({
 							</div>}
 						</form>
 
-						{detailTranscript && detailTask ? (
+						{detail && detailTask ? (
 							<div className="cc-task-detail">
 								<div className="cc-rewind-head">
 									<div>
@@ -602,28 +547,25 @@ export function TasksDrawer({
 												<ArrowDownToLine size={12} /> 转后台
 											</button>
 										)}
-										<button type="button" className="secondary-button" onClick={() => { setDetailTranscript(null); setDetailPendingUI([]); setDetailTask(null); }}>
+										<button type="button" className="secondary-button" onClick={() => setDetailTask(null)}>
 											返回列表
 										</button>
 									</div>
 								</div>
-								{detailPendingUI.map((req, idx) => (
+								{detail.pendingUI.map((req, idx) => (
 									<PermissionDialog
 										key={req.id}
 										inline
 										request={req}
 										conversationId={detailTask.id}
 										project={detailTask.workingDirectory}
-										queuePosition={detailPendingUI.length > 1 ? { index: idx + 1, total: detailPendingUI.length } : undefined}
-										respond={async (response) => {
-											await window.pi.tasks.respond(detailTask.id, response);
-											setDetailPendingUI((prev) => prev.filter((item) => item.id !== req.id));
-										}}
+										queuePosition={detail.pendingUI.length > 1 ? { index: idx + 1, total: detail.pendingUI.length } : undefined}
+										respond={respondToTask}
 										fail={fail}
 									/>
 								))}
 								<div className="cc-task-transcript">
-									<TranscriptView transcript={detailTranscript} />
+									<TranscriptView transcript={detail.history} />
 								</div>
 								{!detailTask.quarantined && detailTask.status !== "queued" && (
 									<form className="cc-task-start" onSubmit={(e) => void sendPiFollowUp(e)}>
