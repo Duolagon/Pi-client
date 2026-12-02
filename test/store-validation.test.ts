@@ -78,6 +78,53 @@ async function seededStore() {
 
 const quarantinedIds = ["comma-tools", "huge-turns", "forged-parent", "mismatch", "cycle-a", "bad-status"];
 
+test("startup recovers an unknown theme without losing session or credential data and keeps the original", async () => {
+	const seeded = await seededStore();
+	const desktop = service(seeded.dataDir, seeded.root);
+	const file = join(seeded.dataDir, "desktop.json");
+	try {
+		const raw = JSON.parse(await readFile(file, "utf8"));
+		raw.settings.theme = "newer-theme";
+		raw.keys = { openai: "test-ciphertext" };
+		const original = JSON.stringify(raw);
+		await writeFile(file, original);
+		const snapshot = await desktop.initialize();
+		assert.equal(snapshot.settings.theme, "light");
+		assert.equal(snapshot.conversations.length, raw.conversations.length);
+		assert.match(snapshot.engineError ?? "", /已恢复默认主题/);
+		const [backup] = (await readdir(seeded.dataDir)).filter(name => name.endsWith(".backup.json"));
+		assert.equal(await readFile(join(seeded.dataDir, backup), "utf8"), original);
+		const restored = JSON.parse(await readFile(file, "utf8"));
+		assert.deepEqual(restored.projects, raw.projects);
+		assert.deepEqual(restored.keys, raw.keys);
+		assert.equal(restored.settings.theme, "light");
+	} finally {
+		await desktop.close();
+		await seeded.cleanup();
+	}
+});
+
+test("an unreadable desktop index stays intact through failed startup and shutdown", async () => {
+	const seeded = await seededStore();
+	const file = join(seeded.dataDir, "desktop.json");
+	try {
+		const raw = JSON.parse(await readFile(file, "utf8"));
+		raw.settings.permission = "unknown-mode";
+		for (const original of ["{", JSON.stringify(raw)]) {
+			await writeFile(file, original);
+			const desktop = service(seeded.dataDir, seeded.root);
+			try {
+				await assert.rejects(desktop.initialize(), /原文件已保留/);
+			} finally {
+				await desktop.close();
+			}
+			assert.equal(await readFile(file, "utf8"), original);
+		}
+	} finally {
+		await seeded.cleanup();
+	}
+});
+
 test("the WebSearch key and disabled preference survive desktop restart", async () => {
 	const root = await mkdtemp(join(tmpdir(), "pi-search-settings-"));
 	const dataDir = join(root, "desktop");

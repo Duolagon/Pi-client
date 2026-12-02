@@ -499,6 +499,7 @@ export class DesktopService {
 	private sessionEndHooks = new Set<Promise<unknown>>();
 	private operation: Promise<void> = Promise.resolve();
 	private persistence: Promise<void> = Promise.resolve();
+	private storeLoaded = false;
 	private eventSequence = 0;
 	private toolSettings: ToolSettingsStore;
 	private toolHost: ToolHostServer;
@@ -928,17 +929,30 @@ export class DesktopService {
 			(info) => info.isFile(),
 			() => false,
 		);
-		try {
-			// App metadata is a disk trust boundary; malformed or newer shapes must not reach process args.
-			const stored: unknown = JSON.parse(await readFile(join(this.options.dataDir, "desktop.json"), "utf8"));
-			const { state, dropped } = validateStore(stored, join(this.options.dataDir, "agent-prompts"));
-			this.store = state;
-			if (dropped.length)
-				this.engineError = `已丢弃或隔离 ${dropped.length} 条格式无效的后台任务记录：${dropped.slice(0, 3).join("；")}${dropped.length > 3 ? "……" : ""}`;
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-				this.engineError = `无法读取桌面配置：${error instanceof Error ? error.message : String(error)}`;
+		const file = join(this.options.dataDir, "desktop.json");
+		const saved = await readFile(file).catch((error: NodeJS.ErrnoException) => {
+			if (error.code !== "ENOENT") throw error;
+			return undefined;
+		});
+		if (saved !== undefined) {
+			try {
+				const { state, dropped, recoveredTheme } = validateStore(JSON.parse(saved.toString("utf8")), join(this.options.dataDir, "agent-prompts"));
+				const notices: string[] = [];
+				if (recoveredTheme) {
+					const backup = join(this.options.dataDir, `desktop.${randomUUID()}.backup.json`);
+					await writeFile(backup, saved, { mode: 0o600, flag: "wx" });
+					this.options.onDiagnostic?.("warn", "desktop_theme_recovered", { backup });
+					notices.push(`已恢复默认主题，原配置备份在 ${backup}。`);
+				}
+				if (dropped.length)
+					notices.push(`已丢弃或隔离 ${dropped.length} 条格式无效的后台任务记录：${dropped.slice(0, 3).join("；")}${dropped.length > 3 ? "……" : ""}`);
+				this.engineError = notices.length ? notices.join("\n") : undefined;
+				this.store = state;
+			} catch (error) {
+				throw new Error(`无法载入桌面配置，原文件已保留在 ${file}：${error instanceof Error ? error.message : String(error)}`, { cause: error });
+			}
 		}
+		this.storeLoaded = true;
 		for (const conversation of this.store.conversations)
 			stopActiveGoal(conversation, "应用已重启，目标模式已停止。");
 		const interrupted: DesktopTask[] = [];
@@ -4522,7 +4536,10 @@ export class DesktopService {
 		mode?: ConnectionMode;
 	}): Promise<Snapshot> {
 		return this.serialize(async () => {
-			const next: StoredState = structuredClone(this.store);
+			const next = structuredClone({
+				settings: this.store.settings, keys: this.store.keys,
+				headerKeys: this.store.headerKeys, webSearchApiKey: this.store.webSearchApiKey,
+			});
 			next.settings.permission = settings.permission;
 			next.settings.theme = settings.theme;
 			if (settings.sandbox !== undefined) next.settings.sandbox = settings.sandbox;
@@ -4650,7 +4667,7 @@ export class DesktopService {
 			}
 			if (settings.webSearchApiKey !== undefined) {
 				const trimmedKey = settings.webSearchApiKey.trim();
-				if (!trimmedKey) delete next.webSearchApiKey;
+				if (!trimmedKey) next.webSearchApiKey = undefined;
 				else {
 					if (!this.options.encrypt) throw new Error("系统安全存储不可用，未保存 WebSearch API Key。");
 					next.webSearchApiKey = this.options.encrypt(trimmedKey);
@@ -4777,7 +4794,7 @@ export class DesktopService {
 				this.invalidateMultiChecks(next.settings);
 			else if (provider && (JSON.stringify(next.settings.connections[provider]) !== JSON.stringify(this.store.settings.connections[provider]) || next.keys[provider] !== this.store.keys[provider]))
 				this.invalidateMultiChecks(next.settings, "desktop-" + provider);
-			this.store = next;
+			Object.assign(this.store, next);
 			this.remoteJobs.reschedule();
 			await this.persist();
 			if (permissionChanged) await this.closeReadRestrictedTerminals();
@@ -7342,7 +7359,7 @@ export class DesktopService {
 			]);
 			if (timer) clearTimeout(timer);
 		}
-		await this.persist();
+		if (this.storeLoaded) await this.persist();
 		await this.persistence;
 		await this.options.tracing?.close().catch(() => this.options.onDiagnostic?.("warn", "tracing_flush_failed", {}));
 		this.listeners.clear();
@@ -8758,6 +8775,7 @@ export class DesktopService {
 	}
 
 	private persist(): Promise<void> {
+		if (!this.storeLoaded) return Promise.reject(new Error("桌面配置尚未成功载入。"));
 		const serialized = JSON.stringify(this.store, (key, value) => (key === "pendingApprovals" ? undefined : value), 2);
 		this.persistence = this.persistence
 			.catch(() => {})
@@ -8854,7 +8872,7 @@ export function networkEnvironment(settings: Pick<Settings, "proxy" | "noProxy" 
 	return env;
 }
 
-function validateStore(input: unknown, promptDir?: string): { state: StoredState; dropped: string[] } {
+function validateStore(input: unknown, promptDir?: string): { state: StoredState; dropped: string[]; recoveredTheme: boolean } {
 	if (!input || typeof input !== "object") throw new Error("配置格式错误。");
 	const value = input as Partial<StoredState>;
 	if (!Array.isArray(value.projects) || !Array.isArray(value.conversations) || !value.settings || !value.keys)
@@ -8877,11 +8895,9 @@ function validateStore(input: unknown, promptDir?: string): { state: StoredState
 		)
 	)
 		throw new Error("会话配置格式错误。");
-	if (
-		!["ask", "acceptEdits", "read", "auto", "plan", "dontAsk"].includes(value.settings.permission) ||
-		!["light", "dark", "grail", "system"].includes(value.settings.theme)
-	)
+	if (!permissionModes.has(value.settings.permission))
 		throw new Error("设置格式错误。");
+	const recoveredTheme = !["light", "dark", "grail", "system"].includes(value.settings.theme);
 	const defaultModel = value.settings.defaultModel;
 	if (
 		defaultModel !== undefined &&
@@ -8930,7 +8946,7 @@ function validateStore(input: unknown, promptDir?: string): { state: StoredState
 		activeId: value.activeId,
 		settings: {
 			permission: value.settings.permission,
-			theme: value.settings.theme,
+			theme: recoveredTheme ? "light" : value.settings.theme,
 			sandbox: typeof value.settings.sandbox === "boolean" ? value.settings.sandbox : undefined,
 			sandboxOffline: value.settings.sandbox === true && value.settings.sandboxOffline === true,
 			notifications: typeof value.settings.notifications === "boolean" ? value.settings.notifications : undefined,
@@ -9008,7 +9024,7 @@ function validateStore(input: unknown, promptDir?: string): { state: StoredState
 		taskPolicies,
 		projectTrust,
 	};
-	return { state, dropped };
+	return { state, dropped, recoveredTheme };
 }
 
 function fallbackKey(ref: { provider: string; id: string } | undefined): string {

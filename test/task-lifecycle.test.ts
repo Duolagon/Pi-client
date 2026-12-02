@@ -103,6 +103,34 @@ function text(message: Message): string {
 		.join("\n");
 }
 
+test("saving appearance during task settlement preserves its completed state in memory and on disk", { timeout: 30000 }, async () => {
+	const data = await setup();
+	let collectingStats = false;
+	const release = Promise.withResolvers<void>();
+	const internals = data.service as unknown as { recordRunStats(...args: unknown[]): Promise<void>; persistence: Promise<void> };
+	const original = internals.recordRunStats.bind(data.service);
+	internals.recordRunStats = async (...args) => {
+		collectingStats = true;
+		await release.promise;
+		await original(...args);
+	};
+	try {
+		const task = await data.service.startTask({ message: "short response", isolation: "shared" });
+		await waitFor(() => collectingStats, "usage collection to start");
+		await data.service.saveSettings({ permission: "auto", theme: "dark" });
+		release.resolve();
+		await waitFor(() => data.tasks.some(e => e.type === "task_updated" && e.task.id === task.id && e.task.status === "completed"), "completion event");
+		assert.equal((await data.service.listTasks()).find(item => item.id === task.id)?.status, "completed");
+		await internals.persistence;
+		const disk = JSON.parse(await readFile(join(data.fixture.dataDir, "desktop.json"), "utf8"));
+		assert.equal(disk.tasks.find((item: { id: string }) => item.id === task.id)?.status, "completed");
+		assert.equal(disk.settings.theme, "dark");
+	} finally {
+		release.resolve();
+		await data.cleanup();
+	}
+});
+
 test(
 	"cancelling while a model-selection extension is still starting never runs the cancelled prompt",
 	{ timeout: 30000 },
