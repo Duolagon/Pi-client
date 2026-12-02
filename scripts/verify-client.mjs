@@ -1385,6 +1385,37 @@ async function verifyClient() {
 	assert.equal(await input.inputValue(), "第二条会话草稿");
 	checks.push("parallel foreground sessions restore independent drafts, live output and approvals");
 
+	const boards = [approvalSession.id, secondSession.id];
+	const ownedTodos = await page.evaluate(async ids => Promise.all(ids.map((id, index) =>
+		window.pi.todos.create(id, { subject: `Conversation checklist ${index}`, description: "Fixture" })
+	)), boards);
+	const board = page.locator(".cc-pinned-todos");
+	await board.getByText(ownedTodos[1].subject, { exact: true }).waitFor();
+	const crossedBoards = await page.evaluateHandle(({ ids, todos }) => {
+		const violations = [];
+		const observer = new MutationObserver(() => {
+			const active = document.querySelector(".cl-conv[aria-current=page]")?.dataset.convId;
+			const content = document.querySelector(".cc-pinned-todos")?.textContent ?? "";
+			if (ids.some((id, i) => active !== id && content.includes(todos[i].subject))) violations.push(active);
+		});
+		observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+		return () => { observer.disconnect(); return violations; };
+	}, { ids: boards, todos: ownedTodos });
+	for (const index of [0, 1]) {
+		await page.locator(`[data-conv-id="${boards[index]}"]`).click();
+		await board.getByText(ownedTodos[index].subject, { exact: true }).waitFor();
+	}
+	assert.deepEqual(await crossedBoards.evaluate(stop => stop()), []);
+	await crossedBoards.dispose();
+	await board.getByRole("button", { name: "完成并收起", exact: true }).click();
+	const todoStatus = index => page.evaluate(async ({ cid, id }) =>
+		(await window.pi.todos.list(cid)).find(item => item.id === id)?.status,
+		{ cid: boards[index], id: ownedTodos[index].id });
+	await until(async () => (await todoStatus(1)) === "completed", "completed checklist in the active conversation");
+	assert.equal(await todoStatus(0), "pending");
+	await page.evaluate(({ cid, id }) => window.pi.todos.update(cid, { id, status: "completed" }), { cid: boards[0], id: ownedTodos[0].id });
+	checks.push("conversation switches keep the pinned checklist and bulk completion with their owner");
+
 	await page.evaluate(async (dir) => {
 		await window.pi.setProjectTrust({ project: dir, decision: "trusted" });
 		await window.pi.writeMemoryFile("本机项目记忆", "PI_PRIVATE_MEMORY_FIXTURE");

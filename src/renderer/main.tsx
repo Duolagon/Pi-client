@@ -314,7 +314,8 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	// The checklist starts expanded, like Claude Code; collapsing it is the user's choice.
 	const [todoExpanded, setTodoExpanded] = useState(true);
 	const [dismissedTodoSig, setDismissedTodoSig] = useState<Record<string, string>>({});
-	const [sharedTodos, setSharedTodos] = useState<TodoRecord[]>([]);
+	const [todoBoard, setTodoBoard] = useState<{ conversationId: string; items: TodoRecord[] }>();
+	const sharedTodos = todoBoard && todoBoard.conversationId === snapshot?.active?.id ? todoBoard.items : [];
 	const [workflows, setWorkflows] = useState<WorkflowRecord[]>([]);
 	const [tasksMap, setTasksMap] = useState<Record<string, DesktopTask>>({});
 	const [taskProgressMap, setTaskProgressMap] = useState<Record<string, TaskProgress>>({});
@@ -677,16 +678,14 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	}, [api]);
 	useEffect(() => {
 		const activeId = snapshot?.active?.id;
-		if (!activeId || !api.todos?.list) {
-			setSharedTodos([]);
-			return;
-		}
-		let mounted = true;
+		if (!activeId || !api.todos?.list) return;
+		let request = 0;
 		const loadTodos = () => {
+			const current = ++request;
 			void api.todos
 				.list(activeId)
 				.then((list) => {
-					if (mounted) setSharedTodos(list);
+					if (request === current) setTodoBoard({ conversationId: activeId, items: list });
 				})
 				.catch(() => {});
 		};
@@ -695,7 +694,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 			loadTodos();
 		});
 		return () => {
-			mounted = false;
+			request++;
 			unsubTodos?.();
 		};
 	}, [api, snapshot?.active?.id]);
@@ -1584,8 +1583,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		if (pinnedTodoState.useShared && api.todos?.update) {
 			const openShared = sharedTodos.filter((item) => item.status !== "completed" && item.status !== "deleted");
 			void Promise.all(openShared.map((item) => api.todos.update(convId, { id: item.id, status: "completed" })))
-				.then(() => api.todos.list(convId).then(setSharedTodos))
-				.catch(() => {});
+				.catch(app.fail);
 		}
 		setDismissedTodoSig((prev) => ({ ...prev, [convId]: pinnedTodoState.sig }));
 	};
