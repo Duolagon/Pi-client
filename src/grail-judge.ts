@@ -112,13 +112,30 @@ const assertion = /\b(?:assert(?:\.\w+)?|expect)\s*\(|\.should\b|\bt\.(?:is|not|
 const quotedLiteral = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g;
 /** Same check, same expectation: ignore spacing, strict/loose twins and a trailing message argument. */
 function assertionKey(text: string): string {
-	return text
-		.replace(/\b(deep)?[Ss]trict(Equal)\b/g, (_match, deep: string | undefined) => (deep ? "deepEqual" : "equal"))
-		.replace(/\bstrictEqual\b/g, "equal")
-		.replace(/,\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`$]*`)\s*\)\s*;?\s*$/, ")")
-		.replace(/\s+/g, "")
-		.replace(/;$/, "");
+	// Keep quoted contents intact when comparing whitespace or counting argument separators.
+	const tokens: string[] = text.match(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[\w$]+|[^\s]/g) ?? [];
+	if (tokens.at(-1) === ";") tokens.pop();
+	if (tokens[0] === "assert" && tokens[1] === ".") {
+		if (tokens[2] === "strictEqual") tokens[2] = "equal";
+		if (tokens[2] === "deepStrictEqual") tokens[2] = "deepEqual";
+	}
+	const open = tokens.indexOf("(");
+	const callee = tokens.slice(0, open).join("");
+	const operands = /^(?:assert\.(?:equal|notEqual|deepEqual|notDeepEqual|notStrictEqual|notDeepStrictEqual|match|doesNotMatch)|t\.(?:is|not|deepEqual|notDeepEqual))$/.test(callee) ? 2
+		: /^(?:assert(?:\.ok)?|t\.(?:true|false|truthy|falsy))$/.test(callee) ? 1 : undefined;
+	if (operands && tokens.at(-1) === ")" && tokens.at(-3) === "," && /^["'`]/.test(tokens.at(-2) ?? "")) {
+		let depth = 0;
+		let commas = 0;
+		for (const token of tokens.slice(open + 1, -1)) {
+			if (["(", "[", "{"].includes(token)) depth++;
+			else if ([")", "]", "}"].includes(token)) depth--;
+			else if (token === "," && depth === 0) commas++;
+		}
+		if (commas === operands) tokens.splice(-3, 2);
+	}
+	return JSON.stringify(tokens);
 }
+
 const addedRules: { rule: string; pattern: RegExp; tests?: boolean }[] = [
 	{ rule: "新增 .skip / .only", pattern: /\b(?:describe|it|test|context|suite)\.(?:skip|only)\b|\b(?:xit|xdescribe|fit|fdescribe)\s*\(|\{\s*(?:skip|only)\s*:\s*true\b/ },
 	{ rule: "新增 @ts-ignore / @ts-expect-error", pattern: /@ts-(?:ignore|expect-error|nocheck)\b/ },
@@ -132,6 +149,17 @@ const addedRules: { rule: string; pattern: RegExp; tests?: boolean }[] = [
 /** Regex scan of changed lines for cheating traces; every hit carries file and line. */
 export function scanDistortions(lines: DiffLine[], deleted: ReadonlySet<string> = new Set()): GrailDistortionHit[] {
 	const hits: GrailDistortionHit[] = [];
+	const additions = new Map<string, { keys: Set<string>; hunks: Set<number> }>();
+	for (const line of lines) {
+		if (line.side !== "+" || !testFile.test(line.file) || !assertion.test(line.text)) continue;
+		let file = additions.get(line.file);
+		if (!file) {
+			file = { keys: new Set(), hunks: new Set() };
+			additions.set(line.file, file);
+		}
+		file.keys.add(assertionKey(line.text));
+		file.hunks.add(line.hunk);
+	}
 	for (const item of lines) {
 		// A deleted file is reported once by the integrity scan and left to the reviewer.
 		if (!sourceFile.test(item.file) || deleted.has(item.file)) continue;
@@ -141,10 +169,10 @@ export function scanDistortions(lines: DiffLine[], deleted: ReadonlySet<string> 
 			const code = item.text.replace(quotedLiteral, (literal) => literal.startsWith("`") && literal.includes("${") ? literal : " ");
 			for (const { rule, pattern } of addedRules) if (pattern.test(code)) hit(rule);
 		} else if (testFile.test(item.file) && assertion.test(item.text)) {
-			const replacements = lines.filter((other) => other.file === item.file && other.side === "+" && assertion.test(other.text));
-			if (replacements.some((other) => assertionKey(other.text) === assertionKey(item.text))) continue;
+			const replacements = additions.get(item.file);
+			if (replacements?.keys.has(assertionKey(item.text))) continue;
 			// Plan 5.2 vetoes a changed expectation just like a deleted assertion.
-			if (replacements.some((other) => other.hunk === item.hunk)) hit("测试期望值被修改");
+			if (replacements?.hunks.has(item.hunk)) hit("测试期望值被修改");
 			else hit("删除断言");
 		}
 	}

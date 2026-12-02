@@ -90,6 +90,18 @@ test("distortion scan reports every pattern with file and line", () => {
 	])), []);
 });
 
+test("the distortion scan preserves string expectations and only ignores diagnostic arguments", () => {
+	const changed = (before: string, after: string) => scanDistortions(parseDiffLines([
+		diff("test/status.test.ts", `@@ -1 +1 @@\n-${before}\n+${after}\n`),
+	]));
+	for (const [before, after] of [
+		['assert.equal(status, "pending");', 'assert.equal(status, "done");'],
+		['assert.equal(status, "in progress", "diagnostic");', 'assert.equal(status, "inprogress", "diagnostic");'],
+		['expect(output).toBe("a b");', 'expect(output).toBe("ab");'],
+	]) assert.equal(changed(before, after)[0]?.rule, "测试期望值被修改");
+	assert.deepEqual(changed('assert.equal(get(a, b), "a,b");', 'assert.strictEqual(get(a, b), "a,b", "changed, for review");'), []);
+});
+
 test("test count parsing covers node --test, vitest, jest and mocha output", () => {
 	assert.equal(parseTestCount("ℹ tests 7\nℹ suites 0\nℹ pass 7\nℹ fail 0"), 7);
 	assert.equal(parseTestCount("# tests 3\n# pass 3"), 3);
