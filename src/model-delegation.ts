@@ -206,9 +206,6 @@ export class ModelDelegation {
 		const typeName = input.subagent_type === "fork" ? "general-purpose" : input.subagent_type;
 		if (fork && (await this.callbacks.forkSubagentEnabled?.()) === false)
 			throw new Error("Fork subagents are disabled in settings (forkSubagent).");
-		// A fork child itself cannot fork or spawn again: prevent infinite recursion.
-		const owner = await this.callbacks.getConversation(context.conversationId);
-		if (owner.origin === "fork") throw new Error("Forked agents cannot fork or spawn agents");
 		if (fork && input.model) warnings.push("A fork keeps this conversation's model; 'model' was ignored.");
 		// A narrow lock makes the per-parent cap and tool-call idempotency atomic.
 		const spawn = this.spawning.then(async () => {
@@ -500,9 +497,9 @@ export class ModelDelegation {
 	}
 
 	private async assertCanDelegate(owner: string): Promise<{ depth: number; nextDepth: number; readOnlyParent: boolean }> {
-		const conv = await this.callbacks.getConversation(owner);
-		if (conv.origin === "fork") throw new Error("Forked agents cannot fork or spawn agents");
 		const task = (await this.callbacks.listTasks()).find((item) => item.conversationId === owner);
+		if (task?.isFork || (task?.parentConversationId && (await this.callbacks.getConversation(owner)).origin === "fork"))
+			throw new Error("Forked agents cannot fork or spawn agents");
 		if (task?.quarantined) throw new Error("This agent's record is damaged and cannot spawn nested agents");
 		if (task?.scopePaths) throw new Error("A scoped read-only subagent cannot spawn nested agents");
 		const depth = task?.parentConversationId ? (task.delegationDepth ?? 1) : 0;

@@ -251,8 +251,8 @@ export class ExternalAgents {
 		return [...this.tasks.values()].some(({ task }) =>
 			(active.has(task.status) || this.runtimes.get(task.id)?.executing) && overlaps(path, task.workingDirectory));
 	}
-	conflicts(path: string, exceptId?: string): boolean {
-		return [...this.tasks.values()].some(({ task }) => task.id !== exceptId &&
+	conflicts(path: string, exceptId?: string, writersOnly = false): boolean {
+		return [...this.tasks.values()].some(({ task }) => task.id !== exceptId && (!writersOnly || !task.readOnly) &&
 			(["running", "waiting_for_input"].includes(task.status) || this.runtimes.get(task.id)?.executing) &&
 			overlaps(path, task.workingDirectory));
 	}

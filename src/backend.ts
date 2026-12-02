@@ -2593,21 +2593,14 @@ export class DesktopService {
 				origin: entryId === undefined ? "clone" : "fork",
 				...(parent.codingTier ? { codingTier: parent.codingTier } : {}),
 			};
-			this.store.conversations.unshift(child);
-			this.runtimes.delete(parent.id);
-			runtime.conversationId = child.id;
-			this.runtimes.set(child.id, runtime);
-			runtime.state = safeState(state);
-			runtime.replacing = false;
-			// Replacement events carry no session ID. Rebuild state instead of assigning parent hooks to the child.
-			runtime.busy = state.isStreaming;
 			await agent.request({ type: "set_session_name", name: child.title });
-			await this.saveSessionLeaf(runtime);
-			await this.writeRuntimeControls(runtime);
-			await this.writeCodingTier(runtime);
-			if (runtime.controls) await this.controlRequest(runtime, "apply");
+			await this.saveSessionLeaf(runtime, child);
+			// Host tokens and extension owner IDs are bound when the process starts.
+			await this.stopRuntime(runtime, "copied");
+			this.store.conversations.unshift(child);
 			if (input.activate !== false) await this.activate(child);
-			else if (this.store.activeId === parent.id) await this.ensureRuntime(parent);
+			else await this.ensureRuntime(child);
+			if (this.store.activeId === parent.id || this.monitors.hasActivity(parent.id)) await this.ensureRuntime(parent);
 			await this.persist();
 			return {
 				cancelled: false,
@@ -2617,7 +2610,7 @@ export class DesktopService {
 			};
 		} catch (error) {
 			// A failed native replacement must never leave the parent's identity on a child transcript.
-			if (runtime.conversationId === parent.id) {
+			if (this.runtimes.get(parent.id) === runtime) {
 				await this.stopRuntime(runtime, "preserve");
 				parent.sessionFile = parentFile;
 			}
@@ -2663,8 +2656,7 @@ export class DesktopService {
 		}
 	}
 
-	private async saveSessionLeaf(runtime: SessionRuntime): Promise<void> {
-		const conversation = this.conversation(runtime.conversationId);
+	private async saveSessionLeaf(runtime: SessionRuntime, conversation = this.conversation(runtime.conversationId)): Promise<void> {
 		const result = await runtime.agent?.request<SessionEntriesResult>({ type: "get_entries" });
 		if (!result) return;
 		runtime.historyTailId = result.entries.at(-1)?.id;
@@ -2683,10 +2675,13 @@ export class DesktopService {
 	}
 
 	private isDelegatedChild(conversationId: string): boolean {
-		return Boolean(
-			this.store.tasks.find((item) => item.conversationId === conversationId && item.parentConversationId) ||
-			this.store.conversations.find((item) => item.id === conversationId && item.parentConversationId),
-		);
+		return this.store.tasks.some((task) => task.conversationId === conversationId && (task.parentConversationId || task.quarantined));
+	}
+
+	private cronOwner(conversationId: string): Conversation {
+		const conversation = this.conversation(conversationId);
+		if (this.isDelegatedChild(conversationId)) throw new Error("Cron and ScheduleWakeup tools are disabled for subagents");
+		return conversation;
 	}
 
 	subscribeCron(listener: (event: CronEvent) => void): () => void { return this.cron.subscribe(listener); }
@@ -2697,12 +2692,12 @@ export class DesktopService {
 	}
 	async createCron(conversationId: string, input: CronCreateInput): Promise<CronJobRecord> {
 		await this.operation;
-		const conv = this.conversation(conversationId);
+		const conv = this.cronOwner(conversationId);
 		return this.cron.create({ conversationId: conv.id, project: conv.project, source: "tool", input });
 	}
 	async runLoopCommand(conversationId: string, rawArgs: string): Promise<CronJobRecord> {
 		await this.operation;
-		const conv = this.conversation(conversationId);
+		const conv = this.cronOwner(conversationId);
 		const parsed = parseLoopCommandArgs(rawArgs);
 		return this.cron.create({
 			conversationId: conv.id,
@@ -3134,10 +3129,7 @@ export class DesktopService {
 			return { todos, total: todos.length };
 		}
 		if ((cronToolNames as readonly string[]).includes(request.tool)) {
-			const conv = this.conversation(context.conversationId);
-			if (this.isDelegatedChild(conv.id)) {
-				throw new Error("Cron and ScheduleWakeup tools are disabled for subagents");
-			}
+			const conv = this.cronOwner(context.conversationId);
 			if (request.tool === "ScheduleWakeup") {
 				const job = await this.cron.scheduleWakeup({
 					conversationId: conv.id,
@@ -6265,6 +6257,7 @@ export class DesktopService {
 		},
 	): Promise<NotificationDisposition | undefined> {
 		const deliver = async () => {
+			if (runtime.replacing || runtime.stopping) return "deferred" as const;
 			const data = await this.controlCall(runtime, {
 				operation: "deliver",
 				customType: params.customType,
@@ -7513,11 +7506,14 @@ export class DesktopService {
 	}
 	private assertPathAvailable(project: string, exceptId?: string, externalExceptId?: string): void {
 		// Explore/Plan have a host-enforced read-only ceiling and never write checkpoints.
-		if (exceptId && this.store.tasks.some((task) => task.conversationId === exceptId && task.parentConversationId && task.readOnly)) return;
-		if (this.external?.conflicts(project, externalExceptId)) throw new Error("此目录有运行中的外部 Agent，请使用独立 Worktree。");
+		// Ordinary turns may run beside readers. Workspace-wide maintenance requires every runtime to be idle.
+		const writersOnly = Boolean(exceptId || externalExceptId);
+		const readers = new Set(writersOnly ? this.store.tasks.filter((task) => task.parentConversationId && task.readOnly).map((task) => task.conversationId) : []);
+		if (exceptId && readers.has(exceptId)) return;
+		if (this.external?.conflicts(project, externalExceptId, writersOnly)) throw new Error("此目录有运行中的外部 Agent，请使用独立 Worktree。");
 		const yielding = this.yieldingParent(exceptId);
 		for (const runtime of this.runtimes.values()) {
-			if (runtime.conversationId === exceptId || runtime.conversationId === yielding) continue;
+			if (runtime.conversationId === exceptId || runtime.conversationId === yielding || readers.has(runtime.conversationId)) continue;
 			if (
 				(runtime.engineStatus === "starting" ||
 					runtime.busy ||
@@ -7531,7 +7527,7 @@ export class DesktopService {
 		if (
 			this.store.tasks.some(
 				(task) =>
-					task.conversationId !== exceptId && task.conversationId !== yielding &&
+					task.conversationId !== exceptId && task.conversationId !== yielding && !readers.has(task.conversationId) &&
 					["running", "waiting_for_input"].includes(task.status) &&
 					overlaps(project, task.workingDirectory),
 			)
@@ -7742,7 +7738,7 @@ export class DesktopService {
 			...(model ? { model } : {}),
 		};
 	}
-	private async stopRuntime(runtime: SessionRuntime, cursor: "capture" | "preserve" = "capture"): Promise<void> {
+	private async stopRuntime(runtime: SessionRuntime, cursor: "capture" | "preserve" | "copied" = "capture"): Promise<void> {
 		const endContext =
 			runtime.sessionStarted && !runtime.stopping
 				? this.sessionEndContext(runtime.conversationId, runtime.sessionPermissionMode)
@@ -7768,9 +7764,10 @@ export class DesktopService {
 		await runtime.agent?.stop();
 		this.options.tracing?.finishRun(runtime.conversationId, "aborted");
 		runtime.agent = undefined;
-		// Background shells end with the runtime that started them (they use its sandbox profile).
-		await this.monitors.stopShellsForConversation(runtime.conversationId, "runtime_stop");
-		await this.monitors.stopForConversation([runtime.conversationId], "runtime_stop");
+		if (cursor !== "copied") {
+			await this.monitors.stopShellsForConversation(runtime.conversationId, "runtime_stop");
+			await this.monitors.stopForConversation([runtime.conversationId], "runtime_stop");
+		}
 		runtime.shellEnv = undefined;
 		if (runtime.settling) await runtime.settling;
 		if (runtime.checkpointId) await this.finishRuntime(runtime, true);
