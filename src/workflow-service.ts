@@ -67,8 +67,16 @@ export interface WorkflowAgentStepResult {
 	worktreeId?: string;
 	workingDirectory?: string;
 	output: string;
+	error?: string;
 	structuredOutput?: unknown;
 	usage?: { totalTokens: number; cost: number };
+}
+
+function exhaustedBudget(budget: WorkflowRecord["budget"]): string | undefined {
+	if (budget.maxCost !== undefined && budget.spentCost >= budget.maxCost)
+		return `Workflow cost budget exceeded ($${budget.spentCost.toFixed(4)}/$${budget.maxCost})`;
+	if (budget.maxTokens !== undefined && budget.spentTokens >= budget.maxTokens)
+		return `Workflow token budget exceeded (${budget.spentTokens}/${budget.maxTokens})`;
 }
 
 export type WorkflowDeliverFn = (
@@ -108,6 +116,8 @@ interface ActiveWorkflow {
 	worker?: WorkerHandle;
 	abort: AbortController;
 	callerSignal?: AbortSignal;
+	requests: Set<Promise<void>>;
+	cleanup?: Promise<void>;
 }
 
 async function spawnWorker(workerPath: string): Promise<WorkerHandle> {
@@ -167,6 +177,8 @@ export class WorkflowService {
 	private workflows = new Map<string, WorkflowRecord>();
 	private alwaysApprovedRoots = new Set<string>();
 	private activeRuns = new Map<string, ActiveWorkflow>();
+	private resuming = new Map<string, Promise<WorkflowRecord>>();
+	private stopping = new Map<string, Promise<WorkflowRecord>>();
 	private approvalWaiters = new Map<string, { resolve: (decision: WorkflowApprovalDecision) => void }>();
 	private runWaiters = new Map<string, Set<() => void>>();
 	private listeners = new Set<(event: WorkflowEvent) => void>();
@@ -216,6 +228,10 @@ export class WorkflowService {
 					for (const r of parsed.roots) if (typeof r === "string") this.alwaysApprovedRoots.add(r);
 				}
 			}
+		} catch {
+			// A missing or unreadable approval cache grants no persistent approvals.
+		}
+		try {
 			const dir = await managedDirectory(this.dataDir(), ["workflows"], false);
 			if (!dir) return;
 			const files = await readdir(dir);
@@ -321,11 +337,19 @@ export class WorkflowService {
 			this.workflows.get(id)?.conversationId === conversationId);
 	}
 
-	async resume(id: string, ceiling?: { maxAgents: number; maxCost: number }): Promise<WorkflowRecord> {
+	resume(id: string, ceiling?: { maxAgents: number; maxCost: number }): Promise<WorkflowRecord> {
+		const starting = this.resuming.get(id);
+		if (starting) return starting;
+		const operation = this.resumeWorkflow(id, ceiling).finally(() => this.resuming.delete(id));
+		this.resuming.set(id, operation);
+		return operation;
+	}
+
+	private async resumeWorkflow(id: string, ceiling?: { maxAgents: number; maxCost: number }): Promise<WorkflowRecord> {
 		if (this.closed) throw new Error("Workflow service is closed");
 		const record = this.workflows.get(id);
 		if (!record) throw new Error(`Workflow not found: ${id}`);
-		if (this.activeRuns.has(id)) throw new Error("Workflow is already running");
+		if (this.activeRuns.has(id) || this.stopping.has(id) || record.status === "running") throw new Error("Workflow is already running");
 		if (record.status === "completed") return structuredClone(record);
 		if (ceiling) {
 			record.budget.maxAgents = Math.min(record.budget.maxAgents ?? ceiling.maxAgents, ceiling.maxAgents);
@@ -336,7 +360,14 @@ export class WorkflowService {
 		delete record.error;
 		delete record.pendingApproval;
 		record.updatedAt = Date.now();
-		await this.serialize(id, () => this.saveWorkflow(record));
+		try {
+			await this.serialize(id, () => this.saveWorkflow(record));
+		} catch (error) {
+			record.status = "failed";
+			record.error = error instanceof Error ? error.message : String(error);
+			this.notifyWaiters(id);
+			throw error;
+		}
 		this.emit(record);
 		void this.executeWorkflow(id, true);
 		return structuredClone(record);
@@ -346,28 +377,30 @@ export class WorkflowService {
 		signal?.throwIfAborted();
 		const existing = this.workflows.get(id);
 		if (!existing) throw new Error(`Workflow not found: ${id}`);
-		if (["completed", "failed", "cancelled"].includes(existing.status)) {
+		const settled = (record: WorkflowRecord) => !this.activeRuns.has(id) && !this.stopping.has(id) &&
+			["completed", "failed", "cancelled"].includes(record.status);
+		if (settled(existing)) {
 			return structuredClone(existing);
 		}
 		return new Promise<WorkflowRecord>((resolve, reject) => {
-			let settled = false;
+			let finished = false;
 			const onAbort = () => {
-				if (settled) return;
-				settled = true;
+				if (finished) return;
+				finished = true;
 				cleanup();
 				reject(new Error("Workflow wait aborted"));
 			};
 			const check = () => {
-				if (settled) return;
+				if (finished) return;
 				const current = this.workflows.get(id);
 				if (!current) {
-					settled = true;
+					finished = true;
 					cleanup();
 					reject(new Error(`Workflow not found: ${id}`));
 					return;
 				}
-				if (["completed", "failed", "cancelled"].includes(current.status)) {
-					settled = true;
+				if (settled(current)) {
+					finished = true;
 					cleanup();
 					resolve(structuredClone(current));
 				}
@@ -412,7 +445,18 @@ export class WorkflowService {
 		return structuredClone(record);
 	}
 
-	async stop(id: string): Promise<WorkflowRecord> {
+	stop(id: string): Promise<WorkflowRecord> {
+		const existing = this.stopping.get(id);
+		if (existing) return existing;
+		const operation = this.stopWorkflow(id).finally(() => {
+			this.stopping.delete(id);
+			this.notifyWaiters(id);
+		});
+		this.stopping.set(id, operation);
+		return operation;
+	}
+
+	private async stopWorkflow(id: string): Promise<WorkflowRecord> {
 		const record = this.workflows.get(id);
 		if (!record) throw new Error(`Workflow not found: ${id}`);
 		const active = this.activeRuns.get(id);
@@ -434,13 +478,23 @@ export class WorkflowService {
 				waiter.resolve("deny");
 			}
 		}
-		await this.callbacks.cancelWorkflowTasks?.(id).catch(() => {});
+		if (active) await this.drainRun(id, active);
+		else await this.callbacks.cancelWorkflowTasks?.(id).catch(() => {});
 		if (stopping) {
 			await this.serialize(id, () => this.saveWorkflow(record));
 			this.emit(record);
-			this.notifyWaiters(id);
 		}
 		return structuredClone(record);
+	}
+
+	/** Stop new RPCs and retries, then join every issued request so its usage belongs to this run. */
+	private drainRun(id: string, active: ActiveWorkflow): Promise<void> {
+		if (!active.cleanup) {
+			active.abort.abort();
+			const cancel = this.callbacks.cancelWorkflowTasks?.(id);
+			active.cleanup = Promise.allSettled([cancel, ...active.requests]).then(() => {});
+		}
+		return active.cleanup;
 	}
 
 	private async requireApproval(
@@ -538,12 +592,8 @@ export class WorkflowService {
 		) {
 			throw new Error(`Workflow agent budget exceeded (${record.budget.spawnedAgents}/${record.budget.maxAgents})`);
 		}
-		if (record.budget.maxCost !== undefined && record.budget.spentCost >= record.budget.maxCost) {
-			throw new Error(`Workflow cost budget exceeded ($${record.budget.spentCost.toFixed(4)}/$${record.budget.maxCost})`);
-		}
-		if (record.budget.maxTokens !== undefined && record.budget.spentTokens >= record.budget.maxTokens) {
-			throw new Error(`Workflow token budget exceeded (${record.budget.spentTokens}/${record.budget.maxTokens})`);
-		}
+		const initialLimit = exhaustedBudget(record.budget);
+		if (initialLimit) throw new Error(initialLimit);
 
 		record.budget.spawnedAgents += 1;
 		const startedAt = Date.now();
@@ -569,49 +619,53 @@ export class WorkflowService {
 			signal,
 		);
 
-		let totalTokens = stepResult.usage?.totalTokens ?? 0;
-		let totalCost = stepResult.usage?.cost ?? 0;
+		const usage = { totalTokens: 0, cost: 0 };
 		let validatedStructured: unknown;
-
-		if (schema !== undefined) {
-			for (let attempt = 0; attempt <= MAX_STRUCTURED_RETRIES; attempt++) {
-				let candidate = stepResult.structuredOutput;
-				if (candidate === undefined) {
-					try {
-						candidate = JSON.parse(stepResult.output);
-					} catch {
-						candidate = undefined;
-					}
-				}
-				const check = validateJsonSchema(schema, candidate);
-				if (check.valid) {
-					validatedStructured = candidate;
-					break;
-				}
-				if (attempt >= MAX_STRUCTURED_RETRIES || !this.callbacks.resumeStructuredStep) {
-					throw new Error(
-						`StructuredOutput validation failed after ${attempt} retries: ${check.errors.join("; ")}`,
-					);
-				}
-				const feedback = `Your previous output did not satisfy the required StructuredOutput JSON Schema (${check.errors.join("; ")}). Please call StructuredOutput with valid JSON matching the schema.`;
-				stepResult = await this.callbacks.resumeStructuredStep(stepResult.taskId, feedback, signal);
-				totalTokens += stepResult.usage?.totalTokens ?? 0;
-				totalCost += stepResult.usage?.cost ?? 0;
+		for (let attempt = 0; ; attempt++) {
+			// Each result reports this turn's delta, including failed or invalid output.
+			if (stepResult.usage) {
+				usage.totalTokens += stepResult.usage.totalTokens;
+				usage.cost += stepResult.usage.cost;
+				record.budget.spentTokens += stepResult.usage.totalTokens;
+				record.budget.spentCost += stepResult.usage.cost;
+				const row = record.steps[stepKey];
+				if (row?.startedAt === startedAt) row.usage = { ...usage };
+				await this.serialize(record.id, () => this.saveWorkflow(record));
 			}
+			signal.throwIfAborted();
+			const limit = exhaustedBudget(record.budget);
+			if (limit && this.callbacks.cancelWorkflowTasks) {
+				await this.callbacks.cancelWorkflowTasks(record.id).catch(() => {});
+				signal.throwIfAborted();
+			}
+			if (stepResult.error) throw new Error(stepResult.error);
+			if (schema === undefined) break;
+			let candidate = stepResult.structuredOutput;
+			if (candidate === undefined) {
+				try {
+					candidate = JSON.parse(stepResult.output);
+				} catch {
+					candidate = undefined;
+				}
+			}
+			const check = validateJsonSchema(schema, candidate);
+			if (check.valid) {
+				validatedStructured = candidate;
+				break;
+			}
+			if (limit) throw new Error(limit);
+			if (attempt >= MAX_STRUCTURED_RETRIES || !this.callbacks.resumeStructuredStep)
+				throw new Error(`StructuredOutput validation failed after ${attempt} retries: ${check.errors.join("; ")}`);
+			const feedback = `Your previous output did not satisfy the required StructuredOutput JSON Schema (${check.errors.join("; ")}). Please call StructuredOutput with valid JSON matching the schema.`;
+			stepResult = await this.callbacks.resumeStructuredStep(stepResult.taskId, feedback, signal);
 		}
 
-		record.budget.spentTokens += totalTokens;
-		record.budget.spentCost += totalCost;
 		this.trackStep(record, {
 			stepKey, label: description, ...(phase ? { phase } : {}), status: "completed",
 			startedAt, completedAt: Date.now(),
 			...(stepResult.taskId ? { taskId: stepResult.taskId } : {}),
-			usage: { totalTokens, cost: totalCost },
+			usage,
 		});
-		// Cost is known only when a step settles, so agents already running can overshoot the cap.
-		// Once it is crossed, cancel the rest instead of letting a wide parallel() finish.
-		if (record.budget.maxCost !== undefined && record.budget.spentCost >= record.budget.maxCost)
-			await this.callbacks.cancelWorkflowTasks?.(record.id).catch(() => {});
 
 		return {
 			stepKey,
@@ -621,17 +675,21 @@ export class WorkflowService {
 			...(stepResult.workingDirectory ? { workingDirectory: stepResult.workingDirectory } : {}),
 			output: stepResult.output,
 			...(validatedStructured !== undefined ? { structuredOutput: validatedStructured } : {}),
-			usage: { totalTokens, cost: totalCost },
+			usage,
 			completedAt: Date.now(),
 		};
 	}
 
 	private async executeWorkflow(id: string, isResume: boolean, callerSignal?: AbortSignal): Promise<void> {
 		const record = this.workflows.get(id);
-		if (!record || record.status !== "running" || this.closed) return;
+		if (!record || record.status !== "running") return;
+		if (this.closed) {
+			await this.stop(id);
+			return;
+		}
 		const abort = new AbortController();
-		const cancelled = () => abort.signal.aborted || record.status === "cancelled";
-		const active: ActiveWorkflow = { abort, callerSignal };
+		const cancelled = () => this.closed || record.status === "cancelled";
+		const active: ActiveWorkflow = { abort, callerSignal, requests: new Set() };
 		this.activeRuns.set(id, active);
 		const stopWhenCallerAborts = () => { void this.stop(id).catch(() => {}); };
 		callerSignal?.addEventListener("abort", stopWhenCallerAborts, { once: true });
@@ -668,7 +726,7 @@ export class WorkflowService {
 				});
 
 				worker.onMessage((raw) => {
-					if (abort.signal.aborted || !raw || typeof raw !== "object") return;
+					if (finished || abort.signal.aborted || !raw || typeof raw !== "object") return;
 					const msg = raw as Record<string, unknown>;
 					if (msg.type === "ready") {
 						worker.send({ type: "start", script: record.script });
@@ -686,7 +744,7 @@ export class WorkflowService {
 						const rpcId = String(msg.id ?? "");
 						const method = String(msg.method ?? "");
 						const payload = (msg.payload ?? {}) as Record<string, unknown>;
-						void this.handleWorkerRpc(record, method, payload, abort.signal)
+						const request = this.handleWorkerRpc(record, method, payload, abort.signal)
 							.then((result) => {
 								if (!abort.signal.aborted) worker.send({ type: "rpc_result", id: rpcId, ok: true, result });
 							})
@@ -698,12 +756,18 @@ export class WorkflowService {
 									error: err instanceof Error ? err.message : String(err),
 								});
 							});
+						active.requests.add(request);
+						void request.finally(() => active.requests.delete(request)).catch(() => {});
 					}
 				});
 			});
 
 			if (cancelled()) {
 				return;
+			}
+			if (active.requests.size) {
+				await this.drainRun(id, active);
+				if (cancelled()) return;
 			}
 			if (done.ok) {
 				record.status = "completed";
@@ -716,7 +780,6 @@ export class WorkflowService {
 			record.updatedAt = Date.now();
 			await this.serialize(id, () => this.saveWorkflow(record));
 			this.emit(record);
-			this.notifyWaiters(id);
 
 			if (this.callbacks.deliver) {
 				const summary = done.ok
@@ -743,11 +806,12 @@ export class WorkflowService {
 				await this.serialize(id, () => this.saveWorkflow(record)).catch(() => {});
 				this.emit(record);
 			}
-			this.notifyWaiters(id);
 		} finally {
 			active.worker?.kill();
+			if (active.cleanup) await active.cleanup;
 			this.activeRuns.delete(id);
 			callerSignal?.removeEventListener("abort", stopWhenCallerAborts);
+			this.notifyWaiters(id);
 		}
 	}
 
@@ -830,6 +894,7 @@ export class WorkflowService {
 					stepKey, label: existing?.label ?? stepDescription(opts, stepKey), ...(phase ? { phase } : {}), status: "failed",
 					startedAt: existing?.startedAt ?? Date.now(), completedAt: Date.now(), error: message.slice(0, 500),
 					...(existing?.taskId ? { taskId: existing.taskId } : {}),
+					...(existing?.usage ? { usage: existing.usage } : {}),
 				});
 				throw error;
 			});
@@ -854,11 +919,11 @@ export class WorkflowService {
 
 	async close(): Promise<void> {
 		this.closed = true;
-		for (const [, active] of this.activeRuns) {
-			active.abort.abort();
-			active.worker?.kill();
-		}
-		this.activeRuns.clear();
+		// A start or resume publishes its record before its initial save and worker launch.
+		const live = [...this.workflows.values()].filter(record =>
+			this.activeRuns.has(record.id) || record.status === "running" || record.status === "waiting_for_approval");
+		await Promise.allSettled(live.map(record => this.stop(record.id)));
+		await Promise.allSettled(this.resuming.values());
 		for (const [reqId, waiter] of this.approvalWaiters) {
 			this.approvalWaiters.delete(reqId);
 			waiter.resolve("deny");
@@ -867,5 +932,7 @@ export class WorkflowService {
 			this.notifyWaiters(wfId);
 		}
 		this.listeners.clear();
+		await Promise.allSettled(this.stopping.values());
+		await Promise.all(this.locks.values());
 	}
 }

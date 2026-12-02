@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
@@ -14,11 +14,13 @@ const workerEntryTs = resolve(here, "../src/workflow-worker-entry.ts");
 test("a model caller abort revokes the workflow directory hand-off during approval", async () => {
 	const dir = await mkdtemp(join(tmpdir(), "pi-wf-caller-"));
 	const caller = new AbortController();
+	const cleanup = Promise.withResolvers<void>();
 	const service = new WorkflowService({
 		dataDir: () => dir,
 		callbacks: {
 			workerPath: () => workerEntryTs,
 			permissionMode: () => "ask",
+			cancelWorkflowTasks: () => cleanup.promise,
 			runAgentStep: async () => { throw new Error("aborted workflow must not start an agent"); },
 		},
 	});
@@ -35,9 +37,49 @@ test("a model caller abort revokes the workflow directory hand-off during approv
 		const done = service.wait(workflow.id);
 		caller.abort();
 		assert.equal(service.hasWaitingCaller(workflow.id, "parent"), false);
+		const finished: string[] = [];
+		const lateWait = service.wait(workflow.id).then(() => { finished.push("late wait"); });
+		const closing = service.close().then(() => { finished.push("close"); });
+		void done.then(() => { finished.push("early wait"); });
+		await new Promise(resolve => setImmediate(resolve));
+		assert.deepEqual(finished, [], "cancellation must settle before wait and close finish");
+		cleanup.resolve();
+		await Promise.all([lateWait, closing]);
 		assert.equal((await done).status, "cancelled");
 		assert.equal(service.get(workflow.id)?.pendingApproval, undefined);
+		const persisted = JSON.parse(await readFile(join(dir, "workflows", `${workflow.id}.json`), "utf8")).workflow;
+		assert.equal(persisted.status, "cancelled");
+		assert.equal(persisted.pendingApproval, undefined);
 	} finally {
+		cleanup.resolve();
+		await service.close();
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("close joins a workflow that is still saving its initial record", { timeout: 5000 }, async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pi-wf-start-close-"));
+	const cancelling = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const service = new WorkflowService({ dataDir: () => dir, callbacks: {
+		workerPath: () => workerEntryTs, permissionMode: () => "auto",
+		runAgentStep: async () => { throw new Error("no agent should start"); },
+		cancelWorkflowTasks: async () => { cancelling.resolve(); await release.promise; },
+	} });
+	try {
+		const started = service.start({ conversationId: "c", rootConversationId: "c", project: dir, input: { script: "return 1;" } });
+		let closed = false;
+		const closing = service.close().then(() => { closed = true; });
+		const wf = await started;
+		await cancelling.promise;
+		await new Promise(resolve => setImmediate(resolve));
+		assert.equal(closed, false);
+		release.resolve();
+		await closing;
+		const saved = JSON.parse(await readFile(join(dir, "workflows", wf.id + ".json"), "utf8")).workflow;
+		assert.equal(saved.status, "cancelled");
+	} finally {
+		release.resolve();
 		await service.close();
 		await rm(dir, { recursive: true, force: true });
 	}
@@ -251,6 +293,7 @@ test("WorkflowService enforces Once/Always/Deny approval, durable journal replay
 			assert.equal(structDone.status, "completed");
 			assert.deepEqual(structDone.result, { status: "ok", count: 42 });
 			assert.equal(structuredAttempt, 3);
+			assert.equal(structDone.budget.spentTokens, 40);
 
 			// 4. StructuredOutput exceeding max 5 retries fails cleanly
 			let alwaysBadCount = 0;
@@ -280,6 +323,8 @@ test("WorkflowService enforces Once/Always/Deny approval, durable journal replay
 				assert.equal(badDone.status, "failed");
 				assert.match(badDone.error ?? "", /after 5 retries/);
 				assert.equal(alwaysBadCount, 5);
+				assert.equal(badDone.budget.spentTokens, 30);
+				assert.equal(Object.values(badDone.steps)[0].usage?.totalTokens, 30);
 			} finally {
 				await failingService.close();
 			}
@@ -287,6 +332,136 @@ test("WorkflowService enforces Once/Always/Deny approval, durable journal replay
 			await service.close();
 		}
 	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("invalid structured results spend the workflow budget before another model call", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pi-wf-budget-"));
+	let calls = 0;
+	const attempt = async () => {
+		calls++;
+		return { taskId: "worker", output: "invalid", usage: { totalTokens: 100, cost: 1 } };
+	};
+	const service = new WorkflowService({
+		dataDir: () => dir,
+		callbacks: { workerPath: () => workerEntryTs, permissionMode: () => "auto", runAgentStep: attempt, resumeStructuredStep: attempt },
+	});
+	try {
+		for (const budget of [{ maxTokens: 100 }, { maxCost: 1 }]) {
+			calls = 0;
+			const wf = await service.start({ conversationId: "root", rootConversationId: "root", project: dir,
+				input: { budget, script: 'return agent({ prompt: "status", schema: { type: "object" } });' } });
+			const done = await service.wait(wf.id);
+			assert.equal(done.status, "failed");
+			assert.match(done.error ?? "", /budget exceeded/);
+			assert.equal(calls, 1);
+			assert.deepEqual([done.budget.spentTokens, done.budget.spentCost], [100, 1]);
+			await service.resume(wf.id);
+			await service.wait(wf.id);
+			assert.equal(calls, 1);
+		}
+	} finally {
+		await service.close();
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("a workflow with one-time approval can be restored and concurrent resumes launch one step", { timeout: 10000 }, async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pi-wf-restore-"));
+	let fail = true;
+	let calls = 0;
+	const callbacks = {
+		workerPath: () => workerEntryTs, permissionMode: () => "ask",
+		runAgentStep: async () => {
+			calls++;
+			if (fail) throw new Error("try again");
+			return { taskId: "retry", output: "ok", usage: { totalTokens: 10, cost: 0 } };
+		},
+	};
+	let service = new WorkflowService({ dataDir: () => dir, callbacks });
+	function nextApproval() {
+		const request = Promise.withResolvers<string>();
+		const unsub = service.subscribe(({ workflow }) => {
+			if (workflow.pendingApproval) {
+				unsub();
+				request.resolve(workflow.pendingApproval.id);
+			}
+		});
+		return request.promise;
+	}
+	try {
+		const firstApproval = nextApproval();
+		const created = await service.start({ conversationId: "c", rootConversationId: "c", project: dir,
+			input: { script: 'return agent({ prompt: "one step" });' } });
+		await service.respondApproval(created.id, await firstApproval, "once");
+		assert.equal((await service.wait(created.id)).status, "failed");
+		await service.close();
+
+		service = new WorkflowService({ dataDir: () => dir, callbacks });
+		await service.initialize();
+		assert.deepEqual(service.list().map(workflow => workflow.id), [created.id]);
+		const approval = nextApproval();
+		fail = false;
+		const [first, second] = await Promise.all([service.resume(created.id), service.resume(created.id)]);
+		assert.equal(first.id, second.id);
+		await service.respondApproval(created.id, await approval, "once");
+		const result = await service.wait(created.id);
+		assert.equal(result.status, "completed");
+		assert.equal(calls, 2, "one initial failure and one resumed call");
+		assert.equal(result.budget.spentTokens, 10);
+	} finally {
+		await service.close();
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("a failing parallel workflow joins outstanding usage and blocks retries before it reports failure", { timeout: 10000 }, async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pi-wf-drain-"));
+	const siblingStarted = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const cancelled = Promise.withResolvers<void>();
+	let siblingSignal: AbortSignal | undefined;
+	let retries = 0;
+	const service = new WorkflowService({ dataDir: () => dir, callbacks: {
+		workerPath: () => workerEntryTs, permissionMode: () => "auto",
+		runAgentStep: async (req, signal) => {
+			if (req.prompt === "fail") {
+				await siblingStarted.promise;
+				throw new Error("first step failed");
+			}
+			siblingSignal = signal;
+			siblingStarted.resolve();
+			await release.promise;
+			return { taskId: "sibling", output: "invalid", usage: { totalTokens: 10, cost: 0.25 } };
+		},
+		cancelWorkflowTasks: async () => { cancelled.resolve(); },
+		resumeStructuredStep: async () => { retries++; throw new Error("unexpected retry"); },
+	} });
+	try {
+		const wf = await service.start({ conversationId: "c", rootConversationId: "c", project: dir, input: {
+			script: 'return parallel([() => agent({ prompt: "fail" }), () => agent({ prompt: "sibling", description: "sibling", schema: { type: "number" } })]);',
+		} });
+		const finished = service.wait(wf.id);
+		assert.equal(await Promise.race([cancelled.promise.then(() => "cancel"), finished.then(() => "finish")]), "cancel");
+		assert.ok(siblingSignal?.aborted);
+		assert.equal(service.get(wf.id)?.status, "running");
+		release.resolve();
+		const result = await finished;
+		assert.equal(result.status, "failed");
+		assert.match(result.error ?? "", /first step failed/);
+		assert.equal(retries, 0);
+		assert.equal(result.budget.spentCost, 0.25);
+		assert.equal(result.budget.spentTokens, 10);
+		assert.equal(Object.values(result.steps).find(step => step.label === "sibling")?.usage?.totalTokens, 10);
+		assert.ok(Object.values(result.steps).every(step => step.status === "failed"));
+		assert.deepEqual(result.journal, {});
+		const persisted = JSON.parse(await readFile(join(dir, "workflows", `${wf.id}.json`), "utf8")).workflow;
+		assert.equal(persisted.budget.spentTokens, 10);
+		assert.equal(persisted.status, "failed");
+	} finally {
+		release.resolve();
+		await service.close();
 		await rm(dir, { recursive: true, force: true });
 	}
 });

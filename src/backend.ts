@@ -188,7 +188,7 @@ import { CronService, parseLoopCommandArgs } from "./cron-service.ts";
 import { cronToolNames, type CronCreateInput, type CronEvent, type CronJobRecord, type ScheduleWakeupInput } from "./cron-types.ts";
 import { TeamsService } from "./teams-service.ts";
 import type { TeamEvent, TeamMessageType, TeamRecord } from "./team-types.ts";
-import { WorkflowService } from "./workflow-service.ts";
+import { WorkflowService, type WorkflowAgentStepResult } from "./workflow-service.ts";
 import { RemoteJobsService } from "./remote-jobs.ts";
 import type { RemoteJobRecord } from "./remote-job-types.ts";
 import { createKaggleRemoteJobQuery } from "./kaggle-remote-jobs.ts";
@@ -524,6 +524,8 @@ export class DesktopService {
 	private remoteJobs: RemoteJobsService;
 	private remoteJobListeners = new Set<(job: RemoteJobRecord | undefined, previous?: RemoteJobRecord) => void>();
 	private waiters = new TaskWaiters();
+	// Workflow accounting still needs child settlement after other waiters are released on shutdown.
+	private workflowWaiters = new TaskWaiters();
 	/** Workflow steps waiting for a free subagent slot; woken on every task status change. */
 	private slotWaiters = new Set<() => void>();
 	/** Slots claimed by workflow steps whose task is not yet in the store, per parent conversation. */
@@ -803,24 +805,7 @@ export class DesktopService {
 					// The task is now in the store and counts toward the cap by its own status.
 					releaseSlot();
 					req.onTaskStarted?.(task.id);
-					const finished = await this.waitTaskSettled(
-						task.id,
-						(t) => !["queued", "running", "waiting_for_input"].includes(t.status),
-						signal,
-					);
-					if (!finished) throw new Error(`Workflow task ${task.id} disappeared`);
-					if (finished.status === "failed" || finished.status === "cancelled" || finished.status === "interrupted") {
-						throw new Error(finished.error || `Workflow child task ended with status ${finished.status}`);
-					}
-					const output = finished.result?.text ?? "";
-					return {
-						taskId: finished.id,
-						worktreeId: finished.worktreeId,
-						workingDirectory: finished.workingDirectory,
-						output,
-						...(finished.structuredOutput !== undefined ? { structuredOutput: finished.structuredOutput } : {}),
-						...(finished.stats ? { usage: { totalTokens: finished.stats.tokens.total, cost: finished.stats.cost } } : {}),
-					};
+					return await this.waitWorkflowStep(task.id, task.turn);
 					} finally {
 						releaseSlot();
 					}
@@ -831,20 +816,7 @@ export class DesktopService {
 					delete existing.structuredOutput;
 					const expectedTurn = (existing.turn ?? 1) + 1;
 					await this.resumeTask(taskId, feedback, { source: "model", background: true });
-					const finished = await this.waitTaskSettled(
-						taskId,
-						(t) => (t.turn ?? 1) >= expectedTurn && !["queued", "running", "waiting_for_input"].includes(t.status),
-						signal,
-					);
-					if (!finished) throw new Error(`Workflow task ${taskId} disappeared`);
-					return {
-						taskId: finished.id,
-						worktreeId: finished.worktreeId,
-						workingDirectory: finished.workingDirectory,
-						output: finished.result?.text ?? "",
-						...(finished.structuredOutput !== undefined ? { structuredOutput: finished.structuredOutput } : {}),
-						...(finished.stats ? { usage: { totalTokens: finished.stats.tokens.total, cost: finished.stats.cost } } : {}),
-					};
+					return this.waitWorkflowStep(taskId, expectedTurn);
 				},
 			},
 		});
@@ -5847,19 +5819,19 @@ export class DesktopService {
 		return firstLine ? { message: firstLine, source: "model", stagedVersion: staged.version } : fallback("model_unavailable");
 	}
 
-	/** Wait until a task satisfies `predicate` with no overall deadline; `TaskWaiters.wait` with timeout 0 returns at once. */
-	private async waitTaskSettled(
-		id: string,
-		predicate: (task: DesktopTask) => boolean,
-		signal?: AbortSignal,
-	): Promise<DesktopTask | undefined> {
+	/** Once a workflow child exists, cancellation stops the child. Collect its final turn usage too. */
+	private async waitWorkflowStep(taskId: string, turn: number): Promise<WorkflowAgentStepResult> {
+		const settled = (task: DesktopTask) =>
+			task.turn >= turn && !["queued", "running", "waiting_for_input"].includes(task.status) &&
+			(!["cancelled", "interrupted"].includes(task.status) || this.childSettled(task));
 		const read = () => {
-			const item = this.store.tasks.find((t) => t.id === id);
+			const item = this.store.tasks.find(t => t.id === taskId);
 			return item && structuredClone(item);
 		};
 		for (;;) {
-			const task = await this.waiters.wait(id, read, predicate, signal, 60000);
-			if (!task || predicate(task) || this.closed) return task;
+			const task = await this.workflowWaiters.wait(taskId, read, settled, undefined, 60000);
+			if (!task) throw new Error(`Workflow task ${taskId} disappeared`);
+			if (settled(task)) return workflowStepResult(task);
 		}
 	}
 
@@ -7182,6 +7154,8 @@ export class DesktopService {
 			await this.cancelDialogs(runtime);
 			await runtime.agent.request({ type: "abort" });
 		} else if (runtime) {
+			// A finished workflow turn may still be reading its metrics from the live process.
+			if (task.workflowId) await runtime.settling;
 			await this.stopRuntime(runtime);
 		}
 		await this.persist();
@@ -7420,6 +7394,7 @@ export class DesktopService {
 		await this.monitors.close();
 		await this.cron.close();
 		await this.workflows.close();
+		this.workflowWaiters.close();
 		await this.terminals.dispose();
 		for (const task of this.store.tasks) {
 			if (["queued", "running", "waiting_for_input"].includes(task.status))
@@ -7511,6 +7486,7 @@ export class DesktopService {
 		for (const listener of this.taskListeners) listener({ type: "task_updated", task: structuredClone(task) });
 		void this.persist().catch(() => {});
 		this.waiters.notify(task.id);
+		if (task.workflowId) this.workflowWaiters.notify(task.id);
 		this.wakeSlotWaiters();
 		this.delegation.observeTask(task);
 		this.external?.pump();
@@ -7756,6 +7732,7 @@ export class DesktopService {
 			runtime.settling = undefined;
 			// A stopped child's partial output is recorded now; its parent may receive it.
 			const task = this.store.tasks.find((item) => item.conversationId === runtime.conversationId);
+			if (task?.workflowId) this.workflowWaiters.notify(task.id);
 			if (task?.parentConversationId && !["queued", "running", "waiting_for_input"].includes(task.status)) {
 				void this.monitors.stopForConversation([runtime.conversationId], "child_finished");
 			}
@@ -7837,6 +7814,7 @@ export class DesktopService {
 		await this.releaseRuntimeCost(runtime);
 		if (runtime.costLimitFile) await this.serializeCost(() => rm(runtime.costLimitFile!, { force: true }));
 		if (this.runtimes.get(runtime.conversationId) === runtime) this.runtimes.delete(runtime.conversationId);
+		if (stoppedTask?.workflowId) this.workflowWaiters.notify(stoppedTask.id);
 		if (endContext) this.fireSessionEnd(endContext);
 	}
 
@@ -8871,6 +8849,18 @@ export class DesktopService {
 			});
 		return this.persistence;
 	}
+}
+
+function workflowStepResult(task: DesktopTask): WorkflowAgentStepResult {
+	return {
+		taskId: task.id,
+		worktreeId: task.worktreeId,
+		workingDirectory: task.workingDirectory,
+		output: task.result?.text ?? "",
+		...(task.status !== "completed" ? { error: task.error || `Workflow child task ended with status ${task.status}` } : {}),
+		...(task.structuredOutput !== undefined ? { structuredOutput: task.structuredOutput } : {}),
+		...(task.stats ? { usage: { totalTokens: task.stats.tokens.total, cost: task.stats.cost } } : {}),
+	};
 }
 
 function inside(root: string, path: string): boolean {

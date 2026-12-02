@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { DesktopService } from "../src/backend.ts";
+import type { DesktopTask } from "../src/task-types.ts";
 import type { WorkflowRecord } from "../src/workflow-types.ts";
 import { createCoreFixture } from "./fixtures/core-fixture.ts";
 
@@ -72,6 +73,48 @@ test("a synchronous model workflow can run writable steps in its waiting parent'
 		assert.equal(finished.status, "completed", finished.error);
 		assert.equal(finished.result, "write-ok");
 		assert.equal(await readFile(join(fixture.project, "workflow-shared.txt"), "utf8"), "workflow-step-output\n");
+	});
+});
+
+test("desktop shutdown records a workflow child's metered turn before closing its process", { timeout: 18000 }, async t => {
+	await withScriptedWorkflow(false, async (service, fixture, conversationId) => {
+		const internals = service as unknown as { recordRunStats(runtime: unknown, task: DesktopTask): Promise<void> };
+		const record = internals.recordRunStats.bind(service);
+		const metering = Promise.withResolvers<DesktopTask>();
+		const release = Promise.withResolvers<void>();
+		const stopping = Promise.withResolvers<void>();
+		t.mock.method(internals, "recordRunStats", async (runtime: unknown, task: DesktopTask) => {
+			if (task.workflowId) {
+				metering.resolve(task);
+				await release.promise;
+			}
+			await record(runtime, task);
+		});
+		const unsubscribe = service.subscribeTasks(event => {
+			if (event.type === "task_updated" && event.task.workflowId && event.task.status === "cancelled") stopping.resolve();
+		});
+		let closing: Promise<void> | undefined;
+		try {
+			const workflow = await service.startWorkflow(conversationId, { script: 'return agent({ prompt: "check fixture", subagentType: "Explore" });' });
+			const task = await metering.promise;
+			closing = service.close();
+			// A failed run may already have released its waiters; either outcome must let cleanup proceed.
+			const terminal = new Promise<void>(resolveDone => service.subscribeWorkflows(({ workflow: wf }) => {
+				if (wf.id === workflow.id && wf.status !== "running") resolveDone();
+			}));
+			await Promise.race([stopping.promise, terminal]);
+			release.resolve();
+			await closing;
+			const stored = JSON.parse(await readFile(join(fixture.dataDir, "workflows", workflow.id + ".json"), "utf8")).workflow;
+			assert.equal(stored.status, "cancelled");
+			assert.ok(task.stats && task.stats.tokens.total > 0);
+			assert.equal(stored.budget.spentTokens, task.stats.tokens.total);
+			assert.equal(stored.budget.spentCost, task.stats.cost);
+		} finally {
+			unsubscribe();
+			release.resolve();
+			await closing;
+		}
 	});
 });
 
