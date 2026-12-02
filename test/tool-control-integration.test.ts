@@ -274,6 +274,27 @@ test("Esc on the parent leaves a background child running to completion", { time
 	} finally { await data.service.close(); await data.fixture.cleanup(); }
 });
 
+test("manual Bash holds a completed child's notification and releases it automatically", { timeout: 45000 }, async () => {
+	const data = await setup();
+	let shell: Promise<unknown> | undefined;
+	try {
+		await run(data.service, "PARENT_BACKGROUND", "BACKGROUND_LAUNCHED");
+		shell = data.service.command({ type: "bash", command: "while [ ! -f release-bash ]; do sleep 0.1; done" });
+		const held = await until(() => data.service.snapshot(), snapshot => snapshot.bashBusy && snapshot.pendingTaskNotifications === 1, "child result held during manual Bash");
+		assert.equal(notifications(held).length, 0);
+		await writeFile(join(data.project, "release-bash"), "");
+		await shell;
+		const delivered = await until(() => data.service.snapshot(), snapshot => assistant(snapshot, "BACKGROUND_HANDBACK_COMPLETE") &&
+			!snapshot.state?.isStreaming && !snapshot.pendingTaskNotifications, "automatic handback after manual Bash");
+		assert.equal(notifications(delivered).length, 1);
+	} finally {
+		await writeFile(join(data.project, "release-bash"), "");
+		await shell?.catch(() => {});
+		await data.service.close();
+		await data.fixture.cleanup();
+	}
+});
+
 test("a child that finishes while the parent streams survives Esc on the parent and is delivered once", { timeout: 60000 }, async () => {
 	const data = await setup();
 	try {

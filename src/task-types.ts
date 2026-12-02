@@ -99,6 +99,10 @@ export interface DesktopTask {
 	turn: number;
 	/** Turn whose background result has been delivered to the parent session. */
 	notifiedTurn?: number;
+	/** Earlier background turns still awaiting delivery to their parent. */
+	undelivered?: PendingTaskTurn[];
+	/** Total cost of earlier background turns whose usage was never sent to the parent. */
+	priorSilentCostUsd?: number;
 	/**
 	 * The parent must not be notified about this turn: the parent model stopped the child
 	 * itself (`model_stop`) or the user stopped the parent (`parent_abort`).
@@ -120,6 +124,8 @@ export interface DesktopTask {
 	/** Runtime-only sanitized view of open interactive requests; never written to disk. */
 	pendingApprovals?: TaskPendingApproval[];
 }
+
+export type PendingTaskTurn = Pick<DesktopTask, "turn" | "status" | "updatedAt" | "result" | "stats" | "error" | "stopReason">;
 
 export interface TaskStartInput {
 	project?: string;

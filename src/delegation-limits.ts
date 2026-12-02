@@ -47,6 +47,7 @@ export const PARENT_MESSAGE_PREFIX = "[Message from parent agent — not user in
 export const MAX_PENDING_MESSAGE = MAX_SEND_MESSAGE + 256;
 /** SendMessage tool call ids remembered per task to make a replayed call a no-op. */
 export const MAX_TURN_CALLS = 32;
+export const MAX_UNDELIVERED_TASK_TURNS = 8;
 /** A finished child's idle process is stopped after this long (it restarts on demand). */
 export const CHILD_RUNTIME_IDLE_MS = 60_000;
 /** How often idle child processes are reaped. */

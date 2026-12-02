@@ -465,6 +465,16 @@ test("outbox fields are validated and legacy finished records count as already d
 	assert.equal(dropped.length, 4);
 });
 
+test("archived notification turns keep only completed earlier runs and validated result fields", () => {
+	const ids = new Set(["parent", "pending"]);
+	const previous = { turn: 1, status: "completed", updatedAt: 2, result: { text: "first", truncated: false, readPaths: ["seed.txt", "../invalid"] } };
+	const restored = (undelivered: unknown[]) => validateTask(child("pending", "/project", { turn: 3, undelivered }), ids);
+	assert.deepEqual(restored([previous]).undelivered?.[0].result, { text: "first", truncated: false, readPaths: ["seed.txt"] });
+	for (const invalid of [[previous, previous], [{ ...previous, turn: 3 }], [{ ...previous, status: "running" }]]) {
+		assert.throws(() => restored(invalid), /undelivered/);
+	}
+});
+
 test("stored Agent names, usage and system prompt files are validated before they reach a child process", () => {
 	const ids = new Set(["parent", "c1"]);
 	const promptDir = "/data/agent-prompts";

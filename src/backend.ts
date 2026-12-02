@@ -72,7 +72,7 @@ import {
 import type { GitCheckpoint, GitCheckpointDiff, GitRestoreResult } from "./git-types.ts";
 import type { TerminalCreateInput, TerminalEvent, TerminalInfo, TerminalReplay } from "./terminal-types.ts";
 import type { WorktreeCreateInput, WorktreeInfo, WorktreeMergeResult, WorktreeRemoveOptions, WorktreeRemoveResult } from "./worktree-types.ts";
-import type { ChildApprovalRequest, DesktopTask, TaskEvent, TaskPendingApproval, TaskProgress, TaskProgressActivity, TaskSendInput, TaskSendResult, TaskStartInput, TaskStopReason } from "./task-types.ts";
+import type { ChildApprovalRequest, DesktopTask, PendingTaskTurn, TaskEvent, TaskPendingApproval, TaskProgress, TaskProgressActivity, TaskSendInput, TaskSendResult, TaskStartInput, TaskStopReason } from "./task-types.ts";
 import { sanitizeStoredTasks } from "./task-validation.ts";
 import {
 	CHILD_RUNTIME_IDLE_MS,
@@ -91,6 +91,7 @@ import {
 	MAX_TASK_READ_PATHS,
 	MAX_SEND_MESSAGE,
 	MAX_TURN_CALLS,
+	MAX_UNDELIVERED_TASK_TURNS,
 	PARENT_MESSAGE_PREFIX,
 	MAX_AGENT_SYSTEM_PROMPT,
 	isTaskReadPath,
@@ -529,6 +530,7 @@ export class DesktopService {
 	private reservedSlots = new Map<string, number>();
 	/** Consecutive delivery failures per outbox key; memory only, reset by a manual delivery. */
 	private notifyAttempts = new Map<string, number>();
+	private deferredNotificationOwners = new Set<string>();
 	private notifyTimers = new Map<string, NodeJS.Timeout>();
 	private notifyChains = new Map<string, Promise<void>>();
 	private notificationCounts = new Map<string, number>();
@@ -1024,10 +1026,15 @@ export class DesktopService {
 		const reserved = [...this.costReservations.values()]
 			.filter((reservation) => reservation.owner === owner)
 			.reduce((sum, reservation) => sum + reservation.amount, 0);
-		const undelivered = this.store.tasks.filter((task) => task.parentConversationId && task.runInBackground &&
-			this.rootConversationId(task.conversationId) === owner && !this.costReservations.has(task.id) &&
-			!["queued", "running", "waiting_for_input"].includes(task.status) && task.notifiedTurn !== (task.turn ?? 1))
-			.reduce((sum, task) => sum + finiteCount(task.stats?.cost), 0);
+		let undelivered = 0;
+		for (const task of this.store.tasks) {
+			if (!task.parentConversationId || this.rootConversationId(task.conversationId) !== owner) continue;
+			undelivered += task.priorSilentCostUsd ?? 0;
+			for (const previous of task.undelivered ?? []) undelivered += finiteCount(previous.stats?.cost);
+			if (task.runInBackground && !this.costReservations.has(task.id) &&
+				!["queued", "running", "waiting_for_input"].includes(task.status) && task.notifiedTurn !== task.turn)
+				undelivered += finiteCount(task.stats?.cost);
+		}
 		return Math.max(0, cap - reserved - undelivered - this.external.measuredCostUsd(owner));
 	}
 
@@ -4006,6 +4013,7 @@ export class DesktopService {
 				runtime.bashBusy = false;
 				runtime.settling = this.finishRuntime(runtime, false);
 				await runtime.settling;
+				this.onConversationSettled(active.id);
 			}
 		}
 		if (command.type === "set_auto_retry") {
@@ -6388,16 +6396,18 @@ export class DesktopService {
 		if (!conversation || !(await this.projectAvailable(conversation))) return "unavailable";
 		const task = this.store.tasks.find((item) => item.conversationId === conversationId && item.parentConversationId);
 		if (task && (task.quarantined || ["cancelled", "failed", "interrupted"].includes(task.status))) return "unavailable";
-		if (task && (["queued", "running", "waiting_for_input"].includes(task.status) || this.piOutboxItem(task))) return "deferred";
+		if (task && (["queued", "running", "waiting_for_input"].includes(task.status) || task.undelivered?.length || this.piOutboxItem(task))) return "deferred";
 		try { this.assertPathAvailable(conversation.project, conversation.id); } catch { return "deferred"; }
 		const runtime = await this.ensureRuntime(conversation).catch(() => undefined);
 		if (!runtime) return "unavailable";
 		if (runtime.busy || runtime.state?.isStreaming || runtime.stopping) return "deferred";
-		const prior = task ? { turn: task.turn, stats: task.stats, baseline: task.statsAtTurnStart } : undefined;
+		const prior = task ? { turn: task.turn, stats: task.stats, baseline: task.statsAtTurnStart, silentCost: task.priorSilentCostUsd } : undefined;
 		let disposition: NotificationDisposition | "unavailable" = "unavailable";
 		try {
 			if (task) {
+				const silentCost = this.silentCostThroughTurn(task);
 				await this.prepareTaskUsage(runtime, task);
+				task.priorSilentCostUsd = silentCost;
 				task.turn = (task.turn ?? 1) + 1;
 			}
 			disposition = await this.deliverToConversation(conversationId, { ...params, idleOnly: true });
@@ -6407,6 +6417,7 @@ export class DesktopService {
 				task.turn = prior.turn;
 				task.stats = prior.stats;
 				task.statsAtTurnStart = prior.baseline;
+				task.priorSilentCostUsd = prior.silentCost;
 				await this.releaseRuntimeCost(runtime);
 			}
 		}
@@ -6715,26 +6726,30 @@ export class DesktopService {
 		// A stopped child records its partial output only once its run has settled; deliver
 		// after that, so the parent receives what the child did instead of an empty result.
 		if (["cancelled", "interrupted"].includes(task.status) && !this.childSettled(task)) return undefined;
+		return this.formatPiOutboxItem(task, task);
+	}
+	private formatPiOutboxItem(task: DesktopTask, outcome: PendingTaskTurn): OutboxItem {
+		const { turn, status, result, stats, error, stopReason, updatedAt } = outcome;
 		const { content, details } = formatTaskNotification({
 			taskId: task.id,
 			toolUseId: task.parentToolCallId,
-			status: notificationStatus(task),
+			status: notificationStatus(outcome),
 			description: task.title,
 			subagentType: task.subagentType,
 			turn,
-			result: task.result?.text ?? "",
-			readPaths: task.result?.readPaths,
-			truncated: task.result?.truncated,
-			partial: task.status === "completed" && task.result?.partial,
-			error: task.error,
-			stopReason: task.stopReason,
-			durationMs: task.stats?.durationMs ?? task.updatedAt - task.createdAt,
-			...(task.stats ? { totalTokens: task.stats.tokens.total, toolUses: task.stats.toolUses } : {}),
+			result: result?.text ?? "",
+			readPaths: result?.readPaths,
+			truncated: result?.truncated,
+			partial: status === "completed" && result?.partial,
+			error,
+			stopReason,
+			durationMs: stats?.durationMs ?? updatedAt - task.createdAt,
+			...(stats ? { totalTokens: stats.tokens.total, toolUses: stats.toolUses } : {}),
 		});
-		const usage: NotificationUsage | undefined = task.stats
-			? { provider: task.stats.model?.provider ?? "desktop", model: task.stats.model?.id ?? "subagent", usage: runToolUsage(task.stats) }
+		const usage: NotificationUsage | undefined = stats
+			? { provider: stats.model?.provider ?? "desktop", model: stats.model?.id ?? "subagent", usage: runToolUsage(stats) }
 			: undefined;
-		return { key: `${task.id}:${turn}`, source: "pi", taskId: task.id, turn, content, details, updatedAt: task.updatedAt, ...(usage ? { usage } : {}) };
+		return { key: `${task.id}:${turn}`, source: "pi", taskId: task.id, turn, content, details, updatedAt, ...(usage ? { usage } : {}) };
 	}
 	/** Whether a stopped child's own runtime has finished recording its result. */
 	private childSettled(task: DesktopTask): boolean {
@@ -6764,16 +6779,28 @@ export class DesktopService {
 	}
 	/** Every undelivered background result of a parent, oldest first; derived from task records only. */
 	private outbox(owner: string): OutboxItem[] {
-		const items = this.store.tasks.filter((task) => task.parentConversationId === owner).flatMap((task) => this.piOutboxItem(task) ?? []);
+		const items: OutboxItem[] = [];
+		for (const task of this.store.tasks) {
+			if (task.parentConversationId !== owner) continue;
+			for (const prior of task.undelivered ?? []) items.push(this.formatPiOutboxItem(task, prior));
+			const current = this.piOutboxItem(task);
+			if (current) items.push(current);
+		}
 		for (const pending of this.external.pendingNotifications(owner)) items.push(this.externalOutboxItem(pending));
 		return items.sort((left, right) => left.updatedAt - right.updatedAt);
 	}
-	/** Results the parent holds without delivery: queued for its next turn, failed, or without a live runtime. */
+	/** Include live results blocked by a command or another run until delivery is acknowledged. */
 	private heldNotificationCount(owner: string): number {
-		const items = this.outbox(owner);
-		const runtime = this.runtimes.get(owner);
-		if (!runtime || runtime.engineStatus !== "ready" || runtime.stopping) return items.length;
-		return items.filter((item) => runtime.queuedNotifications?.has(item.key) || (this.notifyAttempts.get(item.key) ?? 0) >= MAX_NOTIFY_ATTEMPTS).length;
+		return this.outbox(owner).length;
+	}
+	private onConversationSettled(owner: string): void {
+		if (this.closed) return;
+		void this.flushNotifications(owner, "settled");
+		// A shared directory can have blocked a different parent's delivery.
+		for (const deferred of this.deferredNotificationOwners)
+			if (deferred !== owner) void this.flushNotifications(deferred, "auto");
+		this.monitors.onConversationSettled(owner);
+		this.cron.onConversationSettled(owner);
 	}
 	private emitNotificationCount(owner: string): void {
 		const pending = this.heldNotificationCount(owner);
@@ -6789,8 +6816,12 @@ export class DesktopService {
 			return;
 		}
 		const task = this.store.tasks.find((entry) => entry.id === item.taskId);
-		if (!task || (task.turn ?? 1) !== item.turn) return;
-		task.notifiedTurn = item.turn;
+		if (!task) return;
+		if (task.turn === item.turn) task.notifiedTurn = item.turn;
+		else if (task.undelivered?.some((prior) => prior.turn === item.turn)) {
+			task.undelivered = task.undelivered.filter((prior) => prior.turn !== item.turn);
+			if (!task.undelivered.length) delete task.undelivered;
+		} else return;
 		task.revision = (task.revision ?? 0) + 1;
 		for (const listener of this.taskListeners) listener({ type: "task_updated", task: structuredClone(task) });
 		await this.persist();
@@ -6816,6 +6847,7 @@ export class DesktopService {
 		return next;
 	}
 	private async flushOutbox(owner: string, mode: FlushMode): Promise<void> {
+		this.deferredNotificationOwners.delete(owner);
 		if (this.closed) return;
 		let runtime = this.runtimes.get(owner);
 		if (runtime?.settling) await runtime.settling.catch(() => {});
@@ -6845,7 +6877,7 @@ export class DesktopService {
 					queued.set(item.key, item);
 					this.notifyAttempts.delete(item.key);
 				} else if (delivery === "deferred") {
-					// The parent is mid-run; the flush after its settlement sends this result.
+					this.deferredNotificationOwners.add(owner);
 					this.notifyAttempts.delete(item.key);
 				} else {
 					if (delivery === "sent") started = true;
@@ -6937,6 +6969,13 @@ export class DesktopService {
 		return this.heldNotificationCount(this.conversation(conversationId).id);
 	}
 
+	/** Roll the completed silent turn into the budget exactly when its turn number advances. */
+	private silentCostThroughTurn(task: DesktopTask): number | undefined {
+		if (!task.parentConversationId || !task.runInBackground || !task.notifySuppressed || task.notifiedTurn === task.turn)
+			return task.priorSilentCostUsd;
+		return (task.priorSilentCostUsd ?? 0) + finiteCount(task.stats?.cost);
+	}
+
 	/**
 	 * The user's "立即交付": deliver every held background result of this conversation
 	 * now and start a run for them. Starting the runtime here is an explicit user action.
@@ -7010,6 +7049,13 @@ export class DesktopService {
 			const runtime = this.runtimes.get(task.conversationId);
 			if (runtime?.settling) await runtime.settling.catch(() => {});
 			if (runtime && (runtime.busy || runtime.bashBusy || runtime.state?.isStreaming)) throw new Error("此任务的会话仍在运行，请稍后再发送。");
+			if (this.piOutboxItem(task)) {
+				if ((task.undelivered?.length ?? 0) >= MAX_UNDELIVERED_TASK_TURNS)
+					throw new Error("请先将待交付的后台结果送达父会话，再继续任务。");
+				const { turn, status, updatedAt, result, stats, error, stopReason } = task;
+				(task.undelivered ??= []).push({ turn, status, updatedAt, result, stats, error, stopReason });
+			}
+			task.priorSilentCostUsd = this.silentCostThroughTurn(task);
 			task.turn = (task.turn ?? 1) + 1;
 			task.pendingMessage = text;
 			delete task.result;
@@ -8589,9 +8635,7 @@ export class DesktopService {
 				this.emit({ conversationId, event, turn });
 				// A live parent receives results that could not be delivered during its run,
 				// including results whose automatic retries were exhausted.
-				void this.flushNotifications(conversationId, "settled");
-				this.monitors.onConversationSettled(conversationId);
-				this.cron.onConversationSettled(conversationId);
+				this.onConversationSettled(conversationId);
 			});
 			return;
 		}

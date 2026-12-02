@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { access, cp, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { access, cp, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, before, test } from "node:test";
@@ -8,6 +8,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { DesktopService, type ServiceOptions } from "../src/backend.ts";
+import type { CronService } from "../src/cron-service.ts";
+import type { CronJobRecord } from "../src/cron-types.ts";
 import type { DesktopTask, Message, Snapshot } from "../src/shared.ts";
 import { createCoreFixture } from "./fixtures/core-fixture.ts";
 import { buildPtyHelper } from "../scripts/build-pty.mjs";
@@ -84,6 +86,105 @@ async function say(service: DesktopService, message: string, marker: string): Pr
 const child = async (service: DesktopService, name: string): Promise<DesktopTask> =>
 	(await service.listTasks()).find((task) => task.name === name)!;
 const runtimes = (service: DesktopService) => (service as unknown as { runtimes: Map<string, unknown> }).runtimes;
+
+test("cloned and forked user sessions own the children started by their tool hosts", { timeout: 90000 }, async () => {
+	const { service, parentId, fixture } = await setup();
+	try {
+		await say(service, "PARENT_TOOLS_PROBE", "PARENT_TOOLS");
+		await say(service, "PARENT_TOOLS_PROBE before fork", "PARENT_TOOLS");
+		const { entries } = await service.sessionEntries({ conversationId: parentId });
+		const selected = entries.findLast((entry) => entry.type === "message" && entry.message.role === "user")!;
+		const copy = await service.cloneSession({ conversationId: parentId });
+		assert.ok(copy.conversation);
+		const job = await service.runLoopCommand(copy.conversation.id, "1m clone wakeup");
+		const { cron } = service as unknown as { cron: Pick<CronService, "processDue"> & { jobs: Map<string, CronJobRecord> } };
+		cron.jobs.get(job.id)!.nextRunAt = Date.now() - 1;
+		await cron.processDue();
+		assert.equal((await service.listCron(copy.conversation.id)).find((item) => item.id === job.id)?.runCount, 1);
+		await until(() => service.snapshot(), (snapshot) => !snapshot.state?.isStreaming &&
+			Boolean(assistantText(snapshot.messages, "clone wakeup")), "clone wakeup completed");
+		assert.match(await say(service, "PARENT_START clone fg", "PARENT_STARTED"), /CHILD_REMEMBERED clone/);
+		const fork = await service.forkSession({ conversationId: parentId, entryId: selected.id });
+		assert.ok(fork.conversation);
+		assert.match(await say(service, "PARENT_START fork fg", "PARENT_STARTED"), /CHILD_REMEMBERED fork/);
+		const tasks = await service.listTasks();
+		const owners = tasks.map((task) => task.parentConversationId);
+		assert.deepEqual(owners.sort(), [copy.conversation.id, fork.conversation.id].sort());
+		await assert.rejects(service.runLoopCommand(tasks[0].id, "1m child wakeup"), /disabled for subagents/);
+		await assert.rejects(service.createCron(tasks[0].id, { interval_seconds: 60, prompt: "child wakeup" }), /disabled for subagents/);
+	} finally { await service.close(); await fixture.cleanup(); }
+});
+
+test("a parent can submit a prompt beside a shared read-only background child", { timeout: 90000 }, async () => {
+	const { service, project, fixture } = await setup();
+	try {
+		await say(service, "PARENT_READ_SLOW parallel", "PARENT_STARTED");
+		const reader = await until(() => child(service, "slowmemo"), (task) => task?.status === "running", "background reader");
+		assert.equal(reader.readOnly, true);
+		assert.equal(reader.workingDirectory, project);
+		assert.match(await say(service, "PARENT_TOOLS_PROBE", "PARENT_TOOLS"), /agent:yes/);
+		assert.equal((await child(service, "slowmemo")).status, "running");
+	} finally { await service.close(); await fixture.cleanup(); }
+});
+
+test("earlier undelivered background turns survive another resume and an app restart", { timeout: 90000 }, async () => {
+	const data = await setup();
+	let current = data.service;
+	try {
+		await say(current, "PARENT_START remembered fg", "PARENT_STARTED");
+		const task = await child(current, "memo");
+		await current.newConversation();
+		assert.ok(!runtimes(current).has(data.parentId));
+		for (const turn of [2, 3]) {
+			await current.sendToTask({ taskId: task.id, message: "CHILD_RECALL", notifyParent: true });
+			await until(() => child(current, "memo"), (next) => next.turn === turn && next.status === "completed", `turn ${turn} finished`);
+		}
+		await current.close();
+		current = new DesktopService({ ...data.options, initialProject: undefined });
+		await current.initialize();
+		await current.selectConversation(data.parentId);
+		await current.deliverTaskNotifications(data.parentId);
+		const received = await until(() => current.snapshot(), (value) => notifications(value, task.id).length === 2, "both turns delivered");
+		assert.deepEqual(notifications(received, task.id).map((item) => item.turn), [2, 3]);
+		const results = received.messages.filter((m) => "customType" in m && m.customType === "desktop_task_notification").map(content);
+		assert.match(results[0], /CHILD_RECALLED remembered prefix:no turns:2/);
+		assert.match(results[1], /CHILD_RECALLED remembered prefix:no turns:3/);
+		await until(() => child(current, "memo"), (next) => next.notifiedTurn === 3 && !next.undelivered?.length, "both acknowledgments");
+	} finally { await current.close(); await data.fixture.cleanup(); }
+});
+
+test("the root budget retains silent child turns across restart and counts a reported turn once", { timeout: 90000 }, async () => {
+	const data = await setup();
+	let current = data.service;
+	// The root permission extension enforces this limit against the root's native session spend.
+	async function remaining() {
+		const caps = (await readdir(data.fixture.dataDir)).filter(name => name.startsWith(`cost-${data.parentId}-`));
+		assert.equal(caps.length, 1);
+		return Number(await readFile(join(data.fixture.dataDir, caps[0]), "utf8")) - ((await current.snapshot()).stats?.cost ?? 0);
+	}
+	try {
+		await current.saveSettings({ permission: "auto", theme: "light", maxCostUsd: 5 });
+		await say(current, "PARENT_START remembered fg", "PARENT_STARTED");
+		const task = await child(current, "memo");
+		for (const turn of [2, 3, 4, 5]) {
+			const notifyParent = turn === 4;
+			await current.sendToTask({ taskId: task.id, message: "CHILD_RECALL_METERED", notifyParent });
+			await until(() => child(current, "memo"), t => t.turn === turn && t.status === "completed" &&
+				(!notifyParent || t.notifiedTurn === turn), `metered turn ${turn} finished`);
+			const expected = 5 - 0.25 * (turn - 1);
+			await until(remaining, amount => amount === expected, `remaining root budget ${expected}`);
+			// At turn 2 the stored task still has the legacy shape (no earlier silent cost).
+			// At turn 3 it has both a prior total and current stats.
+			if (turn === 2 || turn === 3) {
+				await current.close();
+				current = new DesktopService({ ...data.options, initialProject: undefined });
+				await current.initialize();
+				assert.equal(await remaining(), expected);
+			}
+		}
+		assert.deepEqual(notifications(await current.snapshot(), task.id).map(n => n.turn), [4]);
+	} finally { await current.close(); await data.fixture.cleanup(); }
+});
 
 test("SendMessage continues a finished child with its history, after its process was reaped, and notifies each background turn once", { timeout: 90000 }, async () => {
 	const data = await setup();

@@ -1,6 +1,6 @@
 // Local scripted model only. Pi and desktop delegation execute the real tools and subprocesses.
 // Branches read the whole context, because SendMessage adds later user messages to a child.
-import { fauxProvider, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, fauxProvider, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 
 const options = {
 	provider: "resume-test", api: "resume-test-api",
@@ -68,9 +68,10 @@ export default function resumeFixture(pi) {
 				const declared = new Set((context.tools ?? []).map((item) => item.name));
 				for (const message of context.messages) for (const item of message.toolsAdded ?? []) declared.add(item.name);
 				response = fauxAssistantMessage(`PARENT_TOOLS sendmessage:${declared.has("SendMessage") ? "yes" : "no"} agentsend:${declared.has("AgentSend") ? "yes" : "no"} agent:${declared.has("Agent") ? "yes" : "no"}`);
-			} else if (text.startsWith("PARENT_START_SLOW ")) {
+			} else if (text.startsWith("PARENT_START_SLOW ") || text.startsWith("PARENT_READ_SLOW ")) {
 				response = results.length === 0
-					? tool("Agent", { description: "Remember a token slowly", prompt: `CHILD_SLOW_REMEMBER ${text.split(/\s+/)[1]}`, name: "slowmemo", run_in_background: true })
+					? tool("Agent", { description: "Remember a token slowly", prompt: `CHILD_SLOW_REMEMBER ${text.split(/\s+/)[1]}`, name: "slowmemo", run_in_background: true,
+						...(text.startsWith("PARENT_READ_SLOW ") ? { subagent_type: "Explore" } : {}) })
 					: fauxAssistantMessage("PARENT_STARTED " + resultText(results[0]));
 			} else if (text.startsWith("PARENT_STEER_START")) {
 				response = results.length === 0
@@ -100,7 +101,17 @@ export default function resumeFixture(pi) {
 				response = fauxAssistantMessage(`CHILD_REMEMBERED ${text.split(/\s+/)[1]}`);
 			} else response = fauxAssistantMessage("UNEXPECTED_PROMPT " + text.slice(0, 200));
 			faux.setResponses([response]);
-			return faux.provider.streamSimple(model, context, streamOptions);
+			const source = faux.provider.streamSimple(model, context, streamOptions);
+			if (!text.includes("CHILD_RECALL_METERED")) return source;
+			const metered = createAssistantMessageEventStream();
+			void (async () => {
+				for await (const event of source) {
+					if (event.type === "done") event.message.usage.cost = { input: 0.25, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.25 };
+					metered.push(event);
+				}
+				metered.end(await source.result());
+			})();
+			return metered;
 		},
 	});
 }

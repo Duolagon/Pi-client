@@ -10,6 +10,7 @@ import {
 	MAX_PENDING_MESSAGE,
 	MAX_TASK_ERROR,
 	MAX_TURN_CALLS,
+	MAX_UNDELIVERED_TASK_TURNS,
 	MAX_TASK_MESSAGE,
 	MAX_TASK_READ_PATHS,
 	MAX_TASK_TITLE,
@@ -134,6 +135,22 @@ function statsBaseline(value: unknown): TaskStatsBaseline | undefined {
 	} catch { return undefined; }
 }
 
+function taskResult(value: unknown): DesktopTask["result"] {
+	const result = value as Fields;
+	if (!result || typeof result !== "object" || Array.isArray(result) ||
+		Object.keys(result).some((key) => !["text", "truncated", "partial", "readPaths"].includes(key)) ||
+		typeof result.text !== "string" || typeof result.truncated !== "boolean" ||
+		(result.partial !== undefined && typeof result.partial !== "boolean")) return undefined;
+	const resultText = displayText(result.text, MAX_AGENT_OUTPUT) ?? "";
+	const readPaths = Array.isArray(result.readPaths)
+		? [...new Set(result.readPaths.slice(0, MAX_TASK_READ_PATHS).filter(isTaskReadPath))] : [];
+	return {
+		text: resultText, truncated: result.truncated || resultText.length !== result.text.length,
+		...(result.partial === undefined ? {} : { partial: result.partial }),
+		...(readPaths.length ? { readPaths } : {}),
+	};
+}
+
 /**
  * Validate one persisted task field by field and rebuild it from known fields only.
  * Disk metadata is a trust boundary: tool names and maxTurns flow into Pi CLI
@@ -223,27 +240,8 @@ export function validateTask(value: unknown, conversationIds: ReadonlySet<string
 		task.permissionMode = input.permissionMode as DesktopTask["permissionMode"];
 	}
 	if (input.maxTurns !== undefined) task.maxTurns = integer(input.maxTurns, "maxTurns", 1, MAX_AGENT_TURNS);
-	if (input.result !== undefined) {
-		// A stored result is untrusted display data; an over-long one is cut and marked truncated.
-		const result = input.result as Fields;
-		if (
-			result && typeof result === "object" && !Array.isArray(result) &&
-			Object.keys(result).every((key) => ["text", "truncated", "partial", "readPaths"].includes(key)) &&
-			typeof result.text === "string" && typeof result.truncated === "boolean" &&
-			(result.partial === undefined || typeof result.partial === "boolean")
-		) {
-			const resultText = displayText(result.text, MAX_AGENT_OUTPUT) ?? "";
-			const readPaths = Array.isArray(result.readPaths)
-				? [...new Set(result.readPaths.slice(0, MAX_TASK_READ_PATHS).filter(isTaskReadPath))]
-				: [];
-			task.result = {
-				text: resultText,
-				truncated: result.truncated || resultText.length !== result.text.length,
-				...(result.partial === undefined ? {} : { partial: result.partial }),
-				...(readPaths.length ? { readPaths } : {}),
-			};
-		}
-	}
+	const result = taskResult(input.result);
+	if (result) task.result = result;
 	const stats = input.stats === undefined ? undefined : runStats(input.stats);
 	if (stats) task.stats = stats;
 	const baseline = input.statsAtTurnStart === undefined ? undefined : statsBaseline(input.statsAtTurnStart);
@@ -259,7 +257,27 @@ export function validateTask(value: unknown, conversationIds: ReadonlySet<string
 	} else task.turn = integer(input.turn, "turn", 1, MAX_TASK_TURN);
 	if (input.notifiedTurn !== undefined && task.notifiedTurn === undefined)
 		task.notifiedTurn = integer(input.notifiedTurn, "notifiedTurn", 1, task.turn);
+	if (input.undelivered !== undefined) {
+		if (!task.parentConversationId || !Array.isArray(input.undelivered) || input.undelivered.length > MAX_UNDELIVERED_TASK_TURNS)
+			fail("undelivered");
+		const seen = new Set<number>();
+		task.undelivered = input.undelivered.map((value: unknown) => {
+			const item = record(value, "undelivered");
+			const turn = integer(item.turn, "undelivered.turn", 1, task.turn - 1);
+			const status = item.status as DesktopTask["status"];
+			if (seen.has(turn) || turn === task.notifiedTurn || !taskStatuses.includes(status) || activeStatuses.has(status)) fail("undelivered");
+			seen.add(turn);
+			const stopReason = item.stopReason as DesktopTask["stopReason"];
+			if (stopReason !== undefined && !taskStopReasons.includes(stopReason)) fail("undelivered.stopReason");
+			return { turn, status, updatedAt: finite(item.updatedAt, "undelivered.updatedAt"), stopReason,
+				result: taskResult(item.result), stats: runStats(item.stats), error: displayText(item.error, MAX_TASK_ERROR) };
+		});
+	}
 	if (input.notifySuppressed !== undefined) task.notifySuppressed = bool(input.notifySuppressed, "notifySuppressed");
+	if (input.priorSilentCostUsd !== undefined) {
+		if (!task.parentConversationId) fail("priorSilentCostUsd");
+		task.priorSilentCostUsd = finite(input.priorSilentCostUsd, "priorSilentCostUsd");
+	}
 	// A resumed run's message becomes a user message of the child; a malformed one is dropped
 	// (the run then has nothing to send and fails visibly) instead of being repaired.
 	if (input.pendingMessage !== undefined) {
