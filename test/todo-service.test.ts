@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import fs, { mkdtemp, realpath, rm } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -90,6 +91,38 @@ test("TodoService enforces root isolation and Todo* desktop input validation", a
 		assert.throws(() => validateDesktopToolInput("TodoUpdate", { id: "1", status: "unknown" }), /Invalid todo status/);
 		assert.throws(() => validateDesktopToolInput("TodoGet", { id: "1", extra: true }), /Unknown tool input field/);
 	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("two conversations can create their first todo concurrently in an empty data directory", { timeout: 5000 }, async (t) => {
+	const dir = await realpath(await mkdtemp(join(tmpdir(), "pi-todo-concurrent-")));
+	const target = join(dir, "todos");
+	const mkdir = fs.mkdir;
+	const ready = Promise.withResolvers<void>();
+	let attempts = 0;
+	const mock = t.mock.method(fs, "mkdir", async (...args: Parameters<typeof fs.mkdir>) => {
+		if (args[0] === target) {
+			// Both writers must observe the missing directory before either can create it.
+			if (++attempts === 2) ready.resolve();
+			await ready.promise;
+		}
+		return mkdir(...args);
+	});
+	syncBuiltinESMExports();
+	try {
+		const service = new TodoService({ dataDir: () => dir });
+		const roots = ["conv-a", "conv-b"];
+		const results = await Promise.allSettled(roots.map(root =>
+			service.create(root, { subject: root, description: "first todo" })));
+		assert.equal(attempts, 2);
+		assert.deepEqual(results.map(result => result.status), ["fulfilled", "fulfilled"]);
+		const reopened = new TodoService({ dataDir: () => dir });
+		for (const root of roots)
+			assert.deepEqual((await reopened.list(root)).map(todo => [todo.id, todo.subject]), [["1", root]]);
+	} finally {
+		mock.mock.restore();
+		syncBuiltinESMExports();
 		await rm(dir, { recursive: true, force: true });
 	}
 });

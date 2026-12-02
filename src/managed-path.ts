@@ -40,7 +40,10 @@ export async function managedDirectory(
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 			if (!create) return undefined;
-			await mkdir(next, { mode: 0o700 });
+			// Concurrent writers can both observe ENOENT. Validate the winning entry below.
+			await mkdir(next, { mode: 0o700 }).catch((mkdirError: NodeJS.ErrnoException) => {
+				if (mkdirError.code !== "EEXIST") throw mkdirError;
+			});
 			info = await lstat(next);
 		}
 		if (info.isSymbolicLink()) throw new Error("配置目录不能是符号链接。");
