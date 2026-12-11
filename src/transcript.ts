@@ -128,6 +128,7 @@ export function applyEvent(state: Transcript, event: DesktopEvent["event"]): Tra
 		};
 	}
 	if (event.type === "tool_execution_update") {
+		const previous = state.tools[event.toolCallId];
 		return {
 			...state,
 			tools: {
@@ -142,6 +143,7 @@ export function applyEvent(state: Transcript, event: DesktopEvent["event"]): Tra
 						.map((block) => block.text)
 						.join("\n"),
 					status: "running",
+					startedAt: previous?.startedAt ?? Date.now(),
 				},
 			},
 		};

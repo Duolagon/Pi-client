@@ -7,7 +7,15 @@ function open(): Promise<IDBDatabase> {
 	return database ??= new Promise<IDBDatabase>((resolve, reject) => {
 		const request = indexedDB.open("pi-composer", 1);
 		request.onupgradeneeded = () => request.result.createObjectStore(storeName);
-		request.onsuccess = () => resolve(request.result);
+		request.onsuccess = () => {
+			const db = request.result;
+			db.onclose = () => { database = undefined; };
+			db.onversionchange = () => {
+				database = undefined;
+				db.close();
+			};
+			resolve(db);
+		};
 		request.onerror = () => reject(request.error);
 	}).catch((error) => {
 		database = undefined;

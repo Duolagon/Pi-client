@@ -9,6 +9,36 @@ import { applyEvent, transcript, type Transcript } from "./messages.ts";
 type CompactionEnd = Extract<DesktopEvent["event"], { type: "compaction_end" }>;
 type CompactionCompletion = Pick<CompactionEnd, "reason"> & Pick<NonNullable<CompactionEnd["result"]>, "tokensBefore" | "estimatedTokensAfter">;
 
+function estimatePacketBytes(packet: DesktopEvent): number {
+	const ev = packet.event;
+	if (ev.type === "message_update") {
+		let chars = 256;
+		const ame = ev.assistantMessageEvent as {
+			delta?: string;
+			partial?: { content?: Array<{ text?: string; thinking?: string; partialJson?: string }> };
+		} | undefined;
+		if (Array.isArray(ame?.partial?.content)) {
+			for (const b of ame.partial.content) {
+				chars += (b.text?.length ?? 0) + (b.thinking?.length ?? 0) + (b.partialJson?.length ?? 0) + 64;
+			}
+		}
+		chars += ame?.delta?.length ?? 0;
+		return chars * 2;
+	}
+	if (ev.type === "tool_execution_update") {
+		const res = ev.partialResult as { content?: Array<{ text?: string }> } | undefined;
+		let chars = 256;
+		if (Array.isArray(res?.content)) {
+			for (const b of res.content) chars += (b.text?.length ?? 0) + 32;
+		}
+		return chars * 2;
+	}
+	if (ev.type === "bash_execution_update") {
+		return (128 + ev.delta.length) * 2;
+	}
+	return JSON.stringify(packet).length * 2;
+}
+
 export function useDesktop(api: DesktopAPI) {
 	const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
 	const [history, setHistory] = useState<Transcript>(() => transcript([]));
@@ -16,7 +46,50 @@ export function useDesktop(api: DesktopAPI) {
 	const [changing, setChanging] = useState(false);
 	const [bashBusy, setBashBusy] = useState(false);
 	const [terminalOutput, setTerminalOutput] = useState<Record<string, string>>({});
-	const appendTerminal = (id: string, delta: string) => setTerminalOutput((output) => ({ ...output, [id]: ((output[id] ?? "") + delta).slice(-200000) }));
+	const pendingTerminal = useRef(new Map<string, string>());
+	const terminalRaf = useRef<number | null>(null);
+	const flushTerminal = useCallback(() => {
+		if (terminalRaf.current !== null) {
+			cancelAnimationFrame(terminalRaf.current);
+			terminalRaf.current = null;
+		}
+		if (!pendingTerminal.current.size) return;
+		const entries = Array.from(pendingTerminal.current.entries());
+		pendingTerminal.current.clear();
+		setTerminalOutput((output) => {
+			const next = { ...output };
+			for (const [id, delta] of entries) {
+				next[id] = ((next[id] ?? "") + delta).slice(-200000);
+			}
+			return next;
+		});
+	}, []);
+	const appendTerminal = (id: string, delta: string, immediate = false) => {
+		pendingTerminal.current.set(id, (pendingTerminal.current.get(id) ?? "") + delta);
+		if (immediate) {
+			flushTerminal();
+			return;
+		}
+		if (terminalRaf.current === null) {
+			terminalRaf.current = requestAnimationFrame(flushTerminal);
+		}
+	};
+	const pendingHistoryEvents = useRef<DesktopEvent["event"][]>([]);
+	const historyRaf = useRef<number | null>(null);
+	const flushPendingHistory = useCallback(() => {
+		if (historyRaf.current !== null) {
+			cancelAnimationFrame(historyRaf.current);
+			historyRaf.current = null;
+		}
+		if (!pendingHistoryEvents.current.length) return;
+		const batch = pendingHistoryEvents.current;
+		pendingHistoryEvents.current = [];
+		setHistory((state) => {
+			let next = state;
+			for (const ev of batch) next = applyEvent(next, ev);
+			return next;
+		});
+	}, []);
 	const [error, setError] = useState("");
 	const [notice, setNotice] = useState("");
 	const [compactionCompletions, setCompactionCompletions] = useState<Record<string, CompactionCompletion>>({});
@@ -105,6 +178,12 @@ export function useDesktop(api: DesktopAPI) {
 			...previous,
 			[id]: currentPhase === "running" && previous[id] === "retrying" ? "retrying" : currentPhase,
 		}));
+		if (historyRaf.current !== null) {
+			cancelAnimationFrame(historyRaf.current);
+			historyRaf.current = null;
+		}
+		pendingHistoryEvents.current = [];
+		flushTerminal();
 		setBashBusy(Boolean(next.bashBusy));
 		setHistory(transcript(next.messages, next.liveTranscript));
 		setRunning(Boolean(next.state?.isStreaming || next.state?.isCompacting));
@@ -146,7 +225,7 @@ export function useDesktop(api: DesktopAPI) {
 	listener.current = (packet, replay = false) => {
 		const { conversationId, event, sequence, queuedPromptGroups, turn } = packet;
 		if (!replay && sequence !== undefined) {
-			const bytes = JSON.stringify(packet).length * 2;
+			const bytes = estimatePacketBytes(packet);
 			buffered.current.push({ packet, bytes });
 			bufferedBytes.current += bytes;
 			while (buffered.current.length > 512 || bufferedBytes.current > 4 * 1024 * 1024) {
@@ -190,6 +269,7 @@ export function useDesktop(api: DesktopAPI) {
 		}
 		if (turn) setSnapshot((previous) => previous?.active?.id === conversationId ? { ...previous, turn } : previous);
 		if (event.type === "desktop_error") {
+			flushPendingHistory();
 			fail(event.message);
 			setRunning(false);
 			setBashBusy(false);
@@ -197,6 +277,7 @@ export function useDesktop(api: DesktopAPI) {
 			return;
 		}
 		if (event.type === "extension_ui_request") {
+			flushPendingHistory();
 			if (["confirm", "select", "input", "editor"].includes(event.method))
 				setRequests((items) => (items.some((item) => item.id === event.id) ? items : [...items, event]));
 			else if (event.method === "notify") {
@@ -208,11 +289,13 @@ export function useDesktop(api: DesktopAPI) {
 		}
 		if (event.type === "agent_start" || event.type === "compaction_start") setRunning(true);
 		if (event.type === "agent_settled") {
+			flushPendingHistory();
 			setRunning(false);
 			setRequests([]);
 			void refresh();
 		}
 		if (event.type === "compaction_end") {
+			flushPendingHistory();
 			if (event.errorMessage) fail(event.errorMessage);
 			if (!event.willRetry) {
 				setRunning(false);
@@ -255,13 +338,34 @@ export function useDesktop(api: DesktopAPI) {
 					: previous,
 			);
 		if (event.type === "tool_execution_end") setRevision((value) => value + 1);
-			if (temporaryModelNotice(event)) void refresh();
-		setHistory((state) => applyEvent(state, event));
+		if (temporaryModelNotice(event)) void refresh();
+		if (replay) {
+			setHistory((state) => applyEvent(state, event));
+			return;
+		}
+		pendingHistoryEvents.current.push(event);
+		if (event.type === "message_update" || event.type === "tool_execution_update") {
+			if (historyRaf.current === null) {
+				historyRaf.current = requestAnimationFrame(flushPendingHistory);
+			}
+		} else {
+			flushPendingHistory();
+		}
 	};
 	useEffect(() => {
 		const unsubscribe = api.onEvent((packet) => listener.current(packet));
 		void refresh();
-		return unsubscribe;
+		return () => {
+			unsubscribe();
+			if (historyRaf.current !== null) {
+				cancelAnimationFrame(historyRaf.current);
+				historyRaf.current = null;
+			}
+			if (terminalRaf.current !== null) {
+				cancelAnimationFrame(terminalRaf.current);
+				terminalRaf.current = null;
+			}
+		};
 	}, [api, refresh]);
 	useEffect(() => {
 		if (!snapshot) return;
@@ -287,11 +391,13 @@ export function useDesktop(api: DesktopAPI) {
 				afterApply?.(next);
 			}
 		} catch (cause) {
-			fail(cause);
+			if (token === generation.current) fail(cause);
 		} finally {
-			selecting.current = false;
-			setChanging(false);
-			if (droppedThrough.current.size && activeId.current && droppedThrough.current.has(activeId.current)) void refresh();
+			if (token === generation.current) {
+				selecting.current = false;
+				setChanging(false);
+				if (droppedThrough.current.size && activeId.current && droppedThrough.current.has(activeId.current)) void refresh();
+			}
 		}
 	};
 	const command = async (value: Command) => {
@@ -349,10 +455,10 @@ export function useDesktop(api: DesktopAPI) {
 		if (!id) return;
 		setBashBusy(true);
 		setError("");
-		appendTerminal(id, `\n$ ${value}\n`);
+		appendTerminal(id, `\n$ ${value}\n`, true);
 		try {
 			const result = (await api.command({ type: "bash", command: value }, id)) as BashResult;
-			appendTerminal(id, `\n[退出码 ${result.exitCode ?? "—"}${result.cancelled ? "，已取消" : ""}]\n`);
+			appendTerminal(id, `\n[退出码 ${result.exitCode ?? "—"}${result.cancelled ? "，已取消" : ""}]\n`, true);
 			if (activeId.current === id) await refresh();
 		} catch (cause) {
 			if (activeId.current === id) fail(cause);
