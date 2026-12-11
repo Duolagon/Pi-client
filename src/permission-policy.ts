@@ -175,7 +175,7 @@ function agentTypeMatches(rule: PermissionRule, pattern: string, type: string | 
 
 export function validateRuntimePolicy(value: unknown): RuntimePermissionPolicy {
 	const record = object(value, "运行时权限配置");
-	keys(record, ["version", "mode", "dontAsk", "rules", "disabledTools", "allowedMcpServers", "project", "additionalDirs", "sandbox", "blockLocalCompute", "readScope"], "运行时权限配置");
+	keys(record, ["version", "mode", "dontAsk", "rules", "disabledTools", "allowedMcpServers", "project", "additionalDirs", "tempDirs", "sandbox", "blockLocalCompute", "readScope"], "运行时权限配置");
 	if (record.version !== 1 || !["ask", "acceptEdits", "auto", "read", "plan"].includes(record.mode as string))
 		throw new Error("运行时权限版本或模式无效。");
 	if (record.dontAsk !== undefined && typeof record.dontAsk !== "boolean")
@@ -205,15 +205,17 @@ export function validateRuntimePolicy(value: unknown): RuntimePermissionPolicy {
 	}
 	const project = text(record.project, "运行时项目目录");
 	if (!isAbsolute(project)) throw new Error("运行时项目目录必须为绝对路径。");
-	let additionalDirs: string[] | undefined;
-	if (record.additionalDirs !== undefined) {
-		if (!Array.isArray(record.additionalDirs)) throw new Error("运行时附加目录列表无效。");
-		additionalDirs = record.additionalDirs.map((item) => {
-			const path = text(item, "运行时附加目录");
-			if (!isAbsolute(path)) throw new Error("运行时附加目录必须为绝对路径。");
+	const absolutePaths = (value: unknown, label: string) => {
+		if (value === undefined) return undefined;
+		if (!Array.isArray(value)) throw new Error(`${label}列表无效。`);
+		return value.map((item) => {
+			const path = text(item, label);
+			if (!isAbsolute(path)) throw new Error(`${label}必须为绝对路径。`);
 			return path;
 		});
-	}
+	};
+	const additionalDirs = absolutePaths(record.additionalDirs, "运行时附加目录");
+	const tempDirs = absolutePaths(record.tempDirs, "运行时临时目录");
 	return {
 		version: 1,
 		mode: record.mode as RuntimePermissionPolicy["mode"],
@@ -223,6 +225,7 @@ export function validateRuntimePolicy(value: unknown): RuntimePermissionPolicy {
 		...(allowedMcpServers !== undefined ? { allowedMcpServers } : {}),
 		project,
 		...(additionalDirs !== undefined ? { additionalDirs } : {}),
+		...(tempDirs !== undefined ? { tempDirs } : {}),
 		...(record.sandbox !== undefined ? { sandbox: record.sandbox } : {}),
 		...(record.blockLocalCompute === true ? { blockLocalCompute: true } : {}),
 		...(record.readScope !== undefined ? { readScope: validateAgentScopePaths(record.readScope) } : {}),
@@ -626,6 +629,10 @@ export async function evaluatePermission(
 	const allowedRoots = [project, ...extraDirs];
 	const inAllowedRoots = (target: string) => allowedRoots.some((root) => contained(root, target));
 	const inExtraDirs = (target: string) => extraDirs.some((root) => contained(root, target));
+	const tempDirs = policy.sandbox && policy.tempDirs?.length
+		? await Promise.all(policy.tempDirs.map((dir) => canonicalPermissionPath(dir, project)))
+		: [];
+	const inWritableRoots = (target: string) => inAllowedRoots(target) || tempDirs.some((root) => contained(root, target) && target !== root);
 	if (policy.disabledTools.includes(call.toolName)) return { action: "deny", reason: "该工具已停用。" };
 	if (call.toolName === "ExitPlanMode" && policy.mode !== "plan")
 		return { action: "deny", reason: "请先进入计划模式，再提交计划。" };
@@ -702,8 +709,8 @@ export async function evaluatePermission(
 		const lexicalTarget = notebookPath ?? (rawPath === undefined ? project : resolve(project, nativeToolPath(rawPath)));
 		if (isProtectedFileToolPath(lexicalTarget, homedir()) || targets.some((target) => isProtectedFileToolPath(target, home)))
 			return { action: "deny", reason: "文件保护已拦截敏感凭据路径。", targets };
-		if (editTools.has(call.toolName) && !targets.every(inAllowedRoots))
-			return { action: "deny", reason: "文件工具只能写入当前工作区和附加目录。", targets };
+		if (editTools.has(call.toolName) && !targets.every(inWritableRoots))
+			return { action: "deny", reason: "文件工具只能写入当前工作区、附加目录和系统临时目录。", targets };
 	}
 	let writingPlanFile = false;
 	if (policy.mode === "plan") {
@@ -838,8 +845,8 @@ export async function evaluatePermission(
 			return result("allow", "Plan 模式：允许只读探索/规划子 Agent。");
 	}
 	if (policy.mode === "auto") return result("allow", "自动执行模式。");
-	if (policy.mode === "acceptEdits" && editTools.has(call.toolName) && targets.length && targets.every(inAllowedRoots))
-		return result("allow", "接受编辑模式：项目及附加目录内文件编辑自动允许。");
+	if (policy.mode === "acceptEdits" && editTools.has(call.toolName) && targets.length && targets.every(inWritableRoots))
+		return result("allow", "接受编辑模式：项目、附加目录及沙箱临时目录内文件编辑自动允许。");
 	if (editTools.has(call.toolName) && targets.length && extraDirs.length > 0 && targets.every(inExtraDirs))
 		return result("allow", "附加目录（/add-dir）已放行读写。");
 	if (shell && (shell.compound || shell.opaque)) return result("ask", "复杂 Shell 命令需要单次确认。不能通过字面命令授权推断其副作用。");

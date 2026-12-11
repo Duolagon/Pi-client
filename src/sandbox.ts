@@ -115,6 +115,9 @@ export async function resolveGitWorktreeWritablePaths(project: string): Promise<
 	return [];
 }
 
+/** Temporary directories that sandboxed shell commands and native file tools may write. */
+export const sandboxTempDirs = ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"];
+
 /**
  * Build a Seatbelt profile restricting file writes to the workspace and temp directories
  * and blocking reads of common user credential stores.
@@ -126,7 +129,7 @@ export function buildSeatbeltProfile(
 	homeDir: string = homedir(),
 ): string {
 	const roots = Array.from(new Set(
-		[project, "/tmp", "/private/tmp", "/var/folders", "/private/var/folders", ...extraWritablePaths]
+		[project, ...sandboxTempDirs, ...extraWritablePaths]
 			.filter(Boolean)
 			.map((item) => typeof item === "string"
 				? `(subpath "${escapeSeatbeltString(item)}")`

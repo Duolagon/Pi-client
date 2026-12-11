@@ -46,6 +46,8 @@ export interface RuntimePermissionPolicy {
 	project: string;
 	/** Additional directories granted read/write access via /add-dir. */
 	additionalDirs?: string[];
+	/** Temporary directories the sandbox also lets native file tools write. */
+	tempDirs?: string[];
 	/** Literal relative paths granted to a scoped read-only child. */
 	readScope?: string[];
 }

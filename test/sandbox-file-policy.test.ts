@@ -48,6 +48,29 @@ test("native tool sandbox rules take precedence over auto and explicit allow rul
 	}
 });
 
+test("sandboxed file tools may write the same temporary directories as sandboxed shell commands", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "pi-file-tool-temp-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const project = join(root, "project");
+	const temp = join(root, "temp");
+	const outside = join(root, "outside");
+	await Promise.all([mkdir(project), mkdir(temp), mkdir(outside)]);
+	const policy: RuntimePermissionPolicy = { version: 1, mode: "ask", sandbox: true, rules: [], disabledTools: [], project, tempDirs: [temp] };
+	const write = (path: string, mode: RuntimePermissionPolicy["mode"] = "ask", extra: Partial<RuntimePermissionPolicy> = {}) =>
+		evaluatePermission({ ...policy, mode, ...extra }, { toolName: "write", input: { path } });
+	assert.equal((await write(join(temp, "probe.mjs"))).action, "ask");
+	assert.equal((await write(join(temp, "probe.mjs"), "acceptEdits")).action, "allow");
+	assert.equal((await write(join(temp, "probe.mjs"), "auto")).action, "allow");
+	assert.equal((await evaluatePermission({ ...policy, mode: "auto" }, { toolName: "edit", input: { path: join(temp, "a.txt") } })).action, "allow");
+	const denied = await write(join(outside, "probe.mjs"), "auto");
+	assert.equal(denied.action, "deny");
+	assert.match(denied.reason, /系统临时目录/);
+	assert.equal((await write(temp, "auto")).action, "deny");
+	assert.equal((await write(join(temp, "probe.mjs"), "auto", { tempDirs: undefined })).action, "deny");
+	assert.equal((await write(join(temp, "probe.mjs"), "acceptEdits", { sandbox: false })).action, "ask");
+	assert.equal((await write(join(temp, "probe.mjs"), "read")).action, "deny");
+});
+
 test("file protection recognizes host credential stores without treating unrelated names as protected", () => {
 	const home = join(tmpdir(), "pi-fixture-home");
 	assert.equal(isProtectedFileToolPath(join(home, ".ssh", "fixture"), home), true);

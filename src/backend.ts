@@ -195,7 +195,7 @@ import { createKaggleRemoteJobQuery } from "./kaggle-remote-jobs.ts";
 import { validateJsonSchema } from "./workflow-schema.ts";
 import type { WorkflowApprovalDecision, WorkflowEvent, WorkflowRecord, WorkflowRunInput } from "./workflow-types.ts";
 import { buildContextReport, deleteProjectMemoryRule, writeProjectMemoryFile, type ContextBreakdown, type ContextMemorySource } from "./context-inspector.ts";
-import { buildSeatbeltProfile, probeSeatbeltSupport, resolveGitWorktreeWritablePaths } from "./sandbox.ts";
+import { buildSeatbeltProfile, probeSeatbeltSupport, resolveGitWorktreeWritablePaths, sandboxTempDirs } from "./sandbox.ts";
 import { readClaudeProjectPermissionsDetailed, writeClaudeProjectPermissions } from "./claude-settings-sync.ts";
 import { createForkedSessionSnapshot, findSessionFileById } from "./session-fork.ts";
 import { MULTI_EXECUTORS, type MultiAgentSettings, type MultiExecutorId } from "./shared.ts";
@@ -6042,6 +6042,7 @@ export class DesktopService {
 			: undefined;
 		const additionalDirs = Array.from(new Set([...(parent?.additionalDirs ?? []), ...(conversation.additionalDirs ?? [])]));
 		const projectPath = this.trustProjectFor(conversation.project);
+		const sandbox = Boolean(this.store.settings.sandbox || inherited?.sandbox || parent?.sandbox || this.runtimes.get(conversationId)?.sandboxProfileFile);
 		const blockLocalCompute = parent?.blockLocalCompute ||
 			this.store.projects.some((item) => item.path === projectPath && item.blockLocalCompute);
 		return {
@@ -6049,14 +6050,13 @@ export class DesktopService {
 			mode,
 			...(blockLocalCompute ? { blockLocalCompute: true } : {}),
 			...(dontAsk ? { dontAsk: true } : {}),
-			...(this.store.settings.sandbox || inherited?.sandbox || parent?.sandbox || this.runtimes.get(conversationId)?.sandboxProfileFile
-				? { sandbox: true }
-				: {}),
+			...(sandbox ? { sandbox: true } : {}),
 			rules,
 			disabledTools: [...disabledTools],
 			...(allowedMcpServers !== undefined ? { allowedMcpServers } : {}),
 			project: conversation.project,
 			...(additionalDirs.length > 0 ? { additionalDirs } : {}),
+			...(sandbox ? { tempDirs: [...sandboxTempDirs, tmpdir()] } : {}),
 			...(task?.scopePaths ? { readScope: task.scopePaths } : {}),
 		};
 	}
