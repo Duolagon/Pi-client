@@ -48,6 +48,7 @@ import {
 	MessageSquare,
 	CornerDownRight,
 	BarChart3,
+	Copy,
 } from "lucide-react";
 import type { ComposerDraft } from "../composer-draft.ts";
 import type {
@@ -104,6 +105,7 @@ import { CommandPalette, type PaletteAction } from "./CommandPalette.tsx";
 import { ProjectTrustDialog } from "./ProjectTrustDialog.tsx";
 import { AgentsDialog } from "./AgentsDialog.tsx";
 import { McpDialog } from "./McpDialog.tsx";
+import { ErrorBoundary } from "./ErrorBoundary.tsx";
 import { resolveEditorPath } from "../editor-path.ts";
 import { InteractiveEffects } from "./InteractiveEffects.tsx";
 import { AnimatedDetails, SmoothCollapse } from "./SmoothCollapse.tsx";
@@ -125,7 +127,19 @@ import type { GitCheckpoint } from "../git-types.ts";
 import type { SessionEntriesResult } from "../session-types.ts";
 
 function formatTime(timestamp: number): string {
-	return new Date(timestamp).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+	const date = new Date(timestamp);
+	const now = new Date();
+	if (
+		date.getFullYear() === now.getFullYear() &&
+		date.getMonth() === now.getMonth() &&
+		date.getDate() === now.getDate()
+	) {
+		return date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+	}
+	if (date.getFullYear() === now.getFullYear()) {
+		return `${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+	}
+	return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 function projectName(snapshot: Snapshot, path: string): string {
 	const found = snapshot.projects.find((item) => item.path === path);
@@ -227,6 +241,9 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const [sidebar, setSidebar] = useState(true);
 	const [workspacesOpen, setWorkspacesOpen] = useState(true);
 	const [finishedTasksOpen, setFinishedTasksOpen] = useState(false);
+	const [dismissedFinishedAt, setDismissedFinishedAt] = useState<Record<string, number>>({});
+	const [historyScope, setHistoryScope] = useState<"all" | "project">("all");
+	const [returnToSettings, setReturnToSettings] = useState(false);
 	const sidebarScrollTop = useRef(0);
 	const restoreSidebarScroll = useCallback((element: HTMLDivElement | null) => {
 		if (element) element.scrollTop = sidebarScrollTop.current;
@@ -354,13 +371,27 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const bindScroll = useCallback((element: HTMLDivElement | null) => {
 		scroll.current = element;
 		if (!element) return;
-		const observer = new ResizeObserver(() => {
+		const syncBottom = () => {
 			if (element.dataset.empty !== "true" && stickToEnd.current && !returningToLatest.current) {
 				element.scrollTop = element.scrollHeight;
 			}
-		});
+		};
+		const observer = new ResizeObserver(syncBottom);
 		observer.observe(element);
+		let observedChild: Element | null = null;
+		const syncChildObserver = () => {
+			const nextChild = element.querySelector(".cl-transcript") ?? element.firstElementChild;
+			if (nextChild === observedChild) return;
+			if (observedChild) observer.unobserve(observedChild);
+			observedChild = nextChild;
+			if (observedChild) observer.observe(observedChild);
+			syncBottom();
+		};
+		syncChildObserver();
+		const mutObserver = new MutationObserver(syncChildObserver);
+		mutObserver.observe(element, { childList: true });
 		return () => {
+			mutObserver.disconnect();
 			observer.disconnect();
 			scroll.current = null;
 			if (returningToLatest.current === element) returningToLatest.current = null;
@@ -844,8 +875,10 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const blocked = running || changing || bashBusy || planApplying;
 	const activePermMode = snapshot?.active?.permissionMode ?? snapshot?.settings.permission;
 	const project = snapshot?.projects.find((item) => item.path === snapshot.active?.project);
-	const taskList = [...Object.values(tasksMap), ...Object.values(externalTasksMap)];
-	const externalApprovalTask = Object.values(externalTasksMap)
+	const tasksList = useMemo(() => Object.values(tasksMap), [tasksMap]);
+	const externalTasksList = useMemo(() => Object.values(externalTasksMap), [externalTasksMap]);
+	const taskList = useMemo(() => [...tasksList, ...externalTasksList], [tasksList, externalTasksList]);
+	const externalApprovalTask = externalTasksList
 		.find((task) => task.parentConversationId === snapshot?.active?.id && task.pendingApprovals.length > 0);
 	const externalApproval = externalApprovalTask?.pendingApprovals[0];
 	const activeTaskCount = taskList.filter((t) => t.status === "running" || t.status === "queued").length;
@@ -1352,107 +1385,122 @@ function Desktop({ api }: { api: DesktopAPI }) {
 			if (pending) void request("").catch(() => {});
 		};
 	}, [searching, query, api]);
+	const menuActionRef = useRef(runMenuOrShortcut);
+	menuActionRef.current = runMenuOrShortcut;
 	useEffect(() => {
-		return api.onMenuAction?.((action) => runMenuOrShortcut(action));
-	});
+		return api.onMenuAction?.((action) => menuActionRef.current(action));
+	}, [api]);
+	const keydownHandlerRef = useRef<(event: KeyboardEvent) => void>(() => {});
+	keydownHandlerRef.current = (event: KeyboardEvent) => {
+		if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+		const lower = event.key.toLowerCase();
+		const target = event.target as HTMLElement | null;
+		const inTerminal = Boolean(target?.closest?.(".cc-interactive-terminal"));
+		const modalOpen = Boolean(document.querySelector("dialog.modal[open]"));
+		const isMac = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
+		const primaryMod = isMac ? (event.metaKey && !event.ctrlKey) : (event.ctrlKey && !event.metaKey);
+
+		// Ctrl+X Ctrl+K: stop all background sub-agents of this conversation (press twice to confirm).
+		if (!inTerminal && !modalOpen && event.ctrlKey && !event.metaKey && lower === "x") {
+			stopChord.current.x = Date.now();
+			return;
+		}
+		if (!inTerminal && !modalOpen && event.ctrlKey && !event.metaKey && lower === "k" && stopChord.current.x && Date.now() - stopChord.current.x < 1500) {
+			event.preventDefault();
+			stopChord.current.x = undefined;
+			if (stopChord.current.armed && Date.now() - stopChord.current.armed < 3000) {
+				stopChord.current.armed = undefined;
+				void stopAllBackground();
+			} else {
+				stopChord.current.armed = Date.now();
+				app.setNotice("再按一次 Ctrl+X Ctrl+K 停止当前会话的全部后台任务。");
+			}
+			return;
+		}
+		if (!inTerminal && !modalOpen && event.ctrlKey && !event.metaKey && !event.shiftKey && lower === "b") {
+			const activeId = snapshot?.active?.id;
+			const hasForeground = Boolean(
+				activeId &&
+					tasksList.some(
+						(t) =>
+							t.parentConversationId === activeId &&
+							!t.runInBackground &&
+							isActiveTaskStatus(t.status) &&
+							Boolean(t.readOnly || t.worktreeId),
+					),
+			);
+			if (hasForeground) {
+				event.preventDefault();
+				void backgroundForegroundSubagents();
+				return;
+			}
+			// Shared-directory writers stay in the foreground so two agents never edit the same files.
+			const blockedWriters = Boolean(
+				activeId &&
+					tasksList.some(
+						(t) => t.parentConversationId === activeId && !t.runInBackground && isActiveTaskStatus(t.status),
+					),
+			);
+			const typing = Boolean(target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)));
+			if (blockedWriters && !typing) {
+				event.preventDefault();
+				app.setNotice("前台子 Agent 在共享目录里改文件，不能转到后台，以免和主会话同时修改。只读或在独立 Worktree 里运行的子 Agent 才能转后台。");
+				return;
+			}
+		}
+		if (!primaryMod) return;
+		if (!isMac && inTerminal) return;
+		if (event.key === "," && !event.shiftKey) {
+			event.preventDefault();
+			runMenuOrShortcut("settings");
+			return;
+		}
+		if (lower === "k" && !event.shiftKey) {
+			event.preventDefault();
+			runMenuOrShortcut("search-sessions");
+			return;
+		}
+		if (lower === "p" && !event.shiftKey) {
+			event.preventDefault();
+			runMenuOrShortcut("command-palette");
+			return;
+		}
+		if (modalOpen) return;
+		if (lower === "o" && !event.shiftKey) {
+			event.preventDefault();
+			runMenuOrShortcut("open-workspace");
+			return;
+		}
+		if (!event.shiftKey && lower === "b") {
+			event.preventDefault();
+			runMenuOrShortcut("toggle-sidebar");
+			return;
+		}
+		if (lower === "j" && !event.shiftKey) {
+			event.preventDefault();
+			runMenuOrShortcut("toggle-terminal");
+			return;
+		}
+		if (event.shiftKey && lower === "d") {
+			event.preventDefault();
+			runMenuOrShortcut("toggle-changes");
+			return;
+		}
+		if (lower === "f" && !event.shiftKey && snapshot?.active) {
+			event.preventDefault();
+			runMenuOrShortcut("find-in-session");
+			return;
+		}
+		if (lower === "n" && !event.shiftKey && snapshot?.active && !changing) {
+			event.preventDefault();
+			runMenuOrShortcut("new-conversation");
+		}
+	};
 	useEffect(() => {
-		const onKey = (event: KeyboardEvent) => {
-			if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
-			const lower = event.key.toLowerCase();
-			// Ctrl+X Ctrl+K: stop all background sub-agents of this conversation (press twice to confirm).
-			if (event.ctrlKey && !event.metaKey && lower === "x") {
-				stopChord.current.x = Date.now();
-				return;
-			}
-			if (event.ctrlKey && !event.metaKey && lower === "k" && stopChord.current.x && Date.now() - stopChord.current.x < 1500) {
-				event.preventDefault();
-				stopChord.current.x = undefined;
-				if (stopChord.current.armed && Date.now() - stopChord.current.armed < 3000) {
-					stopChord.current.armed = undefined;
-					void stopAllBackground();
-				} else {
-					stopChord.current.armed = Date.now();
-					app.setNotice("再按一次 Ctrl+X Ctrl+K 停止当前会话的全部后台任务。");
-				}
-				return;
-			}
-			if (event.ctrlKey && !event.metaKey && !event.shiftKey && lower === "b") {
-				const activeId = snapshot?.active?.id;
-				const hasForeground = Boolean(
-					activeId &&
-						Object.values(tasksMap).some(
-							(t) =>
-								t.parentConversationId === activeId &&
-								!t.runInBackground &&
-								isActiveTaskStatus(t.status) &&
-								Boolean(t.readOnly || t.worktreeId),
-						),
-				);
-				if (hasForeground) {
-					event.preventDefault();
-					void backgroundForegroundSubagents();
-					return;
-				}
-				// Shared-directory writers stay in the foreground so two agents never edit the same files.
-				const blockedWriters = Boolean(
-					activeId &&
-						Object.values(tasksMap).some(
-							(t) => t.parentConversationId === activeId && !t.runInBackground && isActiveTaskStatus(t.status),
-						),
-				);
-				const target = event.target as HTMLElement | null;
-				const typing = Boolean(target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)));
-				if (blockedWriters && !typing) {
-					event.preventDefault();
-					app.setNotice("前台子 Agent 在共享目录里改文件，不能转到后台，以免和主会话同时修改。只读或在独立 Worktree 里运行的子 Agent 才能转后台。");
-					return;
-				}
-			}
-			if (event.key === "," && !event.shiftKey) {
-				event.preventDefault();
-				runMenuOrShortcut("settings");
-				return;
-			}
-			if (lower === "o" && !event.shiftKey) {
-				event.preventDefault();
-				runMenuOrShortcut("open-workspace");
-				return;
-			}
-			if (event.metaKey && !event.ctrlKey && !event.shiftKey && lower === "b") {
-				event.preventDefault();
-				runMenuOrShortcut("toggle-sidebar");
-				return;
-			}
-			if (lower === "j" && !event.shiftKey) {
-				event.preventDefault();
-				runMenuOrShortcut("toggle-terminal");
-				return;
-			}
-			if (event.shiftKey && lower === "d") {
-				event.preventDefault();
-				runMenuOrShortcut("toggle-changes");
-				return;
-			}
-			if (lower === "k") {
-				event.preventDefault();
-				runMenuOrShortcut("search-sessions");
-			}
-			if (lower === "p") {
-				event.preventDefault();
-				runMenuOrShortcut("command-palette");
-			}
-			if (lower === "f" && snapshot?.active) {
-				event.preventDefault();
-				runMenuOrShortcut("find-in-session");
-			}
-			if (lower === "n" && snapshot?.active && !changing) {
-				event.preventDefault();
-				runMenuOrShortcut("new-conversation");
-			}
-		};
+		const onKey = (event: KeyboardEvent) => keydownHandlerRef.current(event);
 		window.addEventListener("keydown", onKey);
 		return () => window.removeEventListener("keydown", onKey);
-	});
+	}, []);
 	const activeConvId = snapshot?.active?.id;
 	useEffect(() => {
 		if (!activeConvId || activePermMode !== "plan") {
@@ -1470,7 +1518,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		});
 		return () => { mounted = false; };
 	}, [api, activeConvId, activePermMode, app.revision, running]);
-	const pinnedTodoState = (() => {
+	const pinnedTodoState = useMemo(() => {
 		const startedById = new Map<string, number>();
 		const completedById = new Map<string, number>();
 		let latestWrite: TodoItem[] = [];
@@ -1566,7 +1614,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 				staleAgeMs,
 			});
 		return { items: hidden ? [] : items, useShared, sig };
-	})();
+	}, [history.messages, history.tools, sharedTodos, running, snapshot?.active?.id, dismissedTodoSig]);
 	const latestTodos = pinnedTodoState.items;
 	const hasActiveTodo = running && latestTodos.some((t) => t.status === "in_progress");
 	const [todoClock, setTodoClock] = useState(() => Date.now());
@@ -1602,6 +1650,69 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		if (!hasSecondaryStatus) setConversationStatusOpen(false);
 	}, [hasSecondaryStatus]);
 
+	const [findOccurrenceCount, setFindOccurrenceCount] = useState(0);
+	useEffect(() => {
+		const cssHighlights = (globalThis.CSS as unknown as { highlights?: Map<string, unknown> } | undefined)?.highlights;
+		const HighlightCtor = (globalThis as unknown as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
+		const clearHighlights = () => {
+			cssHighlights?.delete("pi-find");
+			cssHighlights?.delete("pi-find-active");
+		};
+		const term = findQuery.trim().toLowerCase();
+		const container = scroll.current?.querySelector(".cl-transcript") ?? scroll.current;
+		if (!findOpen || !term || !container || !cssHighlights || !HighlightCtor) {
+			clearHighlights();
+			setFindOccurrenceCount(0);
+			return clearHighlights;
+		}
+		const allRanges: Range[] = [];
+		const activeRanges: Range[] = [];
+		const msgNodes = Array.from(scroll.current!.querySelectorAll<HTMLElement>(".cl-msg")).filter((el) =>
+			(el.textContent ?? "").toLowerCase().includes(term),
+		);
+		const activeMsg = findIndex !== null ? msgNodes[findIndex] : undefined;
+		const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+		let node: Node | null;
+		while ((node = walker.nextNode())) {
+			const text = node.nodeValue;
+			if (!text) continue;
+			const lower = text.toLowerCase();
+			let pos = 0;
+			while (allRanges.length < 1000) {
+				const idx = lower.indexOf(term, pos);
+				if (idx === -1) break;
+				const range = document.createRange();
+				range.setStart(node, idx);
+				range.setEnd(node, idx + term.length);
+				allRanges.push(range);
+				if (activeMsg && activeMsg.contains(node)) activeRanges.push(range);
+				pos = idx + term.length;
+			}
+			if (allRanges.length >= 1000) break;
+		}
+		if (allRanges.length) cssHighlights.set("pi-find", new HighlightCtor(...allRanges));
+		else cssHighlights.delete("pi-find");
+		if (activeRanges.length) cssHighlights.set("pi-find-active", new HighlightCtor(...activeRanges));
+		else cssHighlights.delete("pi-find-active");
+		setFindOccurrenceCount(allRanges.length);
+		return clearHighlights;
+	}, [findOpen, findQuery, findIndex, history.messages, history.tools, focusedSubagentTaskId]);
+	const sidebarGroups = useMemo(() => {
+		if (!snapshot) return groupSidebarConversations([]);
+		const filtered = historyScope === "project" && project
+			? snapshot.conversations.filter((conv) =>
+					conv.project === project.path ||
+					conv.id === snapshot.active?.id ||
+					conv.parentConversationId === snapshot.active?.id,
+				)
+			: snapshot.conversations;
+		return groupSidebarConversations(filtered);
+	}, [snapshot?.conversations, snapshot?.active?.id, historyScope, project?.path]);
+	const liveChildApprovals = useMemo(
+		() => collectDescendantApprovals(tasksList, snapshot?.active?.id),
+		[tasksList, snapshot?.active?.id],
+	);
+
 	if (!snapshot)
 		return (
 			<div className="cl-start">
@@ -1616,11 +1727,9 @@ function Desktop({ api }: { api: DesktopAPI }) {
 			</div>
 		);
 	const ready = snapshot.engineStatus === "ready";
-	const sidebarGroups = groupSidebarConversations(snapshot.conversations);
 	const groups = sidebarGroups.groups;
 	const focusedSubagentTask = focusedSubagentTaskId ? tasksMap[focusedSubagentTaskId] : undefined;
-	const liveChildApprovals = collectDescendantApprovals(Object.values(tasksMap), snapshot.active?.id);
-	const knownChildTasks = Object.values(tasksMap).some((task) => task.parentConversationId === snapshot.active?.id);
+	const knownChildTasks = tasksList.some((task) => task.parentConversationId === snapshot.active?.id);
 	const childApprovals = liveChildApprovals.length > 0 || knownChildTasks ? liveChildApprovals : (snapshot.childApprovals ?? []);
 	const respondToChild = async (taskId: string, response: Parameters<DesktopAPI["respond"]>[0]) => {
 		await api.tasks.respond(taskId, response);
@@ -1725,6 +1834,8 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		setFindIndex(null);
 		composerInputRef.current?.focus({ preventScroll: true });
 	};
+	const isGrail = snapshot.settings.theme === "grail";
+	const grailText = grailWording(isGrail);
 	const paletteActions: PaletteAction[] = [
 		{ id: "new", label: "新建会话", shortcut: "⌘N", keywords: "new session clear", disabled: changing || !snapshot.active, run: () => startNewConversation() },
 		{ id: "search", label: "搜索历史会话", shortcut: "⌘K", keywords: "search find", run: () => { setQuery(""); setSearchIndex(0); setSearching(true); } },
@@ -1754,7 +1865,15 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		{ id: "changes", label: "查看 Git 修改与暂存提交", keywords: "git diff stage commit", run: () => { setPane(pane === "changes" ? null : "changes"); } },
 		{ id: "files", label: "浏览项目文件", keywords: "files explorer", run: () => { setPane(pane === "files" ? null : "files"); } },
 		{ id: "compact", label: "压缩会话上下文 (/compact)", keywords: "compact context", disabled: blocked || !history.messages.length, run: () => void app.command({ type: "compact" }) },
-		{ id: "settings", label: "打开客户端与模型设置", keywords: "settings model api key theme", run: () => setSettings(true) },
+		{ id: "ultracode", label: snapshot.active?.codingTier === "ultracode" ? "切回标准档位 (/ultracode off)" : "开启 Ultracode 并行编排 (/ultracode)", keywords: "ultracode swarm parallel 编排 复核", disabled: !snapshot.active || snapshot.active.kind === "subagent", run: () => handleBuiltinSlash("ultracode") },
+		{ id: "multi", label: snapshot.active?.codingTier === "multi" ? "切回标准档位 (/multi off)" : "开启 Multi 多执行器协同 (/multi)", keywords: "multi codex claude kimi 协同 路由", disabled: !snapshot.active || snapshot.active.kind === "subagent", run: () => handleBuiltinSlash("multi") },
+		{ id: "grail", label: `${grailText.start} (/grail)`, keywords: "grail judge review 圣杯 鉴定 验收", disabled: !snapshot.active || blocked, run: () => handleBuiltinSlash("grail") },
+		{ id: "export", label: "导出当前会话为 Markdown (/export)", keywords: "export markdown save 导出", disabled: !snapshot.active || blocked, run: () => exportActive() },
+		{ id: "fork", label: "创建当前会话副本 (/fork)", keywords: "fork clone duplicate 分叉 副本", disabled: !snapshot.active || blocked || changing, run: () => handleBuiltinSlash("fork") },
+		{ id: "rename", label: "重命名当前会话 (/rename)", keywords: "rename title 重命名", disabled: !snapshot.active, run: () => handleBuiltinSlash("rename") },
+		{ id: "doctor", label: "运行环境与依赖自检 (/doctor)", keywords: "doctor health check git ripgrep 自检 诊断", run: () => setDoctorOpen(true) },
+		{ id: "stats", label: "查看 Token 用量与费用统计 (/stats)", keywords: "stats usage tokens cost 统计 费用 用量", run: () => setUsageOpen(true) },
+		{ id: "settings", label: "打开客户端与模型设置", shortcut: "⌘,", keywords: "settings model api key theme", run: () => setSettings(true) },
 	];
 	const openTaskManager = () => { setTaskInitialId(undefined); setTasksOpen(true); };
 	const openConversationMenu = (id: string, anchor: HTMLButtonElement, point?: { x: number; y: number }) => {
@@ -1777,7 +1896,16 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		</button>
 	);
 	const attention: AttentionItem[] = snapshot.conversations
-		.filter((conversation) => !conversation.archived && !conversation.parentConversationId && (app.activity[conversation.id] || app.runPhases[conversation.id]))
+		.filter((conversation) => {
+			if (conversation.archived || conversation.parentConversationId) return false;
+			const activity = app.activity[conversation.id];
+			const phase = app.runPhases[conversation.id];
+			if (!activity && !phase) return false;
+			if (!activity && dismissedFinishedAt[conversation.id] && dismissedFinishedAt[conversation.id] >= conversation.updatedAt) {
+				return false;
+			}
+			return true;
+		})
 		.sort((a, b) => b.updatedAt - a.updatedAt)
 		.map((conversation) => {
 			const activity = app.activity[conversation.id];
@@ -1822,8 +1950,6 @@ function Desktop({ api }: { api: DesktopAPI }) {
 			},
 		});
 	}
-	const isGrail = snapshot.settings.theme === "grail";
-	const grailText = grailWording(isGrail);
 	const secondaryStatus = [
 		btwState && "侧问",
 		snapshot.active?.goal?.active && `目标 ${snapshot.active.goal.turnsUsed}/${snapshot.active.goal.maxTurns} 轮`,
@@ -2026,6 +2152,17 @@ function Desktop({ api }: { api: DesktopAPI }) {
 							openAll={openTaskManager}
 							showFinished={finishedTasksOpen}
 							toggleFinished={() => setFinishedTasksOpen((open) => !open)}
+							onClearFinished={() => {
+								const now = Date.now();
+								setDismissedFinishedAt((prev) => {
+									const next = { ...prev };
+									for (const item of attention) {
+										if (item.state === "done") next[item.id] = now;
+									}
+									return next;
+								});
+								setFinishedTasksOpen(false);
+							}}
 						/>
 						{snapshot.projects.length > 0 && (
 							<section className="cl-side-workspaces" aria-label="工作目录">
@@ -2065,9 +2202,24 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								</div>
 							</section>
 						)}
-						{(groups.length > 0 || sidebarGroups.archived.length > 0) && (
+						{(groups.length > 0 || sidebarGroups.archived.length > 0 || (historyScope === "project" && snapshot.conversations.length > 0)) && (
 							<section className="cl-side-history" aria-labelledby="sidebar-history-title">
-								<h2 className="cl-side-section-label" id="sidebar-history-title">会话历史</h2>
+								<div className="cl-side-section-head">
+									<h2 className="cl-side-section-label" id="sidebar-history-title">会话历史</h2>
+									{snapshot.projects.length > 1 && project && (
+										<button
+											type="button"
+											className={`cc-history-scope-btn ${historyScope === "project" ? "active" : ""}`}
+											title={historyScope === "project" ? "当前仅显示本项目会话，点击显示全部项目" : "点击仅显示当前项目会话"}
+											onClick={() => setHistoryScope((s) => (s === "project" ? "all" : "project"))}
+										>
+											{historyScope === "project" ? "仅当前项目" : "全部项目"}
+										</button>
+									)}
+								</div>
+								{groups.length === 0 && historyScope === "project" && (
+									<p className="cl-side-empty">当前项目暂无历史会话。</p>
+								)}
 								{groups.map((group) => (
 									<section className="cl-group" key={group.label}>
 										<h3 className="cl-group-label">{group.label}</h3>
@@ -2755,6 +2907,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 				<div className="cl-body">
 					<div className="cl-conversation">
 						{focusedSubagentTask ? (
+							<ErrorBoundary variant="panel" label="子任务对话视图" resetKey={focusedSubagentTask.id}>
 							<SubagentTranscriptView
 								key={focusedSubagentTask.id}
 								rootConversationId={snapshot.active?.id ?? focusedSubagentTask.conversationId}
@@ -2774,6 +2927,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								onNotice={(msg) => app.setNotice(msg)}
 								fail={app.fail}
 							/>
+							</ErrorBoundary>
 						) : (
 							<>
 								<SurfacePresence show={findOpen} direction="banner" group="find-bar">
@@ -2801,8 +2955,12 @@ function Desktop({ api }: { api: DesktopAPI }) {
 												}}
 											/>
 											{findQuery.trim() && (
-												<span className={`cc-find-count ${findHitTotal === 0 ? "empty" : ""}`}>
-													{findHitTotal > 0 ? `${findIndex !== null ? findIndex + 1 : 0} / ${findHitTotal}` : "无匹配"}
+												<span className={`cc-find-count ${findHitTotal === 0 && findOccurrenceCount === 0 ? "empty" : ""}`}>
+													{findHitTotal > 0
+														? `${findIndex !== null ? findIndex + 1 : 0} / ${findHitTotal}${findOccurrenceCount > findHitTotal ? ` (${findOccurrenceCount}处)` : ""}`
+														: findOccurrenceCount > 0
+															? `${findOccurrenceCount} 处匹配`
+															: "无匹配"}
 												</span>
 											)}
 											<button type="button" className="cc-mini-btn" onClick={() => jumpFindMatch(-1)}>上一个</button>
@@ -2843,8 +3001,8 @@ function Desktop({ api }: { api: DesktopAPI }) {
 											key={snapshot.active?.id ?? "transcript"}
 											transcript={history}
 											backgroundMonitors={activeShellRecords}
-											tasks={Object.values(tasksMap)}
-											externalTasks={Object.values(externalTasksMap)}
+											tasks={tasksList}
+											externalTasks={externalTasksList}
 											taskProgressMap={taskProgressMap}
 											workflows={workflows}
 							ultracodeTurns={snapshot.active?.ultracodeTurns}
@@ -3300,8 +3458,8 @@ function Desktop({ api }: { api: DesktopAPI }) {
 						<SubagentPanel
 							ref={subagentPanelRef}
 							parentConversationId={snapshot.active?.id}
-							tasks={Object.values(tasksMap)}
-							externalTasks={Object.values(externalTasksMap)}
+							tasks={tasksList}
+							externalTasks={externalTasksList}
 							progressMap={taskProgressMap}
 							onOpenTask={(row) => {
 								if (row.kind === "pi") setFocusedSubagentTaskId(row.id);
@@ -3440,7 +3598,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 							inputRef={composerInputRef}
 							gitBranch={gitSummary?.isGit && gitSummary.branch ? gitSummary.branch : undefined}
 							backgroundWork={(() => {
-								const work = backgroundWork(Object.values(tasksMap), Object.values(externalTasksMap), snapshot.active?.id);
+								const work = backgroundWork(tasksList, externalTasksList, snapshot.active?.id);
 								return { ...work, shells: activeShellRecords.filter((shell) => shell.status === "running").length };
 							})()}
 							onOpenBackgroundWork={() => { setTaskInitialId(undefined); setTasksOpen(true); }}
@@ -3552,6 +3710,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								}}
 							/>
 						)}
+						<ErrorBoundary variant="panel" label="终端面板" resetKey={snapshot.active?.id}>
 						<TerminalPanel
 							key={snapshot.active?.id}
 							focusId={focusedTerminal?.conversationId === snapshot.active?.id ? focusedTerminal?.terminalId : undefined}
@@ -3565,14 +3724,17 @@ function Desktop({ api }: { api: DesktopAPI }) {
 							prefill={rerun?.conversationId === snapshot.active?.id ? rerun : undefined}
 							onRunBash={(cmd) => app.bash(cmd)}
 							onAbortBash={() => void app.command({ type: "abort_bash" })}
+							onOpenPreview={openTranscriptPreview}
 							onClose={() => { setRerun(undefined); setTerminalOpen(false); }}
 							fail={app.fail}
 						/>
+						</ErrorBoundary>
 					</Presence>
 				</div>
 			</main>
 			<Presence show={inspectorOpen} className="cc-inspector-track">
 				{pane ? (
+					<ErrorBoundary variant="panel" label="工作区面板" resetKey={`${snapshot.active?.id ?? ""}:${pane}`}>
 					<WorkspacePanel
 						key={snapshot.active?.id}
 						pane={pane}
@@ -3616,7 +3778,9 @@ function Desktop({ api }: { api: DesktopAPI }) {
 						}}
 						onNotice={(msg) => app.setNotice(msg)}
 					/>
+					</ErrorBoundary>
 				) : previewUrl ? (
+					<ErrorBoundary variant="panel" label="本地预览面板" resetKey={previewUrl}>
 					<PreviewPanel
 						key={snapshot.active?.id}
 						url={previewUrl}
@@ -3624,6 +3788,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 						onReport={(report) => app.setDraft([app.draft, report].filter(Boolean).join("\n\n"))}
 						close={() => setPreviewUrl(null)}
 					/>
+					</ErrorBoundary>
 				) : null}
 			</Presence>
 			{trustOpen && snapshot.trust && (
@@ -3822,7 +3987,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								type="button"
 								role="menuitem"
 								className="cc-more-item"
-								disabled={blocked}
+								disabled={changing}
 								onClick={() => {
 									closeMenu(false);
 									void api
@@ -3841,7 +4006,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								type="button"
 								role="menuitem"
 								className="cc-more-item"
-								disabled={blocked}
+								disabled={changing}
 								onClick={() => {
 									closeMenu(false);
 									setGroupEdit({ id: target.id, value: target.group ?? "" });
@@ -3854,7 +4019,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								type="button"
 								role="menuitem"
 								className="cc-more-item"
-								disabled={blocked}
+								disabled={changing || (target.id === snapshot.active?.id && blocked)}
 								onClick={() => {
 									closeMenu(false);
 									void api
@@ -3873,7 +4038,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								type="button"
 								role="menuitem"
 								className="cc-more-item"
-								disabled={blocked}
+								disabled={changing}
 								onClick={() => {
 									closeMenu(false);
 									setRenameId(target.id);
@@ -3882,6 +4047,37 @@ function Desktop({ api }: { api: DesktopAPI }) {
 							>
 								<SquarePen size={14} />
 								<span>重命名</span>
+							</button>
+							<button
+								type="button"
+								role="menuitem"
+								className="cc-more-item"
+								disabled={changing || busyHere}
+								onClick={() => {
+									closeMenu(false);
+									void app.switchTo(async () => {
+										const res = await api.sessions.clone({ conversationId: target.id, activate: true });
+										if (!res.cancelled) setFlash("已创建会话副本");
+										return res.snapshot;
+									});
+								}}
+							>
+								<GitFork size={14} />
+								<span>创建会话副本</span>
+							</button>
+							<button
+								type="button"
+								role="menuitem"
+								className="cc-more-item"
+								onClick={() => {
+									closeMenu(false);
+									void copyText(target.title).then((ok) => {
+										if (ok) setFlash("已复制会话标题");
+									});
+								}}
+							>
+								<Copy size={14} />
+								<span>复制会话标题</span>
 							</button>
 							<button
 								type="button"
@@ -4109,7 +4305,9 @@ function Desktop({ api }: { api: DesktopAPI }) {
 // Preload presence is a host boundary: browser-only previews have no privileged bridge.
 createRoot(document.getElementById("root")!).render(
 	window.pi ? (
-		<Desktop api={window.pi} />
+		<ErrorBoundary variant="shell" label="Pi Desktop 主界面" onOpenLogs={() => void window.pi?.openLogDirectory()}>
+			<Desktop api={window.pi} />
+		</ErrorBoundary>
 	) : (
 		<div className="cl-start">
 			<PiMark />

@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { Check, ChevronLeft, ChevronRight, Copy, FileText } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, ChevronsRight, Copy, FileText } from "lucide-react";
 import type { ToolOutputPage, ToolOutputReference } from "../tool-output-types.ts";
 import { copyText } from "./clipboard.ts";
+import { stripAnsi } from "./ansi.ts";
 
 function formatArchiveBytes(bytes: number): string {
 	if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -84,6 +85,20 @@ export function ArchivedToolOutput({ reference }: { reference: ToolOutputReferen
 							>
 								下一页 <ChevronRight size={12} />
 							</button>
+							{page.nextOffset !== null && reference.bytes > 65536 && (
+								<button
+									type="button"
+									className="cc-mini-btn"
+									disabled={loading}
+									title="直接跳到归档输出末尾查看最终报错或汇总"
+									onClick={() => {
+										const tailOffset = Math.max(0, reference.bytes - 32768);
+										if (tailOffset > currentOffset) void load([...offsets, tailOffset]);
+									}}
+								>
+									跳至末尾 <ChevronsRight size={12} />
+								</button>
+							)}
 						</>
 					)}
 				</div>
@@ -96,7 +111,7 @@ export function ArchivedToolOutput({ reference }: { reference: ToolOutputReferen
 			)}
 			{page && (
 				<pre className={`cc-bash-out ${loading ? "is-loading" : ""}`.trim()} aria-label="工具原文">
-					{page.text}
+					{stripAnsi(page.text)}
 				</pre>
 			)}
 		</div>

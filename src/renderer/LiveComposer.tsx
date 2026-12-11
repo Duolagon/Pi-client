@@ -265,6 +265,7 @@ export function LiveComposer({
 		return prompts.reverse();
 	}, [messages]);
 	const historyCursor = useRef<number>(-1);
+	const stashedDraft = useRef("");
 	const currentDraft = useRef(draft);
 	currentDraft.current = draft;
 	const active = useRef(true);
@@ -307,13 +308,14 @@ export function LiveComposer({
 	const disabled = changing || sending || snapshot.engineStatus !== "ready" || !snapshot.active || !hasModel;
 	const attach = async (files: File[]) => {
 		try {
+			const existingImages = attachments.filter((item) => item.image).length;
 			const added: ComposerAttachment[] = [];
 			for (const file of files) {
 				if (file.size > 10 * 1024 * 1024) throw new Error(`${file.name} 超过 10 MB，请缩小后再添加。`);
 				if (/^image\/(png|jpeg|webp|gif)$/.test(file.type)) {
 					if (4 * Math.ceil(file.size / 3) > maximumImageDataLength)
 						throw new Error(`${file.name} 编码后超过 10 MB，请压缩图片后再添加。`);
-					if (added.filter((item) => item.image).length >= 10)
+					if (existingImages + added.filter((item) => item.image).length >= 10)
 						throw new Error("每条任务最多添加 10 张图片，请移除多余图片。");
 					const data = await new Promise<string>((resolve, reject) => {
 						const reader = new FileReader();
@@ -490,14 +492,26 @@ export function LiveComposer({
 		}
 		unknownConfirmed.current = "";
 		if (disabled || (!trimmed && !attachments.length)) return;
+		let effectiveText = draft;
+		if (trimmed.startsWith("/") && attachments.length > 0) {
+			const slashSkillMatch = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(trimmed);
+			const cmdName = slashSkillMatch?.[1]?.toLowerCase() ?? "";
+			const argText = slashSkillMatch?.[2]?.trim() ?? "";
+			const piCmd = snapshot.commands.some((c) => c.name.toLowerCase() === cmdName);
+			const matchedSkill = !piCmd ? snapshot.commands.find((c) => c.name.toLowerCase() === `skill:${cmdName}`) : undefined;
+			if (matchedSkill) {
+				effectiveText = `/${matchedSkill.name}${argText ? ` ${argText}` : ""}`;
+			}
+		}
 		let input: Extract<Command, { type: "prompt" }>;
 		try {
-			input = draftPrompt({ text: draft, attachments });
+			input = draftPrompt({ text: effectiveText, attachments });
 		} catch (error) {
 			fail(error);
 			return;
 		}
 		historyCursor.current = -1;
+		stashedDraft.current = "";
 		setSending(true);
 		setLaunching(true);
 		window.setTimeout(() => setLaunching(false), 320);
@@ -524,6 +538,27 @@ export function LiveComposer({
 		? mergedCommands.filter((item) => item.name.toLowerCase().includes(slashQuery))
 		: [];
 	const activeSlashIndex = slashOptions.length ? Math.min(slashIndex, slashOptions.length - 1) : 0;
+	const applyDraftEdit = (nextText: string, selStart = nextText.length, selEnd = selStart) => {
+		const el = textarea.current;
+		if (el && typeof document !== "undefined" && typeof document.execCommand === "function") {
+			try {
+				el.focus({ preventScroll: true });
+				el.setSelectionRange(0, el.value.length);
+				const inserted = nextText
+					? document.execCommand("insertText", false, nextText)
+					: document.execCommand("delete", false);
+				if (inserted && el.value === nextText) {
+					el.setSelectionRange(selStart, selEnd);
+					setSelection({ start: selStart, end: selEnd });
+					return;
+				}
+			} catch {
+				// Fall back to direct state update below.
+			}
+		}
+		setDraft(nextText);
+		setSelection({ start: selStart, end: selEnd });
+	};
 	const selectSlash = (name: string) => {
 		const builtin = BUILTIN_SLASH_COMMANDS.find((c) => c.name === name);
 		const shadowedBuiltin = Boolean(
@@ -539,7 +574,8 @@ export function LiveComposer({
 			onBuiltinSlash(builtin.name);
 			return;
 		}
-		setDraft(`/${name} `);
+		const nextText = `/${name} `;
+		applyDraftEdit(nextText, nextText.length, nextText.length);
 		setSlashDismissed(false);
 		setSlashIndex(0);
 		textarea.current?.focus();
@@ -570,8 +606,7 @@ export function LiveComposer({
 	const selectAtFile = (file: FileEntry) => {
 		if (!atMatch) return;
 		const next = insertFileReference(draft, atMatch, file.path, file.directory);
-		setDraft(next.text);
-		setSelection({ start: next.cursor, end: next.cursor });
+		applyDraftEdit(next.text, next.cursor, next.cursor);
 		setAtDismissed(!file.directory);
 		setAtIndex(0);
 		requestAnimationFrame(() => {
@@ -583,8 +618,7 @@ export function LiveComposer({
 		const editor = textarea.current;
 		const direction = editor?.selectionDirection;
 		const next = removeFileReference(draft, ref, editor ? { start: editor.selectionStart, end: editor.selectionEnd } : selection);
-		setDraft(next.text);
-		setSelection(next.selection);
+		applyDraftEdit(next.text, next.selection.start, next.selection.end);
 		setAtDismissed(true);
 		requestAnimationFrame(() => {
 			textarea.current?.focus();
@@ -617,9 +651,13 @@ export function LiveComposer({
 	);
 	const activeSkill = skillMatches.length ? Math.min(skillsIndex, skillMatches.length - 1) : 0;
 	const pickSkill = (name: string) => {
-		setDraft(`/${name} `);
+		const existing = draft.trim();
+		const nextText = existing && !existing.startsWith("/")
+			? `/${name} ${draft.trimStart()}`
+			: `/${name} `;
 		setSkillsOpen(false);
-		textarea.current?.focus();
+		applyDraftEdit(nextText, nextText.length, nextText.length);
+		requestAnimationFrame(() => textarea.current?.focus());
 	};
 
 	return (
@@ -767,6 +805,8 @@ export function LiveComposer({
 								snapshot={snapshot}
 								running={running}
 								hideModel
+								canCompact={!running && !changing && messages.length > 0}
+								onCompact={() => onBuiltinSlash("compact")}
 								onOpenContext={() => onBuiltinSlash("context")}
 								onOpenStats={() => onBuiltinSlash("stats")}
 							/>
@@ -788,11 +828,11 @@ export function LiveComposer({
 									) : (
 										<File size={12} aria-hidden="true" />
 									)}
-									{item.text ? (
+									{item.text || item.image ? (
 										<button
 											type="button"
 											className="cc-attach-preview-btn"
-											title="点击预览文本附件内容"
+											title={item.image ? "点击放大预览图片" : "点击预览文本附件内容"}
 											onClick={() => setPreviewAttachment(item)}
 										>
 											<span className="cl-attachment-name">{item.name}</span>
@@ -893,16 +933,28 @@ export function LiveComposer({
 							setDraft(event.target.value);
 					}}
 					onPaste={(event) => {
-						if (event.clipboardData.files.length) {
+						const pasted = event.clipboardData.getData("text/plain");
+						const files = Array.from(event.clipboardData.files);
+						const isSyntheticRichTextBitmap = Boolean(
+							pasted.trim() &&
+							event.clipboardData.types.includes("text/html") &&
+							files.length === 1 &&
+							files[0].type.startsWith("image/"),
+						);
+						if (files.length && !isSyntheticRichTextBitmap) {
 							event.preventDefault();
-							void attach(Array.from(event.clipboardData.files));
+							void attach(files);
 							return;
 						}
-						const pasted = event.clipboardData.getData("text/plain");
 						if (pasted && snapshot.active && !pasted.includes("\0")) {
 							const lineCount = pasted.replace(/\r?\n$/, "").split("\n").length;
 							const byteLen = new TextEncoder().encode(pasted).byteLength;
-							if ((lineCount >= 28 || pasted.length >= 2000) && byteLen <= 1024 * 1024) {
+							if (byteLen > 1024 * 1024) {
+								event.preventDefault();
+								fail(new Error("粘贴内容超过 1 MB 上限，请精简内容或保存为文件后添加。"));
+								return;
+							}
+							if (lineCount >= 28 || pasted.length >= 2000) {
 								event.preventDefault();
 								try {
 									updateAttachments((items) => {
@@ -992,7 +1044,8 @@ export function LiveComposer({
 							event.preventDefault();
 							return;
 						}
-						if (event.key === "ArrowUp" && promptHistory.length > 0 && onFirstLine && (draft === "" || historyCursor.current !== -1)) {
+						if (event.key === "ArrowUp" && promptHistory.length > 0 && onFirstLine && (!draft.includes("\n") || historyCursor.current !== -1)) {
+							if (historyCursor.current === -1) stashedDraft.current = draft;
 							const cursor = historyCursor.current === -1 ? promptHistory.length - 1 : Math.max(0, historyCursor.current - 1);
 							event.preventDefault();
 							historyCursor.current = cursor;
@@ -1003,7 +1056,9 @@ export function LiveComposer({
 							event.preventDefault();
 							if (historyCursor.current >= promptHistory.length - 1) {
 								historyCursor.current = -1;
-								setDraft("");
+								const restored = stashedDraft.current;
+								stashedDraft.current = "";
+								setDraft(restored);
 							} else {
 								historyCursor.current += 1;
 								setDraft(promptHistory[historyCursor.current]);
@@ -1216,9 +1271,23 @@ export function LiveComposer({
 				}}
 			/>
 			{previewAttachment && (
-				<Modal title={previewAttachment.name} close={() => setPreviewAttachment(null)} wide>
+				<Modal
+					title={previewAttachment.name}
+					close={() => setPreviewAttachment(null)}
+					wide
+					className={previewAttachment.image ? "cc-image-preview-modal" : ""}
+				>
 					<div className="simple-dialog">
-						<pre className="cc-paste-preview-box">{previewAttachment.text ?? ""}</pre>
+						{previewAttachment.image ? (
+							<div className="cc-image-preview-stage">
+								<img
+									src={`data:${previewAttachment.image.mimeType};base64,${previewAttachment.image.data}`}
+									alt={previewAttachment.name}
+								/>
+							</div>
+						) : (
+							<pre className="cc-paste-preview-box">{previewAttachment.text ?? ""}</pre>
+						)}
 						<div className="dialog-actions">
 							<span />
 							<button type="button" className="primary-button" onClick={() => setPreviewAttachment(null)}>

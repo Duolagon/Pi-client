@@ -25,6 +25,8 @@ import { WorkflowTree } from "./WorkflowTree.tsx";
 import { ranOnUltracode } from "../coding-tier.ts";
 import { TodoUpdateRow } from "./TodoChecklist.tsx";
 import { previousTodoLists, todoDelta, type TodoLike } from "./todo-list.ts";
+import { stripAnsi } from "./ansi.ts";
+import { ErrorBoundary } from "./ErrorBoundary.tsx";
 import type { WorkflowRecord } from "../workflow-types.ts";
 
 export interface TodoItem {
@@ -127,23 +129,58 @@ const copyLabel: Record<CopyState, string> = { idle: "复制", done: "已复制"
 
 const SHELL_LANGS = new Set(["bash", "sh", "zsh", "shell", "console"]);
 
+function parseMarkdownFileHref(href: string): { path: string; line?: number } | undefined {
+	if (!href || /^(?:https?:|mailto:|tel:|javascript:|data:|#)/i.test(href)) return undefined;
+	let clean = href;
+	if (clean.startsWith("file://")) {
+		try {
+			clean = decodeURIComponent(new URL(clean).pathname);
+		} catch {
+			clean = clean.slice(7);
+		}
+	} else {
+		try {
+			clean = decodeURIComponent(clean);
+		} catch {
+			// keep raw
+		}
+	}
+	const hashMatch = /^(.*?)#L(\d+)(?:-L?\d+)?$/i.exec(clean);
+	if (hashMatch && hashMatch[1]) {
+		return { path: hashMatch[1], line: Number(hashMatch[2]) };
+	}
+	clean = clean.split("#", 1)[0];
+	const colonMatch = /^(.*?):(\d+)(?::\d+)?$/.exec(clean);
+	if (colonMatch && colonMatch[1]) {
+		return { path: colonMatch[1], line: Number(colonMatch[2]) };
+	}
+	return clean ? { path: clean } : undefined;
+}
+
 function CodeBlock({
 	className,
 	children,
+	forceExpand = false,
 	onRunInTerminal,
 }: {
 	className?: string;
 	children?: ReactNode;
+	forceExpand?: boolean;
 	onRunInTerminal?: (cmd: string) => void;
 }) {
 	const [copied, setCopied] = useState<CopyState>("idle");
 	const [wrapped, setWrapped] = useState(false);
 	const [expanded, setExpanded] = useState(false);
 	const match = /language-([^\s]+)/.exec(className || "");
-	const lang = (match?.[1] || "text").toLowerCase();
+	const rawLang = match?.[1] || "text";
+	const colonIdx = rawLang.indexOf(":");
+	const langPart = colonIdx >= 0 ? rawLang.slice(0, colonIdx) : rawLang;
+	const fileHint = colonIdx >= 0 ? rawLang.slice(colonIdx + 1) : undefined;
+	const lang = (langPart || inferLangFromPath(fileHint) || "text").toLowerCase();
 	const raw = String(children ?? "").replace(/\n$/, "");
 	const lineCount = countLines(raw);
 	const collapsible = lineCount > 45;
+	const isExpanded = expanded || forceExpand;
 	const canRun = Boolean(onRunInTerminal && SHELL_LANGS.has(lang) && raw.trim());
 
 	const copy = () => {
@@ -154,15 +191,18 @@ function CodeBlock({
 	};
 
 	return (
-		<div className={`cc-codeblock ${wrapped ? "is-wrapped" : ""} ${collapsible && !expanded ? "is-collapsed" : ""}`.trim()}>
+		<div className={`cc-codeblock ${wrapped ? "is-wrapped" : ""} ${collapsible && !isExpanded ? "is-collapsed" : ""}`.trim()}>
 			<div className="cc-codeblock-head">
-				<span className="cc-codeblock-lang">{lang}{lineCount > 6 ? ` · ${lineCount} 行` : ""}</span>
+				<span className="cc-codeblock-lang">
+					{fileHint ? `${lang} · ${fileHint}` : lang}
+					{lineCount > 6 ? ` · ${lineCount} 行` : ""}
+				</span>
 				<div className="cc-codeblock-actions">
 					{canRun && (
 						<button
 							type="button"
 							className="cc-codeblock-copy"
-							onClick={() => onRunInTerminal?.(raw.trim())}
+							onClick={() => onRunInTerminal?.(raw.trim().replace(/^\$\s+/gm, ""))}
 							title="将此命令填入底部集成终端"
 						>
 							<TerminalIcon size={12} />
@@ -195,7 +235,7 @@ function CodeBlock({
 			</pre>
 			{collapsible && (
 				<button type="button" className="cc-codeblock-expand" onClick={() => setExpanded((v) => !v)}>
-					{expanded ? "收起代码" : `展开全部 ${lineCount} 行`}
+					{isExpanded ? "收起代码" : `展开全部 ${lineCount} 行`}
 				</button>
 			)}
 		</div>
@@ -206,12 +246,16 @@ const REMARK_PLUGINS = [remarkGfm];
 
 const MarkdownContent = memo(function MarkdownContent({
 	text,
+	forceExpand = false,
 	onOpenPreview,
 	onRunInTerminal,
+	onOpenFile,
 }: {
 	text: string;
+	forceExpand?: boolean;
 	onOpenPreview?: (url: string) => void;
 	onRunInTerminal?: (cmd: string) => void;
+	onOpenFile?: OpenFileHandler;
 }) {
 	const components = useMemo<Components>(
 		() => ({
@@ -241,6 +285,21 @@ const MarkdownContent = memo(function MarkdownContent({
 						</a>
 					);
 				}
+				const fileLink = typeof href === "string" && onOpenFile ? parseMarkdownFileHref(href) : undefined;
+				if (fileLink && onOpenFile) {
+					return (
+						<a
+							href={href}
+							onClick={(event) => {
+								event.preventDefault();
+								onOpenFile(fileLink.path, fileLink.line);
+							}}
+							{...props}
+						>
+							{children}
+						</a>
+					);
+				}
 				return (
 					<a href={href} target="_blank" rel="noreferrer" {...props}>
 						{children}
@@ -251,7 +310,7 @@ const MarkdownContent = memo(function MarkdownContent({
 				const isBlock = Boolean(className) || String(children).includes("\n");
 				if (isBlock) {
 					return (
-						<CodeBlock className={className} onRunInTerminal={onRunInTerminal}>
+						<CodeBlock className={className} forceExpand={forceExpand} onRunInTerminal={onRunInTerminal}>
 							{children}
 						</CodeBlock>
 					);
@@ -263,7 +322,7 @@ const MarkdownContent = memo(function MarkdownContent({
 				);
 			},
 		}),
-		[onOpenPreview, onRunInTerminal],
+		[forceExpand, onOpenFile, onOpenPreview, onRunInTerminal],
 	);
 	return (
 		<div className="cl-markdown">
@@ -328,7 +387,20 @@ function CopyUserButton({ text }: { text: string }) {
 	);
 }
 
-const ThinkingBlock = memo(function ThinkingBlock({ thinking, active }: { thinking: string; active: boolean }) {
+const ThinkingBlock = memo(function ThinkingBlock({
+	thinking,
+	active,
+	forceExpand = false,
+	onOpenPreview,
+	onOpenFile,
+}: {
+	thinking: string;
+	active: boolean;
+	forceExpand?: boolean;
+	onOpenPreview?: (url: string) => void;
+	onOpenFile?: OpenFileHandler;
+}) {
+	const [open, setOpen] = useState(false);
 	const [elapsedSec, setElapsedSec] = useState(0);
 	useEffect(() => {
 		if (!active) return;
@@ -353,6 +425,8 @@ const ThinkingBlock = memo(function ThinkingBlock({ thinking, active }: { thinki
 	return (
 		<AnimatedDetails
 			className={`cl-think ${active ? "thinking-active" : ""}`}
+			open={open || forceExpand}
+			onToggleOpen={setOpen}
 			summary={
 				<>
 					<span className={`cc-think-glyph ${active ? "pulse" : ""}`}>∴</span>
@@ -364,8 +438,8 @@ const ThinkingBlock = memo(function ThinkingBlock({ thinking, active }: { thinki
 				</>
 			}
 		>
-			<div className="cl-markdown cc-think-body">
-				<ReactMarkdown>{thinking}</ReactMarkdown>
+			<div className="cc-think-body">
+				<MarkdownContent text={thinking} forceExpand={forceExpand} onOpenPreview={onOpenPreview} onOpenFile={onOpenFile} />
 			</div>
 		</AnimatedDetails>
 	);
@@ -517,7 +591,34 @@ export function TranscriptView({
 		if (delta > 0) anchor.el.scrollTop = anchor.prevTop + delta;
 	}, [unitWindowLimit]);
 	const verificationEvidence = useMemo(() => collectVerificationEvidence(state.messages, backgroundMonitors), [state.messages, backgroundMonitors]);
-	const messageIndices = new Map(state.messages.map((message, index) => [message, index]));
+	const messageIndices = useMemo(() => new Map(state.messages.map((message, index) => [message, index])), [state.messages]);
+	const toolResultsById = useMemo(() => {
+		const map = new Map<string, Extract<Message, { role: "toolResult" }>>();
+		for (const msg of state.messages) {
+			if (msg.role === "toolResult") map.set(msg.toolCallId, msg);
+		}
+		return map;
+	}, [state.messages]);
+	const tasksByCallId = useMemo(() => {
+		const map = new Map<string, DesktopTask | ExternalTask>();
+		for (const t of externalTasks) {
+			if (t.parentToolCallId) map.set(t.parentToolCallId, t);
+		}
+		for (const t of tasks) {
+			if (t.parentToolCallId) map.set(t.parentToolCallId, t);
+			if (t.turnCalls) {
+				for (const cid of t.turnCalls) map.set(cid, t);
+			}
+		}
+		return map;
+	}, [tasks, externalTasks]);
+	const workflowsByCallId = useMemo(() => {
+		const map = new Map<string, WorkflowRecord>();
+		for (const wf of workflows) {
+			if (wf.toolCallId) map.set(wf.toolCallId, wf);
+		}
+		return map;
+	}, [workflows]);
 	const approvals = approvalTool ? Object.entries(state.tools)
 		.filter(([, tool]) => tool.name === approvalTool && tool.status === "running") : [];
 	const waitingToolId = approvals.length === 1 ? approvals[0][0] : undefined;
@@ -674,9 +775,14 @@ export function TranscriptView({
 				if (unit.kind === "bash") {
 					const message = unit.message;
 					const ok = message.exitCode === 0;
-					const lines = message.output ? message.output.trimEnd().split("\n") : [];
+					const cleanOut = stripAnsi(message.output);
+					const lines = cleanOut ? cleanOut.trimEnd().split("\n") : [];
 					const preview = lines[0]?.slice(0, 100) || "(No output)";
-					return <InlineBashBlock key={`bash-${message.timestamp}-${index}`} command={message.command} output={message.output} exitCode={message.exitCode} truncated={message.truncated} fullOutputPath={message.fullOutputPath} ok={ok} preview={preview} />;
+					return (
+						<ErrorBoundary key={`bash-${message.timestamp}-${index}`} variant="inline" label="命令输出">
+							<InlineBashBlock command={message.command} output={cleanOut} exitCode={message.exitCode} truncated={message.truncated} fullOutputPath={message.fullOutputPath} ok={ok} preview={preview} forceExpand={forceExpandAll} />
+						</ErrorBoundary>
+					);
 				}
 				if (unit.kind === "summary") {
 					const message = unit.message;
@@ -731,9 +837,9 @@ export function TranscriptView({
 					.join("\n\n");
 				const isLatestTurn = index === allUnits.findLastIndex((u) => u.kind === "turn");
 				return (
+					<ErrorBoundary key={`turn-${last.timestamp}-${index}`} variant="inline" label="助手回复">
 					<article
 						className="cl-msg cl-msg-ai"
-						key={`turn-${last.timestamp}-${index}`}
 						data-transcript-unit={unitKey(unit, index)}
 						data-werewolf-review-id={werewolfReview?.id}
 					>
@@ -742,12 +848,12 @@ export function TranscriptView({
 								turnItems({
 									message,
 									state,
+									toolResultsById,
+									tasksByCallId,
+									workflowsByCallId,
 									isStreaming: isStreaming && part === unit.messages.length - 1,
 									waitingToolId,
-									tasks,
-									externalTasks,
 									taskProgressMap,
-									workflows,
 									todoHistory,
 									expandAll: forceExpandAll,
 									onOpenTask,
@@ -762,7 +868,9 @@ export function TranscriptView({
 								}),
 							),
 							state,
+							toolResultsById,
 							isLatestTurn,
+							forceExpandAll,
 						)}
 						{errorMessage && !aborted && (
 							<div className="cl-msg-error" role="alert">
@@ -820,6 +928,7 @@ export function TranscriptView({
 							</footer>
 						)}
 					</article>
+					</ErrorBoundary>
 				);
 			})}
 			{werewolfReport && (
@@ -851,12 +960,12 @@ type TurnItem = { key: string; block: TurnBlock; node: ReactNode; live?: boolean
 function turnItems({
 	message,
 	state,
+	toolResultsById,
+	tasksByCallId,
+	workflowsByCallId,
 	isStreaming,
 	waitingToolId,
-	tasks,
-	externalTasks,
 	taskProgressMap,
-	workflows,
 	todoHistory,
 	expandAll,
 	onOpenTask,
@@ -871,12 +980,12 @@ function turnItems({
 }: {
 	message: Assistant;
 	state: Transcript;
+	toolResultsById: Map<string, Extract<Message, { role: "toolResult" }>>;
+	tasksByCallId: Map<string, DesktopTask | ExternalTask>;
+	workflowsByCallId: Map<string, WorkflowRecord>;
 	isStreaming: boolean;
 	waitingToolId?: string;
-	tasks: DesktopTask[];
-	externalTasks: ExternalTask[];
 	taskProgressMap: Record<string, TaskProgress>;
-	workflows: WorkflowRecord[];
 	/** The list each TodoWrite call replaced, so its row can say what changed. */
 	todoHistory: Map<string, readonly TodoLike[] | undefined>;
 	/** Transcript search is open: rows that hide content open so it can be found. */
@@ -900,12 +1009,8 @@ function turnItems({
 	message.content.forEach((block, part) => {
 		const key = `${message.timestamp}-${part}`;
 		if (block.type === "toolCall" && block.name === "Agent") {
-			const result = state.messages.find(
-				(item): item is Extract<Message, { role: "toolResult" }> => item.role === "toolResult" && item.toolCallId === block.id,
-			);
-			const task =
-				tasks.find((t) => t.parentToolCallId === block.id || t.turnCalls?.includes(block.id)) ??
-				externalTasks.find((t) => t.parentToolCallId === block.id);
+			const result = toolResultsById.get(block.id);
+			const task = tasksByCallId.get(block.id);
 			const call: AgentCall = {
 				id: block.id,
 				args: block.arguments,
@@ -927,7 +1032,7 @@ function turnItems({
 			return;
 		}
 		if (block.type === "toolCall" && block.name === "WorkflowRun") {
-			const match = workflows.find((wf) => wf.toolCallId === block.id);
+			const match = workflowsByCallId.get(block.id);
 			if (match) {
 				agentBlock = undefined;
 				items.push({
@@ -959,7 +1064,7 @@ function turnItems({
 					<div className={`cc-ai-text ${activeStreamText ? "is-streaming" : ""}`.trim()} key={key}>
 						<span className="cc-ai-bullet" aria-hidden="true" />
 						<div className="cc-ai-text-inner">
-							<MarkdownContent text={block.text} onOpenPreview={onOpenPreview} onRunInTerminal={onRerunCheck} />
+							<MarkdownContent text={block.text} forceExpand={expandAll} onOpenPreview={onOpenPreview} onRunInTerminal={onRerunCheck} onOpenFile={onOpenFile} />
 						</div>
 					</div>
 				),
@@ -973,16 +1078,14 @@ function turnItems({
 				key,
 				block,
 				live: activeThink,
-				node: <ThinkingBlock key={key} thinking={block.thinking} active={activeThink} />,
+				node: <ThinkingBlock key={key} thinking={block.thinking} active={activeThink} forceExpand={expandAll} onOpenPreview={onOpenPreview} onOpenFile={onOpenFile} />,
 			});
 			return;
 		}
 		if (block.type !== "toolCall") return;
 		const todos = block.name === "TodoWrite" ? todoArgs(block.arguments) : undefined;
 		if (todos) {
-			const todoResult = state.messages.find(
-				(item): item is Extract<Message, { role: "toolResult" }> => item.role === "toolResult" && item.toolCallId === block.id,
-			);
+			const todoResult = toolResultsById.get(block.id);
 			// A rejected or failed call changed nothing; the generic card shows its error.
 			if (!todoResult?.isError) {
 				items.push({
@@ -1001,13 +1104,9 @@ function turnItems({
 				return;
 			}
 		}
-		const result = state.messages.find(
-			(item): item is Extract<Message, { role: "toolResult" }> => item.role === "toolResult" && item.toolCallId === block.id,
-		);
+		const result = toolResultsById.get(block.id);
 		const progress = state.tools[block.id];
-		const matchedTask =
-			tasks.find((t) => t.parentToolCallId === block.id || t.turnCalls?.includes(block.id)) ??
-			externalTasks.find((t) => t.parentToolCallId === block.id);
+		const matchedTask = tasksByCallId.get(block.id);
 		items.push({
 			key: block.id,
 			block,
@@ -1021,6 +1120,7 @@ function turnItems({
 					result={result}
 					matchedTask={matchedTask}
 					taskProgress={matchedTask ? taskProgressMap[matchedTask.id] : undefined}
+					forceExpand={expandAll}
 					onOpenTask={onOpenTask}
 					onBackgroundTask={onBackgroundTask}
 					onStopTask={onStopTask}
@@ -1065,7 +1165,13 @@ type EditSpotlight = {
 );
 
 /** Folds every run of work steps (tool calls plus the thinking between them) in a turn into one ToolGroup. */
-function groupTurnItems(items: TurnItem[], state: Transcript, isLatestTurn = false): ReactNode[] {
+function groupTurnItems(
+	items: TurnItem[],
+	state: Transcript,
+	toolResultsById: Map<string, Extract<Message, { role: "toolResult" }>>,
+	isLatestTurn = false,
+	forceExpand = false,
+): ReactNode[] {
 	const entries: Array<
 		| { kind: "node"; node: ReactNode }
 		| {
@@ -1099,9 +1205,7 @@ function groupTurnItems(items: TurnItem[], state: Transcript, isLatestTurn = fal
 				continue;
 			}
 			counts[GROUP_KIND[b.name]]++;
-			const res = state.messages.find(
-				(m): m is Extract<Message, { role: "toolResult" }> => m.role === "toolResult" && m.toolCallId === b.id,
-			);
+			const res = toolResultsById.get(b.id);
 			const isRunning = !res && (state.tools[b.id]?.status ?? "running") === "running";
 			if (res) {
 				if (res.isError) failed = true;
@@ -1182,6 +1286,7 @@ function groupTurnItems(items: TurnItem[], state: Transcript, isLatestTurn = fal
 				live={entry.live}
 				editSpotlights={entry.editSpotlights}
 				autoExpandLastEdit={idx === lastEditGroupIdx}
+				forceExpand={forceExpand}
 			>
 				{entry.children}
 			</ToolGroup>
@@ -1189,13 +1294,23 @@ function groupTurnItems(items: TurnItem[], state: Transcript, isLatestTurn = fal
 	);
 }
 
-function EditSpotlightRow({ item, defaultOpen = false }: { item: EditSpotlight; defaultOpen?: boolean }) {
+function EditSpotlightRow({
+	item,
+	defaultOpen = false,
+	forceExpand = false,
+}: {
+	item: EditSpotlight;
+	defaultOpen?: boolean;
+	forceExpand?: boolean;
+}) {
 	const [open, setOpen] = useState(defaultOpen);
+	const [showAllLines, setShowAllLines] = useState(false);
+	const isOpen = open || forceExpand;
 	const baseName = item.target.split("/").pop() || item.target;
 	const dirPrefix = item.target.includes("/") ? item.target.slice(0, item.target.lastIndexOf("/") + 1) : "";
 	return (
-		<div className={`cc-edit-spotlight ${open ? "is-open" : ""}`}>
-			<button type="button" className="cc-edit-spotlight-row" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+		<div className={`cc-edit-spotlight ${isOpen ? "is-open" : ""}`}>
+			<button type="button" className="cc-edit-spotlight-row" onClick={() => setOpen((v) => !v)} aria-expanded={isOpen}>
 				<span className="cc-edit-spotlight-icon" aria-hidden="true">
 					<FilePen size={11.5} />
 				</span>
@@ -1216,7 +1331,7 @@ function EditSpotlightRow({ item, defaultOpen = false }: { item: EditSpotlight; 
 				)}
 				<ChevronRight size={13} className="cl-tool-chevron" />
 			</button>
-			<SmoothCollapse open={open}>
+			<SmoothCollapse open={isOpen}>
 				<div className="cc-edit-spotlight-diff">
 					{item.kind === "edit" ? (
 						item.editPairs.map((pair, idx) => (
@@ -1225,7 +1340,17 @@ function EditSpotlightRow({ item, defaultOpen = false }: { item: EditSpotlight; 
 							</div>
 						))
 					) : item.content ? (
-						<CodeLines content={item.content.split("\n").slice(0, 40).join("\n")} lang={inferLangFromPath(item.target)} />
+						<>
+							<CodeLines
+								content={showAllLines || forceExpand || item.writtenLines <= 40 ? item.content : item.content.split("\n").slice(0, 40).join("\n")}
+								lang={inferLangFromPath(item.target)}
+							/>
+							{item.writtenLines > 40 && !forceExpand && (
+								<button type="button" className="cc-codeblock-expand" onClick={() => setShowAllLines((v) => !v)}>
+									{showAllLines ? "收起至前 40 行" : `展开全部 ${item.writtenLines} 行`}
+								</button>
+							)}
+						</>
 					) : (
 						<span className="cc-tool-badge">空文件</span>
 					)}
@@ -1243,6 +1368,7 @@ function ToolGroup({
 	live,
 	editSpotlights,
 	autoExpandLastEdit = false,
+	forceExpand = false,
 	children,
 }: {
 	summary: string;
@@ -1251,20 +1377,22 @@ function ToolGroup({
 	live: ReactNode[];
 	editSpotlights: EditSpotlight[];
 	autoExpandLastEdit?: boolean;
+	forceExpand?: boolean;
 	children: ReactNode;
 }) {
 	const [open, setOpen] = useState(false);
+	const isOpen = open || forceExpand;
 	const completeCounts = editSpotlights.every((item) => item.kind === "edit" && item.diffStat !== undefined);
 	const totalAdd = editSpotlights.reduce((sum, item) => sum + (item.kind === "edit" ? item.diffStat?.additions ?? 0 : 0), 0);
 	const totalDel = editSpotlights.reduce((sum, item) => sum + (item.kind === "edit" ? item.diffStat?.removals ?? 0 : 0), 0);
 	return (
-		<div className={`cl-tool-group ${running ? "running" : failed ? "error" : "done"} ${open ? "is-open" : ""}`}>
-			<button type="button" className="cc-tool-row cc-tool-group-head" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+		<div className={`cl-tool-group ${running ? "running" : failed ? "error" : "done"} ${isOpen ? "is-open" : ""}`}>
+			<button type="button" className="cc-tool-row cc-tool-group-head" onClick={() => setOpen((v) => !v)} aria-expanded={isOpen}>
 				<span className={`cc-dot ${running ? "run" : failed ? "err" : "ok"}`} />
 				<span className="cc-tool-head">
 					<span className="cc-tool-verb cc-tool-group-summary">{summary}{failed && <span className="cc-tool-error-label"> · 有失败步骤</span>}</span>
 				</span>
-				{!open && completeCounts && (totalAdd > 0 || totalDel > 0) && (
+				{!isOpen && completeCounts && (totalAdd > 0 || totalDel > 0) && (
 					<span className="cc-tool-diff-stat">
 						{totalAdd > 0 && <span className="add">+{totalAdd}</span>}
 						{totalDel > 0 && <span className="del">-{totalDel}</span>}
@@ -1272,16 +1400,17 @@ function ToolGroup({
 				)}
 				<ChevronRight size={13} className="cl-tool-chevron" />
 			</button>
-			<SmoothCollapse open={open}>
+			<SmoothCollapse open={isOpen}>
 				<div className="cc-tool-group-body">{children}</div>
 			</SmoothCollapse>
-			{!open && (live.length > 0 || editSpotlights.length > 0) && (
+			{!isOpen && (live.length > 0 || editSpotlights.length > 0) && (
 				<div className="cc-tool-group-body">
 					{editSpotlights.map((item, idx) => (
 						<EditSpotlightRow
 							key={item.id}
 							item={item}
 							defaultOpen={autoExpandLastEdit && idx === editSpotlights.length - 1}
+							forceExpand={forceExpand}
 						/>
 					))}
 					{live}
@@ -1577,6 +1706,7 @@ function InlineBashBlock({
 	fullOutputPath,
 	ok,
 	preview,
+	forceExpand = false,
 }: {
 	command: string;
 	output: string;
@@ -1585,11 +1715,13 @@ function InlineBashBlock({
 	fullOutputPath?: string;
 	ok: boolean;
 	preview: string;
+	forceExpand?: boolean;
 }) {
 	const [open, setOpen] = useState(false);
+	const isOpen = open || forceExpand;
 	return (
-		<div className={`cl-tool ${ok ? "done" : "error"} ${open ? "is-open" : ""}`}>
-			<button type="button" className="cc-tool-row" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+		<div className={`cl-tool ${ok ? "done" : "error"} ${isOpen ? "is-open" : ""}`}>
+			<button type="button" className="cc-tool-row" onClick={() => setOpen((v) => !v)} aria-expanded={isOpen}>
 				<span className="cc-tool-icon" aria-hidden="true"><TerminalIcon size={11.5} /></span>
 				<span className="cc-tool-head">
 					<span className="cc-tool-verb">命令</span>
@@ -1602,7 +1734,7 @@ function InlineBashBlock({
 				<span className="cc-tree-arm">⎿</span>
 				<span className="cc-tree-text">{preview}</span>
 			</div>
-			<SmoothCollapse open={open}>
+			<SmoothCollapse open={isOpen}>
 				<div className="cl-tool-body">
 					<pre className="cc-bash-out">{`$ ${command}\n${output || "(无输出)"}`}</pre>
 					{truncated && <p className="cl-truncated">输出已截断，完整输出：{fullOutputPath}</p>}
@@ -1668,6 +1800,7 @@ function ToolCard({
 	result,
 	matchedTask,
 	taskProgress,
+	forceExpand = false,
 	onOpenTask,
 	onBackgroundTask,
 	onStopTask,
@@ -1681,6 +1814,7 @@ function ToolCard({
 	result?: Extract<Message, { role: "toolResult" }>;
 	matchedTask?: DesktopTask | ExternalTask;
 	taskProgress?: TaskProgress;
+	forceExpand?: boolean;
 	onOpenTask?: (taskId: string) => void;
 	onBackgroundTask?: (taskId: string) => void;
 	onStopTask?: (taskId: string, kind: "pi" | "external") => void;
@@ -1688,12 +1822,13 @@ function ToolCard({
 	onZoomImage?: (image: ImagePreview) => void;
 }) {
 	const archivedOutput = toolOutputReference(result?.details);
-	const output = result
+	const rawOutput = result
 		? result.content
 				.filter((block) => block.type === "text")
 				.map((block) => block.text)
 				.join("\n")
 		: progress?.output;
+	const output = rawOutput ? stripAnsi(rawOutput) : rawOutput;
 	const images = result
 		? result.content.filter((block): block is Extract<typeof block, { type: "image" }> => block.type === "image")
 		: [];
@@ -1717,7 +1852,7 @@ function ToolCard({
 	const dotClass = effectiveStatus === "error" ? "err" : effectiveStatus === "done" ? "ok" : "run";
 	const [open, setOpen] = useState<boolean>();
 	const hasInlineBody = Boolean((info.editPairs && info.editPairs.length > 0) || (info.todos && info.todos.length > 0));
-	const isOpen = open ?? ((status === "running" && !waitingForApproval) || (!waitingForApproval && hasInlineBody));
+	const isOpen = forceExpand || (open ?? ((status === "running" && !waitingForApproval) || (!waitingForApproval && hasInlineBody)));
 	const showLiveTimer = effectiveStatus === "running" && !waitingForApproval && !matchedTask && typeof progress?.startedAt === "number";
 	const [tickNow, setTickNow] = useState(() => Date.now());
 	useEffect(() => {

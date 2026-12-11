@@ -41,17 +41,28 @@ export function PreviewPanel({
 	useEffect(() => setInputUrl(url), [url]);
 	useEffect(() => {
 		let cancelled = false;
+		let retryTimer: ReturnType<typeof setTimeout> | undefined;
 		setReachable(null);
-		void window.pi
-			.probePreview(activeUrl)
-			.then((ok) => {
-				if (!cancelled) setReachable(ok);
-			})
-			.catch(() => {
-				if (!cancelled) setReachable(false);
-			});
+		const probe = () => {
+			void window.pi
+				.probePreview(activeUrl)
+				.then((ok) => {
+					if (cancelled) return;
+					setReachable(ok);
+					if (!ok) {
+						retryTimer = setTimeout(probe, 2500);
+					}
+				})
+				.catch(() => {
+					if (cancelled) return;
+					setReachable(false);
+					retryTimer = setTimeout(probe, 2500);
+				});
+		};
+		probe();
 		return () => {
 			cancelled = true;
+			if (retryTimer) clearTimeout(retryTimer);
 		};
 	}, [activeUrl, reloadKey]);
 
@@ -127,20 +138,21 @@ export function PreviewPanel({
 			</SurfacePresence>
 			{error && <div className="live-error" role="alert">{error}</div>}
 			<div className={`cc-preview-stage ${mobile ? "is-mobile" : "is-desktop"}`}>
-				{reachable === false && (
+				{reachable === false ? (
 					<div className="cc-empty-state cc-preview-empty" role="status">
 						<Globe size={22} aria-hidden="true" />
 						<strong>{new URL(activeUrl).host} 无法连接</strong>
-						<p>先在终端启动本地开发服务器，再点右上角的刷新。</p>
+						<p>先在终端启动本地开发服务器，启动后将自动连接预览。</p>
 					</div>
+				) : (
+					<iframe
+						key={`${activeUrl}-${reloadKey}`}
+						title="本地应用网页预览"
+						src={activeUrl}
+						className={mobile ? "mobile" : ""}
+						sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups"
+					/>
 				)}
-				<iframe
-					key={`${activeUrl}-${reloadKey}`}
-					title="本地应用网页预览"
-					src={activeUrl}
-					className={mobile ? "mobile" : ""}
-					sandbox="allow-scripts allow-same-origin allow-forms"
-				/>
 			</div>
 		</aside>
 	);

@@ -59,15 +59,61 @@ export function SlidingTabList({
 		if (!root || typeof ResizeObserver === "undefined") return;
 		const observer = new ResizeObserver(() => measure());
 		observer.observe(root);
-		for (const btn of root.querySelectorAll("button")) observer.observe(btn);
-		return () => observer.disconnect();
-	}, [measure, children]);
+		const observedButtons = new Set<HTMLButtonElement>();
+		const syncButtons = () => {
+			const current = new Set(root.querySelectorAll("button"));
+			for (const btn of observedButtons) {
+				if (!current.has(btn)) {
+					observer.unobserve(btn);
+					observedButtons.delete(btn);
+				}
+			}
+			for (const btn of current) {
+				if (!observedButtons.has(btn)) {
+					observer.observe(btn);
+					observedButtons.add(btn);
+				}
+			}
+		};
+		syncButtons();
+		const mut = new MutationObserver(() => {
+			syncButtons();
+			measure();
+		});
+		mut.observe(root, { childList: true });
+		return () => {
+			mut.disconnect();
+			observer.disconnect();
+		};
+	}, [measure]);
+
+	const { onKeyDown, ...divProps } = rest;
 
 	return (
 		<div
 			ref={containerRef}
 			className={`cc-sliding-tabs cc-sliding-tabs-${variant} ${className}`.trim()}
-			{...rest}
+			{...divProps}
+			onKeyDown={(event) => {
+				onKeyDown?.(event);
+				if (event.defaultPrevented || rest.role !== "tablist") return;
+				if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+				const root = containerRef.current;
+				if (!root) return;
+				const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>('button[role="tab"]:not([disabled])'));
+				if (tabs.length < 2) return;
+				const currentIdx = tabs.indexOf(document.activeElement as HTMLButtonElement);
+				const activeIdx = currentIdx >= 0 ? currentIdx : Math.max(0, tabs.findIndex((btn) => btn.getAttribute("aria-selected") === "true"));
+				event.preventDefault();
+				const nextIdx =
+					event.key === "Home" ? 0
+					: event.key === "End" ? tabs.length - 1
+					: event.key === "ArrowRight" ? (activeIdx + 1) % tabs.length
+					: (activeIdx - 1 + tabs.length) % tabs.length;
+				const target = tabs[nextIdx];
+				target.focus();
+				target.click();
+			}}
 		>
 			{glider.w > 0 && (
 				<span

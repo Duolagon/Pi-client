@@ -680,6 +680,8 @@
 	background-image: linear-gradient(90deg, #0f766e, #1d4ed8 50%, #0f766e);
 }
 .cc-prompt-tier { display: flex; width: fit-content; margin: 0 0 4px; }
+.cc-prompt-tier .cc-ultracode-badge,
+.cc-prompt-tier .cc-multi-badge { animation: none; background-position: 0 0; }
 @keyframes cc-ultracode-flow { to { background-position: 200% 0; } }
 .cc-input-wrap {
 	position: relative;

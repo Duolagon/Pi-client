@@ -17,8 +17,10 @@
 	--lh-tight: 1.3;
 	--lh-body: 1.6;
 	--font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans", sans-serif;
+	--font-sans: var(--font-ui);
 	--font-display: var(--font-ui);
 	--mono: "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+	--font-mono: var(--mono);
 
 	/* Radius: control → card → panel → pill */
 	--r-sm: 6px;
@@ -105,8 +107,10 @@
 	color-scheme: dark;
 }
 
-/* Map the shared prototype variables so dialogs and panels follow the same palette. */
-:root {
+/* Map the shared prototype variables so dialogs and panels follow the same palette across all themes. */
+:root,
+:root[data-theme="dark"],
+:root[data-theme="grail"] {
 	--bg: var(--cl-bg);
 	--sidebar: var(--cl-side);
 	--surface: var(--cl-surface);
@@ -3561,9 +3565,9 @@ body {
 }
 .cc-eta-pill.overdue,
 .cc-eta-pill.stale {
-	color: #b45309;
-	background: rgba(245, 158, 11, 0.14);
-	border-color: rgba(245, 158, 11, 0.35);
+	color: var(--cl-amber);
+	background: var(--cl-amber-soft);
+	border-color: color-mix(in srgb, var(--cl-amber) 36%, transparent);
 }
 .cc-eta-summary-bar {
 	display: flex;
@@ -5452,3 +5456,173 @@ body.cc-resizing iframe {
 	margin-top: 4px;
 }
 .live-multi-row input { min-width: 0; }
+
+/* ── Commercial Agent Code Client Enhancements ── */
+::highlight(pi-find) {
+	background-color: rgba(245, 158, 11, 0.34);
+	color: inherit;
+}
+::highlight(pi-find-active) {
+	background-color: rgba(234, 88, 12, 0.58);
+	color: inherit;
+}
+
+.cc-error-boundary-shell {
+	min-height: 100dvh;
+	display: grid;
+	place-items: center;
+	padding: 24px;
+	background: var(--cl-bg);
+	color: var(--cl-text);
+}
+.cc-error-boundary-card {
+	width: min(620px, 100%);
+	display: grid;
+	gap: 12px;
+	padding: 20px;
+	border-radius: var(--r-lg);
+	border: 1px solid color-mix(in srgb, var(--cl-red) 36%, var(--cl-line));
+	background: var(--cl-surface);
+	box-shadow: var(--elev-3);
+}
+.cc-error-boundary-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	color: var(--cl-red);
+}
+.cc-error-boundary-head h2 {
+	margin: 0;
+	font-size: var(--fs-lg);
+}
+.cc-error-boundary-card p {
+	margin: 0;
+	font-size: var(--fs-md);
+	color: var(--cl-2);
+}
+.cc-error-boundary-card pre {
+	max-height: 220px;
+	overflow: auto;
+	margin: 0;
+}
+.cc-error-boundary-inline {
+	padding: 10px 12px;
+	margin: 6px 0;
+	border-radius: var(--r-md);
+	border: 1px solid color-mix(in srgb, var(--cl-red) 32%, var(--cl-line));
+	background: color-mix(in srgb, var(--cl-red) 7%, var(--cl-surface));
+	color: var(--cl-text);
+}
+.cc-error-boundary-inline.is-panel {
+	margin: 12px;
+}
+.cc-error-boundary-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+}
+.cc-error-boundary-title {
+	display: inline-flex;
+	align-items: center;
+	gap: 7px;
+	min-width: 0;
+	font-size: var(--fs-sm);
+}
+.cc-error-boundary-title svg {
+	color: var(--cl-red);
+	flex-shrink: 0;
+}
+.cc-error-boundary-title span {
+	color: var(--cl-2);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.cc-diff-word-add {
+	background: color-mix(in srgb, var(--cl-green) 26%, transparent);
+	border-radius: 3px;
+}
+.cc-diff-word-del {
+	background: color-mix(in srgb, var(--cl-red) 26%, transparent);
+	border-radius: 3px;
+}
+
+.cc-attention-more {
+	width: 100%;
+	padding: 4px 8px;
+	margin-top: 2px;
+	border: 0;
+	border-radius: var(--r-sm);
+	background: transparent;
+	color: var(--cl-clay);
+	font-size: 11.5px;
+	font-weight: 500;
+	text-align: left;
+	cursor: pointer;
+}
+.cc-attention-more:hover {
+	background: var(--cl-hover);
+}
+.cc-attention-finished-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px;
+}
+.cc-attention-clear {
+	padding: 2px 6px;
+	border: 0;
+	border-radius: var(--r-sm);
+	background: transparent;
+	color: var(--cl-3);
+	font-size: 11px;
+	cursor: pointer;
+	flex-shrink: 0;
+}
+.cc-attention-clear:hover {
+	color: var(--cl-text);
+	background: var(--cl-hover);
+}
+.cl-side-section-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px;
+	padding-right: 8px;
+}
+.cc-history-scope-btn {
+	padding: 1px 7px;
+	border-radius: var(--r-pill);
+	border: 1px solid var(--cl-line);
+	background: var(--cl-surface);
+	color: var(--cl-3);
+	font-size: 11px;
+	line-height: 1.5;
+	cursor: pointer;
+	transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+.cc-history-scope-btn:hover {
+	border-color: var(--cl-clay);
+	color: var(--cl-text);
+}
+.cc-history-scope-btn.active {
+	border-color: color-mix(in srgb, var(--cl-clay) 45%, var(--cl-line));
+	background: var(--cl-clay-soft);
+	color: var(--cl-clay);
+	font-weight: 550;
+}
+.cc-surface-exit-layer {
+	position: fixed;
+	inset: 0;
+	z-index: 95;
+	pointer-events: none;
+}
+.cc-back-hub-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	margin-bottom: 8px;
+	width: fit-content;
+}

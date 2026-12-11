@@ -321,6 +321,13 @@ body.cc-resizing .cc-terminal-track {
 	color: var(--cl-1);
 }
 
+.cc-theme-pill.grail:hover:not(:disabled) {
+	background: linear-gradient(135deg, rgba(242, 201, 107, 0.26) 0%, rgba(142, 162, 255, 0.22) 100%);
+	border-color: rgba(242, 201, 107, 0.65);
+	color: #fff1b8;
+	box-shadow: 0 0 14px rgba(242, 201, 107, 0.24);
+}
+
 /* ── 3. Modals, Popovers & Tactile Micro-interactions ── */
 
 .modal[open] .modal-shell {
@@ -874,6 +881,49 @@ button:not(:disabled):active {
 
 .cc-select-menu.align-right {
 	right: 0;
+}
+
+.cc-select-menu.is-portal {
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+	-webkit-app-region: no-drag;
+}
+
+.cc-select-options-scroll {
+	overflow-y: auto;
+	flex: 1 1 auto;
+	min-height: 0;
+}
+
+.cc-select-search {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 5px 8px;
+	margin-bottom: 3px;
+	border-bottom: 1px solid var(--cl-line-soft);
+	color: var(--cl-3);
+	flex-shrink: 0;
+}
+
+.cc-select-search input {
+	flex: 1;
+	min-width: 0;
+	border: 0;
+	background: transparent;
+	color: var(--cl-1);
+	font: inherit;
+	font-size: 12px;
+	padding: 2px 0;
+	outline: none;
+}
+
+.cc-select-empty {
+	padding: 10px 8px;
+	text-align: center;
+	font-size: 12px;
+	color: var(--cl-3);
 }
 
 .cc-select-option {
@@ -4548,7 +4598,7 @@ body.cc-resizing .live-app {
 	border-radius: 5px;
 	border: 1px solid var(--cl-line);
 	background: color-mix(in srgb, var(--cl-surface) 75%, transparent);
-	font-family: var(--font-sans);
+	font-family: var(--font-ui);
 	font-size: 10.5px;
 	font-weight: 500;
 	color: var(--cl-3);
@@ -4685,7 +4735,7 @@ body.cc-resizing .live-app {
 	border-radius: 10px;
 	border: 1px solid var(--cl-line);
 	background: var(--cl-soft);
-	font-family: var(--font-mono);
+	font-family: var(--mono);
 	font-size: 12px;
 	line-height: 1.55;
 	white-space: pre-wrap;

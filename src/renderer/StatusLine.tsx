@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { BarChart3, Layers } from "lucide-react";
+import { Archive, BarChart3, Layers } from "lucide-react";
 import type { Provider, ProviderBalanceResult, Snapshot } from "../shared.ts";
 import { SurfacePresence } from "./Presence.tsx";
 import { desktopProvider } from "./status-line-state.ts";
@@ -115,6 +115,8 @@ export function StatusLine({
 	running,
 	gitBranch,
 	hideModel = false,
+	canCompact = false,
+	onCompact,
 	onOpenContext,
 	onOpenStats,
 }: {
@@ -122,6 +124,8 @@ export function StatusLine({
 	running: boolean;
 	gitBranch?: string;
 	hideModel?: boolean;
+	canCompact?: boolean;
+	onCompact?: () => void;
 	onOpenContext?: () => void;
 	onOpenStats?: () => void;
 }) {
@@ -252,8 +256,20 @@ export function StatusLine({
 							</div>
 						</div>
 						{balance && <p className="cc-telemetry-balance">{balance.title.replace(/^账户余额（[^）]+）\n?/, "")}</p>}
-						{(onOpenContext || onOpenStats) && (
+						{(onOpenContext || onOpenStats || (onCompact && canCompact)) && (
 							<div className="cc-telemetry-actions">
+								{onCompact && canCompact && (
+									<button
+										type="button"
+										className="cc-mini-btn"
+										onClick={() => {
+											setHudOpen(false);
+											onCompact();
+										}}
+									>
+										<Archive size={12} /> 压缩上下文
+									</button>
+								)}
 								{onOpenContext && (
 									<button
 										type="button"

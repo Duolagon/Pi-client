@@ -750,13 +750,23 @@ export function WorkspacePanel({
 											)}
 										</div>
 										<form className="cc-commit-box" onSubmit={commit}>
-											<input aria-label="Git 提交说明" placeholder={stagedChanges.length ? `提交 ${stagedChanges.length} 个已暂存文件…` : "先暂存修改…"}
+											<textarea
+												rows={2}
+												aria-label="Git 提交说明"
+												placeholder={stagedChanges.length ? `提交 ${stagedChanges.length} 个已暂存文件…（⌘+Enter 提交，Enter 换行）` : "先暂存修改…"}
 												value={commitMessage}
 												onChange={(event) => {
 													commitEditRevision.current++;
 													setCommitDraft({ message: event.target.value });
 												}}
-												disabled={mutating || !stagedChanges.length} />
+												onKeyDown={(event) => {
+													if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing) {
+														event.preventDefault();
+														event.currentTarget.form?.requestSubmit();
+													}
+												}}
+												disabled={mutating || !stagedChanges.length}
+											/>
 											{stagedChanges.length > 0 && (generatingCommit || !commitMessage.trim()) && (
 												<button
 													type="button"

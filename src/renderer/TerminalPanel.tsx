@@ -1,16 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type UIEvent } from "react";
-import { Package, Plus, Server, Square, Terminal as TerminalIcon, X } from "lucide-react";
+import { Package, Plus, Server, Square, Terminal as TerminalIcon, Trash2, X } from "lucide-react";
 import { InteractiveTerminal } from "./InteractiveTerminal.tsx";
 import { IconButton } from "../prototype/ui.tsx";
 import { useConfirmation } from "./ConfirmationDialog.tsx";
 import { SlidingTabList } from "./SegmentedTabs.tsx";
 import { SelectPopover } from "./SelectPopover.tsx";
 import { SmoothCollapse } from "./SmoothCollapse.tsx";
+import { stripAnsi } from "./ansi.ts";
 import type { PiPackageAction, TerminalInfo } from "../shared.ts";
-
-function stripAnsi(input: string): string {
-	return input.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g, "");
-}
 
 function formatTerminalPath(raw?: string): string {
 	if (!raw) return "";
@@ -33,6 +30,7 @@ export function TerminalPanel({
 	prefill,
 	onRunBash,
 	onAbortBash,
+	onOpenPreview,
 	onClose,
 	fail,
 }: {
@@ -47,6 +45,7 @@ export function TerminalPanel({
 	prefill?: { command: string; requestId: number };
 	onRunBash: (cmd: string) => Promise<void>;
 	onAbortBash: () => void;
+	onOpenPreview?: (url: string) => void;
 	onClose: () => void;
 	fail: (error: unknown) => void;
 }) {
@@ -132,8 +131,38 @@ export function TerminalPanel({
 		setActiveId(id);
 		setMode("pty");
 		const replay = await window.pi.terminals.replay(id);
-		setTerminals((prev) => [...prev.filter((item) => item.id !== id), replay.terminal]);
+		setTerminals((prev) =>
+			prev.some((item) => item.id === id)
+				? prev.map((item) => (item.id === id ? replay.terminal : item))
+				: [...prev, replay.terminal],
+		);
 		setPtyOutputs((prev) => ({ ...prev, [id]: stripAnsi(replay.chunks.map((chunk) => chunk.data).join("")).slice(-80000) }));
+	};
+
+	const closePty = async (id: string) => {
+		const target = terminals.find((item) => item.id === id);
+		if (
+			target && target.status !== "exited" &&
+			!await confirm({ title: "关闭交互终端", message: "终端里正在运行的进程会被结束。", confirmLabel: "关闭终端", destructive: true })
+		) return;
+		try {
+			await window.pi.terminals.close(id);
+			setTerminals((prev) => {
+				const remaining = prev.filter((item) => item.id !== id);
+				if (activeId === id) {
+					const fallback = [...remaining].reverse().find((t) => t.status === "running" || t.status === "starting") ?? remaining[remaining.length - 1];
+					setActiveId(fallback?.id ?? null);
+				}
+				return remaining;
+			});
+			setPtyOutputs((prev) => {
+				const next = { ...prev };
+				delete next[id];
+				return next;
+			});
+		} catch (error) {
+			fail(error);
+		}
 	};
 
 	const createPty = async (remote = false) => {
@@ -247,6 +276,17 @@ export function TerminalPanel({
 									Ctrl-C
 								</button>
 							)}
+							{activePty && (
+								<button
+									type="button"
+									className="cc-mini-btn danger"
+									title="关闭并销毁当前交互终端"
+									aria-label="关闭当前交互终端"
+									onClick={() => void closePty(activePty.id)}
+								>
+									<Trash2 size={12} />
+								</button>
+							)}
 						</>
 					)}
 					<IconButton icon={X} label="关闭终端" onClick={onClose} />
@@ -276,7 +316,7 @@ export function TerminalPanel({
 
 			{mode === "bash" ? (
 				<div className="terminal-output" ref={shellRef} onScroll={updateFollowOutput}>
-					<pre>{bashOutput || "直接输入命令在当前项目运行，输出会加入会话上下文。"}</pre>
+					<pre>{bashOutput ? stripAnsi(bashOutput) : "直接输入命令在当前项目运行，输出会加入会话上下文。"}</pre>
 					<form
 						onSubmit={(event) => {
 							event.preventDefault();
@@ -315,7 +355,13 @@ export function TerminalPanel({
 					</form>
 				</div>
 			) : activePty && (activePty.label || xtermView) ? (
-				<InteractiveTerminal key={activePty.id} id={activePty.id} readOnly={readOnly || activePty.status === "exited"} fail={fail} />
+				<InteractiveTerminal
+					key={activePty.id}
+					id={activePty.id}
+					readOnly={readOnly || activePty.status === "exited"}
+					onOpenPreview={onOpenPreview}
+					fail={fail}
+				/>
 			) : (
 				<div className="terminal-output" ref={shellRef} onScroll={updateFollowOutput}>
 					<pre>{activeId ? ptyOutputs[activeId] || "PTY 已就绪，输入命令并回车…" : "点击上方 + 创建交互式终端"}</pre>

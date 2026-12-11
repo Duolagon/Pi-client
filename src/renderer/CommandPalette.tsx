@@ -89,17 +89,28 @@ function actionIcon(id: string): ReactNode {
 	}
 }
 
+function parseFileQuery(raw: string): { pathQuery: string; line?: number } {
+	const trimmed = raw.trim();
+	const match = /^(.*?):(\d+)(?::\d+)?$/.exec(trimmed);
+	if (!match || !match[1].trim()) return { pathQuery: trimmed };
+	const line = Number(match[2]);
+	return { pathQuery: match[1].trim(), ...(Number.isSafeInteger(line) && line > 0 ? { line } : {}) };
+}
+
 function highlightQuery(text: string, rawQuery: string): ReactNode {
-	const needle = rawQuery.trim();
-	if (!needle) return text;
-	const idx = text.toLowerCase().indexOf(needle.toLowerCase());
-	if (idx === -1) return text;
-	return (
-		<>
-			{text.slice(0, idx)}
-			<mark className="cc-search-mark">{text.slice(idx, idx + needle.length)}</mark>
-			{text.slice(idx + needle.length)}
-		</>
+	const tokens = rawQuery
+		.trim()
+		.split(/\s+/)
+		.map((t) => t.replace(/:\d+(?::\d+)?$/, ""))
+		.filter(Boolean);
+	if (!tokens.length) return text;
+	const escaped = tokens.map((tok) => tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+	const pattern = new RegExp(`(${escaped.join("|")})`, "ig");
+	const parts = text.split(pattern);
+	if (parts.length <= 1) return text;
+	const lowerTokens = new Set(tokens.map((t) => t.toLowerCase()));
+	return parts.map((part, idx) =>
+		lowerTokens.has(part.toLowerCase()) ? <mark key={idx} className="cc-search-mark">{part}</mark> : part,
 	);
 }
 
@@ -111,52 +122,58 @@ export function CommandPalette({
 }: {
 	actions: PaletteAction[];
 	conversationId?: string;
-	onOpenFile?: (path: string) => void;
+	onOpenFile?: (path: string, line?: number) => void;
 	close: () => void;
 }) {
 	const [query, setQuery] = useState("");
 	const [index, setIndex] = useState(0);
 	const [fileSearch, setFileSearch] = useState<{ query: string; conversationId: string; hits: FileEntry[] }>();
 	const term = query.trim();
+	const { pathQuery, line: requestedLine } = parseFileQuery(term);
 	const searchEnabled = Boolean(onOpenFile);
-	const currentFileSearch = fileSearch?.query === term && fileSearch.conversationId === conversationId ? fileSearch : undefined;
-	const pendingFiles = Boolean(term && conversationId && searchEnabled && !currentFileSearch);
+	const currentFileSearch = fileSearch?.query === pathQuery && fileSearch.conversationId === conversationId ? fileSearch : undefined;
+	const pendingFiles = Boolean(pathQuery && conversationId && searchEnabled && !currentFileSearch);
 
 	useEffect(() => {
 		setFileSearch(undefined);
-		if (!term || !conversationId || !searchEnabled) {
+		if (!pathQuery || !conversationId || !searchEnabled) {
 			return;
 		}
 		let cancelled = false;
 		const settle = (entries: FileEntry[]) => {
-			if (!cancelled) setFileSearch({ query: term, conversationId, hits: entries.filter((entry) => !entry.directory).slice(0, 8) });
+			if (!cancelled) setFileSearch({ query: pathQuery, conversationId, hits: entries.filter((entry) => !entry.directory).slice(0, 8) });
 		};
 		const timer = window.setTimeout(() => {
-			void window.pi.searchFiles(conversationId, term).then(settle, () => settle([]));
+			void window.pi.searchFiles(conversationId, pathQuery).then(settle, () => settle([]));
 		}, 60);
 		return () => {
 			cancelled = true;
 			window.clearTimeout(timer);
 		};
-	}, [term, conversationId, searchEnabled]);
+	}, [pathQuery, conversationId, searchEnabled]);
 
-	const matchedActions = actions.filter((a) =>
-		!a.disabled && `${a.label} ${a.keywords ?? ""}`.toLowerCase().includes(term.toLowerCase()),
-	);
+	const queryTokens = term.toLowerCase().split(/\s+/).filter(Boolean);
+	const matchedActions = actions.filter((a) => {
+		if (a.disabled) return false;
+		if (!queryTokens.length) return true;
+		const haystack = `${a.label} ${a.keywords ?? ""} ${a.id}`.toLowerCase();
+		return queryTokens.every((tok) => haystack.includes(tok));
+	});
 	const fileActions: PaletteAction[] = onOpenFile
 		? (currentFileSearch?.hits ?? []).map((entry) => ({
 				id: `file:${entry.path}`,
-				label: `打开文件：${entry.name}`,
-				keywords: entry.path,
-				run: () => onOpenFile(entry.path),
+				label: requestedLine ? `打开文件：${entry.name}:${requestedLine}` : `打开文件：${entry.name}`,
+				keywords: requestedLine ? `${entry.path}:${requestedLine}` : entry.path,
+				run: () => onOpenFile(entry.path, requestedLine),
 			}))
 		: [];
 	const filtered = [...matchedActions, ...fileActions];
 	const activeIdx = filtered.length ? Math.min(index, filtered.length - 1) : 0;
 
 	useEffect(() => {
-		const item = filtered[activeIdx];
-		if (item) document.getElementById(`cc-cmd-${item.id}`)?.scrollIntoView({ block: "nearest" });
+		if (filtered[activeIdx]) {
+			document.getElementById(`cc-cmd-opt-${activeIdx}`)?.scrollIntoView({ block: "nearest" });
+		}
 	}, [activeIdx, filtered]);
 
 	return (
@@ -169,7 +186,7 @@ export function CommandPalette({
 						role="combobox"
 						aria-expanded="true"
 						aria-controls="cc-cmd-results"
-						aria-activedescendant={filtered[activeIdx] ? `cc-cmd-${filtered[activeIdx].id}` : undefined}
+						aria-activedescendant={filtered[activeIdx] ? `cc-cmd-opt-${activeIdx}` : undefined}
 						aria-label="搜索客户端命令"
 						value={query}
 						onChange={(e) => {
@@ -190,7 +207,7 @@ export function CommandPalette({
 								close();
 							}
 						}}
-						placeholder="搜索命令、快捷键，或输入文件名快速预览…"
+						placeholder="搜索命令、快捷键，或输入 文件名:行号 快速预览…"
 					/>
 					<span className="cc-palette-count" aria-hidden="true">{filtered.length}</span>
 				</div>
@@ -199,7 +216,7 @@ export function CommandPalette({
 						<button
 							type="button"
 							key={item.id}
-							id={`cc-cmd-${item.id}`}
+							id={`cc-cmd-opt-${idx}`}
 							role="option"
 							aria-selected={idx === activeIdx}
 							tabIndex={-1}

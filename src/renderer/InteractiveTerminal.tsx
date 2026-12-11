@@ -7,7 +7,7 @@ function getXtermTheme(): ITheme {
 	const mode = typeof document !== "undefined" ? document.documentElement.dataset.theme : "dark";
 	if (mode === "light") {
 		return {
-			background: "#f8fafc",
+			background: "#fbfcfd",
 			foreground: "#0f172a",
 			cursor: "#2563eb",
 			cursorAccent: "#ffffff",
@@ -80,15 +80,28 @@ function getXtermTheme(): ITheme {
 	};
 }
 
-export function InteractiveTerminal({ id, readOnly, fail }: { id: string; readOnly: boolean; fail: (error: unknown) => void }) {
+export function InteractiveTerminal({
+	id,
+	readOnly,
+	onOpenPreview,
+	fail,
+}: {
+	id: string;
+	readOnly: boolean;
+	onOpenPreview?: (url: string) => void;
+	fail: (error: unknown) => void;
+}) {
 	const host = useRef<HTMLDivElement>(null);
 	const terminal = useRef<Terminal | null>(null);
+	const onOpenPreviewRef = useRef(onOpenPreview);
+	onOpenPreviewRef.current = onOpenPreview;
 
 	useEffect(() => {
 		if (!host.current) return;
 		let disposed = false;
 		let ready = false;
 		let sequence = 0;
+		let fitRaf: number | null = null;
 		const queued = new Map<number, string>();
 		const term = new Terminal({
 			fontFamily: '"SF Mono", "JetBrains Mono", SFMono-Regular, Menlo, Consolas, monospace',
@@ -98,18 +111,51 @@ export function InteractiveTerminal({ id, readOnly, fail }: { id: string; readOn
 			cursorBlink: true,
 			disableStdin: readOnly,
 			theme: getXtermTheme(),
-			linkHandler: { activate: () => {} },
+			linkHandler: {
+				activate: (_event, uri) => {
+					if (/^https?:\/\/(localhost|127\.0\.0\.1)(?::\d+)?(?:\/|$)/i.test(uri) && onOpenPreviewRef.current) {
+						onOpenPreviewRef.current(uri);
+						return;
+					}
+					if (/^https?:\/\//i.test(uri)) {
+						const anchor = document.createElement("a");
+						anchor.href = uri;
+						anchor.target = "_blank";
+						anchor.rel = "noreferrer";
+						anchor.click();
+					}
+				},
+			},
 		});
 		terminal.current = term;
 		const fit = new FitAddon();
 		term.loadAddon(fit);
 		term.open(host.current);
+		const safeFit = () => {
+			if (disposed || !host.current) return;
+			if (host.current.clientWidth < 40 || host.current.clientHeight < 40) return;
+			try {
+				fit.fit();
+			} catch {
+				// Ignore transient measurement errors while panel animates.
+			}
+		};
 		const themeObserver = new MutationObserver(() => {
 			if (!disposed) term.options.theme = getXtermTheme();
 		});
 		themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-		const resize = term.onResize(({ cols, rows }) => { if (ready && !disposed) void window.pi.terminals.resize(id, cols, rows).catch(() => {}); });
-		const observer = new ResizeObserver(() => fit.fit());
+		const resize = term.onResize(({ cols, rows }) => {
+			if (ready && !disposed && cols >= 10 && rows >= 2) {
+				void window.pi.terminals.resize(id, cols, rows).catch(() => {});
+			}
+		});
+		const observer = new ResizeObserver(() => {
+			if (fitRaf !== null) cancelAnimationFrame(fitRaf);
+			fitRaf = requestAnimationFrame(() => {
+				fitRaf = null;
+				safeFit();
+			});
+		});
 		observer.observe(host.current);
 		const input = term.onData((data) => { if (ready && !disposed && !term.options.disableStdin) void window.pi.terminals.write(id, data).catch(fail); });
 		const unsubscribe = window.pi.terminals.onEvent((event) => {
@@ -134,8 +180,10 @@ export function InteractiveTerminal({ id, readOnly, fail }: { id: string; readOn
 			queued.clear();
 			ready = true;
 			if (replay.terminal.status === "exited") term.options.disableStdin = true;
-			fit.fit();
-			void window.pi.terminals.resize(id, term.cols, term.rows).catch(() => {});
+			safeFit();
+			if (term.cols >= 10 && term.rows >= 2) {
+				void window.pi.terminals.resize(id, term.cols, term.rows).catch(() => {});
+			}
 			if (!readOnly && replay.terminal.status !== "exited") {
 				requestAnimationFrame(() => {
 					if (disposed) return;
@@ -150,6 +198,7 @@ export function InteractiveTerminal({ id, readOnly, fail }: { id: string; readOn
 		}).catch((error) => { if (!disposed) fail(error); });
 		return () => {
 			disposed = true;
+			if (fitRaf !== null) cancelAnimationFrame(fitRaf);
 			terminal.current = null;
 			themeObserver.disconnect();
 			observer.disconnect();
