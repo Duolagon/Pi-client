@@ -74,6 +74,11 @@ export function clearSurfaceExit(group = "popover"): void {
 /** Copies the visible dialog during its brief exit after the native top layer releases focus. */
 export function showModalExit(node: HTMLElement | null, dialogClassName: string): void {
 	if (!node || prefersReducedMotion()) return;
+	// If another modal dialog is still open (stacked dialogs), skip backdrop exit ghost to avoid top-layer flash.
+	const otherOpenDialogs = Array.from(document.querySelectorAll<HTMLDialogElement>("dialog.modal[open]")).filter(
+		(dlg) => !dlg.contains(node),
+	);
+	if (otherOpenDialogs.length > 0) return;
 	const rect = node.getBoundingClientRect();
 	if (rect.width < 4 || rect.height < 4) return;
 
@@ -123,6 +128,8 @@ export function showSurfaceExit(
 	},
 ): void {
 	if (!node || prefersReducedMotion()) return;
+	const parentDialog = node.closest<HTMLDialogElement>("dialog");
+	if (parentDialog && !parentDialog.open) return;
 	const rect = node.getBoundingClientRect();
 	if (rect.width < 4 || rect.height < 4) return;
 
@@ -156,7 +163,7 @@ export function showSurfaceExit(
 	});
 
 	layer.appendChild(clone);
-	document.body.appendChild(layer);
+	(parentDialog ?? document.body).appendChild(layer);
 	for (const [index, { scrollTop, scrollLeft }] of scrollOffsets.entries()) {
 		const element = clonedElements[index];
 		if (scrollTop) element.scrollTop = scrollTop;

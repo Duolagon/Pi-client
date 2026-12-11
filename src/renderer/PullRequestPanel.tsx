@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ChevronRight, ExternalLink, GitPullRequest, MessageSquareCode, Plus, RefreshCw, Send } from "lucide-react";
 import { formatPullRequestCommentsPrompt, type PullRequestComment, type PullRequestMergeMethod, type PullRequestStatus } from "../shared.ts";
+import { SelectPopover } from "./SelectPopover.tsx";
 import { SmoothCollapse } from "./SmoothCollapse.tsx";
 
 export function PullRequestPanel({ conversationId, branch, readOnly }: { conversationId?: string; branch: string; readOnly: boolean }) {
@@ -112,7 +113,7 @@ export function PullRequestPanel({ conversationId, branch, readOnly }: { convers
 		void read();
 		const timer = watch ? setInterval(() => void read(), 30_000) : undefined;
 		return () => { active = false; clearInterval(timer); };
-	}, [conversationId, open, selected, revision, watch]);
+	}, [conversationId, open, selected, branch, revision, watch]);
 
 	return (
 		<section className={`cc-pr-panel ${open ? "is-open" : ""}`.trim()} aria-label="PR 与 CI">
@@ -162,10 +163,9 @@ export function PullRequestPanel({ conversationId, branch, readOnly }: { convers
 							</div>
 						</form>
 					</SmoothCollapse>
-					{error ? (
-						<p className="live-error" role="alert">{error}</p>
-					) : pr === undefined ? (
-						<p className="subtle-note cc-shimmer-text">正在读取 PR 与 CI 状态…</p>
+					{error && <p className="live-error" role="alert">{error}</p>}
+					{pr === undefined ? (
+						!error ? <p className="subtle-note cc-shimmer-text">正在读取 PR 与 CI 状态…</p> : null
 					) : pr === null ? (
 						<p className="subtle-note">当前分支还没有关联 PR。</p>
 					) : (
@@ -186,17 +186,19 @@ export function PullRequestPanel({ conversationId, branch, readOnly }: { convers
 								{!readOnly && pr.state === "OPEN" && (
 									<>
 										{!pr.autoMerge?.enabled && (
-											<select
+											<SelectPopover
+												ariaLabel="自动合并方式"
 												className="cc-pr-merge-method"
-												aria-label="自动合并方式"
+												direction="down"
 												value={mergeMethod}
 												disabled={togglingAutoMerge}
-												onChange={(event) => setMergeMethod(event.target.value as PullRequestMergeMethod)}
-											>
-												<option value="squash">Squash</option>
-												<option value="merge">Merge</option>
-												<option value="rebase">Rebase</option>
-											</select>
+												options={[
+													{ value: "squash", label: "Squash" },
+													{ value: "merge", label: "Merge" },
+													{ value: "rebase", label: "Rebase" },
+												]}
+												onChange={(val) => setMergeMethod(val as PullRequestMergeMethod)}
+											/>
 										)}
 										<button type="button" className="cc-mini-btn" disabled={togglingAutoMerge} onClick={() => void toggleAutoMerge()}>
 											{togglingAutoMerge ? "处理中…" : pr.autoMerge?.enabled ? "关闭自动合并" : "开启自动合并"}

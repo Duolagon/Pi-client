@@ -2042,9 +2042,11 @@ async function verifyClient() {
 	await page.getByRole("button", { name: "PR 与 CI", exact: true }).click();
 	await page.getByText("#123 本地演示 PR", { exact: true }).waitFor();
 	const mergeMethods = selectControl("自动合并方式");
-	assert.deepEqual(await mergeMethods.locator("option").allTextContents(), ["Squash", "Merge", "Rebase"]);
+	const mergeMenu = await selectListbox(mergeMethods);
+	assert.deepEqual(await mergeMenu.getByRole("option").allTextContents(), ["Squash", "Merge", "Rebase"]);
+	await mergeMethods.press("Escape");
 	for (const method of ["merge", "rebase"]) {
-		await mergeMethods.selectOption(method);
+		await selectValue(mergeMethods, method);
 		await page.getByRole("button", { name: "开启自动合并", exact: true }).click();
 		await page.getByText(`已开启自动合并（${method}）。`, { exact: true }).waitFor();
 	}

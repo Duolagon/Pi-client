@@ -52,6 +52,7 @@ export function Modal({
 	className?: string;
 }) {
 	const dialog = useRef<HTMLDialogElement>(null);
+	const pointerDownOnBackdrop = useRef(false);
 	// Captured during the first render, before any child autoFocus runs, so it is the control that opened the dialog.
 	const opener = useRef<Element | null>(typeof document === "undefined" ? null : document.activeElement);
 	useEffect(() => {
@@ -95,8 +96,14 @@ export function Modal({
 				event.preventDefault();
 				close();
 			}}
+			onPointerDown={(event) => {
+				pointerDownOnBackdrop.current = event.target === event.currentTarget;
+			}}
 			onClick={(event) => {
-				if (event.target === event.currentTarget) close();
+				if (pointerDownOnBackdrop.current && event.target === event.currentTarget) {
+					pointerDownOnBackdrop.current = false;
+					close();
+				}
 			}}
 			aria-label={title}
 		>
@@ -154,7 +161,7 @@ export function menuKeyNav(event: ReactKeyboardEvent<HTMLElement>) {
 	const next =
 		event.key === "Home" ? 0
 		: event.key === "End" ? items.length - 1
-		: event.key === "ArrowDown" ? (at + 1) % items.length
-		: (at - 1 + items.length) % items.length;
+		: event.key === "ArrowDown" ? (at < 0 ? 0 : (at + 1) % items.length)
+		: (at < 0 ? items.length - 1 : (at - 1 + items.length) % items.length);
 	items[next].focus();
 }
