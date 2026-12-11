@@ -126,6 +126,99 @@ export function diffHunkCount(raw: string): number {
 	return raw.split("\n").filter((line) => unifiedHunk.test(line)).length;
 }
 
+export interface WordDiffSpan {
+	text: string;
+	changed: boolean;
+}
+
+const WORD_TOKEN_RE = /[A-Za-z0-9_$]+|\s+|[^\sA-Za-z0-9_$]+/g;
+
+function mergeWordSpans(spans: WordDiffSpan[]): WordDiffSpan[] {
+	const out: WordDiffSpan[] = [];
+	for (const span of spans) {
+		if (!span.text) continue;
+		const prev = out[out.length - 1];
+		if (prev && prev.changed === span.changed) prev.text += span.text;
+		else out.push({ ...span });
+	}
+	return out;
+}
+
+/**
+ * Token-aligned intra-line diff between a deleted line and an added line.
+ * Returns `undefined` when the two lines share no meaningful non-whitespace tokens
+ * (so completely rewritten lines don't get noisy full-line double highlight) or exceed
+ * the bounded token matrix. Never splits identifier/keyword tokens mid-word.
+ */
+export function computeWordDiff(oldLine: string, newLine: string): { oldSpans: WordDiffSpan[]; newSpans: WordDiffSpan[] } | undefined {
+	if (!oldLine || !newLine || oldLine === newLine || oldLine.length > 600 || newLine.length > 600) return undefined;
+	const a = oldLine.match(WORD_TOKEN_RE) ?? [];
+	const b = newLine.match(WORD_TOKEN_RE) ?? [];
+	if (!a.length || !b.length || a.length * b.length > 16000) return undefined;
+
+	let start = 0;
+	while (start < a.length && start < b.length && a[start] === b[start]) start++;
+	let endA = a.length;
+	let endB = b.length;
+	while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+		endA--;
+		endB--;
+	}
+
+	const m = endA - start;
+	const n = endB - start;
+	const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
+	for (let r = m - 1; r >= 0; r--) {
+		for (let c = n - 1; c >= 0; c--) {
+			dp[r][c] = a[start + r] === b[start + c] ? 1 + dp[r + 1][c + 1] : Math.max(dp[r + 1][c], dp[r][c + 1]);
+		}
+	}
+
+	const oldSpans: WordDiffSpan[] = [];
+	const newSpans: WordDiffSpan[] = [];
+	let sharedNonWsChars = 0;
+	for (let k = 0; k < start; k++) {
+		if (a[k].trim()) sharedNonWsChars += a[k].length;
+		oldSpans.push({ text: a[k], changed: false });
+		newSpans.push({ text: b[k], changed: false });
+	}
+	let i = 0;
+	let j = 0;
+	while (i < m && j < n) {
+		if (a[start + i] === b[start + j]) {
+			const tok = a[start + i];
+			if (tok.trim()) sharedNonWsChars += tok.length;
+			oldSpans.push({ text: tok, changed: false });
+			newSpans.push({ text: tok, changed: false });
+			i++;
+			j++;
+		} else if (dp[i + 1][j] >= dp[i][j + 1]) {
+			oldSpans.push({ text: a[start + i], changed: true });
+			i++;
+		} else {
+			newSpans.push({ text: b[start + j], changed: true });
+			j++;
+		}
+	}
+	while (i < m) oldSpans.push({ text: a[start + i++], changed: true });
+	while (j < n) newSpans.push({ text: b[start + j++], changed: true });
+	for (let k = endA; k < a.length; k++) {
+		if (a[k].trim()) sharedNonWsChars += a[k].length;
+		oldSpans.push({ text: a[k], changed: false });
+	}
+	for (let k = endB; k < b.length; k++) {
+		newSpans.push({ text: b[k], changed: false });
+	}
+
+	const totalNonWs = Math.max(1, oldLine.replace(/\s+/g, "").length + newLine.replace(/\s+/g, "").length);
+	if (sharedNonWsChars === 0 || (sharedNonWsChars * 2) / totalNonWs < 0.28) return undefined;
+
+	return {
+		oldSpans: mergeWordSpans(oldSpans),
+		newSpans: mergeWordSpans(newSpans),
+	};
+}
+
 /** Track hunk lengths so source lines such as `--- SQL comment` keep their line anchors. */
 export function parseUnifiedDiff(raw: string): DiffLine[] {
 	const result: DiffLine[] = [];

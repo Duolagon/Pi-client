@@ -1,7 +1,46 @@
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import { highlightCode, inferLangFromPath } from "./highlight.tsx";
 
-import { computeLineDiff, parseUnifiedDiff, type DiffLine } from "./diff-lines.ts";
+import { computeLineDiff, computeWordDiff, parseUnifiedDiff, type DiffLine, type WordDiffSpan } from "./diff-lines.ts";
+
+function renderLineWithWordSpans(text: string, spans: WordDiffSpan[] | undefined, lang: string | undefined, kind: "add" | "del"): ReactNode {
+	if (!spans?.length) return highlightCode(text || " ", lang);
+	const cls = kind === "add" ? "cc-diff-word-add" : "cc-diff-word-del";
+	return spans.map((span, idx) =>
+		span.changed ? (
+			<span key={idx} className={cls}>
+				{highlightCode(span.text, lang)}
+			</span>
+		) : (
+			<span key={idx}>{highlightCode(span.text, lang)}</span>
+		),
+	);
+}
+
+function pairWordDiffs(lines: readonly DiffLine[]): Map<DiffLine, WordDiffSpan[]> {
+	const map = new Map<DiffLine, WordDiffSpan[]>();
+	let idx = 0;
+	while (idx < lines.length) {
+		if (lines[idx].type !== "del") {
+			idx++;
+			continue;
+		}
+		const dels: DiffLine[] = [];
+		const adds: DiffLine[] = [];
+		while (idx < lines.length && lines[idx].type === "del") dels.push(lines[idx++]);
+		while (idx < lines.length && lines[idx].type === "add") adds.push(lines[idx++]);
+		if (dels.length === adds.length && dels.length <= 12) {
+			for (let k = 0; k < dels.length; k++) {
+				const wd = computeWordDiff(dels[k].text, adds[k].text);
+				if (wd) {
+					map.set(dels[k], wd.oldSpans);
+					map.set(adds[k], wd.newSpans);
+				}
+			}
+		}
+	}
+	return map;
+}
 
 export interface DiffReviewAnchor {
 	side: "old" | "new";
@@ -66,9 +105,15 @@ export function UnifiedDiffView({
 			>{line}</button>
 			: <span className="cc-diff-num">{line ?? ""}</span>;
 	};
+	const wordSpansByLine = useMemo(() => pairWordDiffs(parsed), [parsed]);
 	const renderCode = (line: DiffLine, side: "old" | "new") => {
 		const candidates = side === "old" ? [line.oldPath, line.newPath] : [line.newPath, line.oldPath];
-		return highlightCode(line.text || " ", inferLangFromPath(candidates[0] ?? candidates[1] ?? filePath));
+		const lang = inferLangFromPath(candidates[0] ?? candidates[1] ?? filePath);
+		const spans = wordSpansByLine.get(line);
+		if (spans && (line.type === "add" || line.type === "del")) {
+			return renderLineWithWordSpans(line.text, spans, lang, line.type);
+		}
+		return highlightCode(line.text || " ", lang);
 	};
 
 	if (!diff.trim()) {
@@ -121,6 +166,7 @@ export function UnifiedDiffView({
 export function InlineEditDiff({ oldText, newText, filePath }: { oldText: string; newText: string; filePath?: string }) {
 	const lang = useMemo(() => inferLangFromPath(filePath), [filePath]);
 	const { lines } = useMemo(() => computeLineDiff(oldText, newText), [oldText, newText]);
+	const wordSpansByLine = useMemo(() => pairWordDiffs(lines), [lines]);
 	return (
 		<div className="cc-diff cc-diff-inline">
 			{lines.map((line, idx) => (
@@ -128,7 +174,11 @@ export function InlineEditDiff({ oldText, newText, filePath }: { oldText: string
 					<span className="cc-diff-num">{line.oldNum ?? line.newNum ?? ""}</span>
 					<span className="cc-diff-sign">{line.type === "add" ? "+" : line.type === "del" ? "-" : " "}</span>
 					<span className="cc-diff-code">
-						{line.type === "add" || line.type === "del" || line.type === "ctx" ? highlightCode(line.text || " ", lang) : line.text || " "}
+						{line.type === "add" || line.type === "del"
+							? renderLineWithWordSpans(line.text, wordSpansByLine.get(line), lang, line.type)
+							: line.type === "ctx"
+								? highlightCode(line.text || " ", lang)
+								: line.text || " "}
 					</span>
 				</div>
 			))}
