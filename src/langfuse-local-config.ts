@@ -5,16 +5,20 @@ import { managedFile, writeManagedFile } from "./managed-path.ts";
 const directory = ["observability"];
 const filename = "langfuse.json";
 const maxConfigBytes = 32_768;
-const invalidConfig = "Langfuse 配置无效。请检查地址（非本机地址须使用 https）和两把密钥。";
+const invalidConfig = "Langfuse 配置无效。请检查地址（公网地址须使用 https）和两把密钥。";
 
 export type LocalLangfuseConfig = { baseUrl: string; publicKey: string; secretKey: string; captureContent?: boolean };
 
-/** Keys and captured conversation text travel in the clear over http, so only loopback may use it. */
+/** Keys and captured conversation text travel in the clear over http, so only loopback and private networks may use it. */
 export function langfuseTransportAllowed(url: URL): boolean {
 	if (url.protocol === "https:") return true;
 	if (url.protocol !== "http:") return false;
 	const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-	return host === "localhost" || host === "::1" || /^127(?:\.\d{1,3}){3}$/.test(host);
+	if (host === "localhost" || host === "::1" || /^127(?:\.\d{1,3}){3}$/.test(host)) return true;
+	// Private IPv4 ranges, IPv6 unique-local and link-local addresses, and names that public DNS never serves.
+	return /^(?:10(?:\.\d{1,3}){3}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|192\.168(?:\.\d{1,3}){2}|169\.254(?:\.\d{1,3}){2})$/.test(host) ||
+		/^f[cd][0-9a-f]{2}:/.test(host) || /^fe[89ab][0-9a-f]:/.test(host) ||
+		/^[a-z0-9-]+$/.test(host) || /\.(?:localhost|local|internal|lan|home\.arpa)$/.test(host);
 }
 
 export function validateLocalLangfuseConfig(raw: unknown): LocalLangfuseConfig {

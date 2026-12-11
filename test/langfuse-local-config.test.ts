@@ -52,6 +52,9 @@ test("local tracing rejects invalid addresses and malformed credential objects",
 	assert.equal(validateLocalLangfuseConfig({ ...sample, baseUrl: " http\\://127.0.0.1:3100/ " }).baseUrl, "http://127.0.0.1:3100");
 	assert.equal(validateLocalLangfuseConfig({ ...sample, baseUrl: "https://langfuse.example.com/" }).baseUrl, "https://langfuse.example.com");
 	assert.equal(validateLocalLangfuseConfig({ ...sample, baseUrl: "http://localhost:3000" }).baseUrl, "http://localhost:3000");
+	for (const baseUrl of ["http://10.0.0.5:3000", "http://172.16.33.136:3000", "http://192.168.1.20", "http://[fd12::1]:3000",
+		"http://langfuse:3000", "http://langfuse.lan", "http://mac-mini.local:3000"])
+		assert.equal(validateLocalLangfuseConfig({ ...sample, baseUrl }).baseUrl, baseUrl);
 	for (const raw of [
 		[sample], {}, { ...sample, extra: true }, { ...sample, publicKey: "two:parts" }, { ...sample, secretKey: "" },
 		{ ...sample, secretKey: "with\nnewline" }, { ...sample, baseUrl: "file:///tmp/local.json" },
@@ -59,8 +62,9 @@ test("local tracing rejects invalid addresses and malformed credential objects",
 		{ ...sample, baseUrl: "https://localhost/#anchor" }, { ...sample, captureContent: "true" },
 		{ ...sample, captureContent: 1 }, { ...sample, captureContent: undefined },
 		{ ...sample, captureContent: true, extra: true },
-		{ ...sample, baseUrl: "http://langfuse.example.com/" }, { ...sample, baseUrl: "http://10.0.0.5:3000/" },
-	]) assert.throws(() => validateLocalLangfuseConfig(raw), { message: "Langfuse 配置无效。请检查地址（非本机地址须使用 https）和两把密钥。" });
+		{ ...sample, baseUrl: "http://langfuse.example.com/" }, { ...sample, baseUrl: "http://172.32.0.5:3000/" },
+		{ ...sample, baseUrl: "http://8.8.8.8/" }, { ...sample, baseUrl: "http://11.0.0.5/" },
+	]) assert.throws(() => validateLocalLangfuseConfig(raw), { message: "Langfuse 配置无效。请检查地址（公网地址须使用 https）和两把密钥。" });
 });
 
 test("local tracing content capture requires an explicit encrypted opt-in", async (t) => {
