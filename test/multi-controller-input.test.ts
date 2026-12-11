@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { controllerInstructions, controllerMaxChars, controllerPrompt, controllerTranscript, type ControllerBlock, type ControllerMessage } from "../src/multi-controller-input.ts";
+import { controllerArgumentsRetry, controllerInstructions, controllerMaxChars, controllerPrompt, controllerTranscript, parseControllerArguments, type ControllerBlock, type ControllerMessage } from "../src/multi-controller-input.ts";
 
 const system = "Follow project instructions.";
 const tools = [{ name: "read", parameters: { type: "object" } }];
@@ -55,4 +55,14 @@ test("one long turn removes whole old tool exchanges and retains the user's requ
 	const packed = JSON.parse(serialize(messages));
 	assert.deepEqual(packed.messages, [messages[0], ...messages.slice(3)]);
 	assert.throws(() => controllerTranscript("s".repeat(controllerMaxChars), tools, [user("required")]), /系统提示/);
+});
+
+test("controller tool arguments repair lone backslashes and reject anything that is not a JSON object", () => {
+	assert.deepEqual(parseControllerArguments('{"path":"a.txt"}'), { path: "a.txt" });
+	assert.deepEqual(parseControllerArguments('{"pattern":"\\d+\\.ts"}'), { pattern: "\\d+\\.ts" });
+	assert.deepEqual(parseControllerArguments('{"pattern":"\\\\d \\d","q":"say \\"hi\\" \\u00e9\\n"}'), { pattern: "\\d \\d", q: 'say "hi" \u00e9\n' });
+	assert.deepEqual(parseControllerArguments('{"path":"C:\\Users\\x"}'), { path: "C:\\Users\\x" });
+	for (const text of ["[1]", "null", "42", '"text"', "{", '{"a":1'])
+		assert.equal(parseControllerArguments(text), undefined, text);
+	assert.match(controllerArgumentsRetry(["grep", "bash"]), /grep, bash/);
 });

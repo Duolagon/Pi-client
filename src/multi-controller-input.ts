@@ -1,3 +1,4 @@
+import type { JsonObject } from "@earendil-works/pi-ai";
 import { exceedsLength, truncateText } from "./delegation-limits.ts";
 
 export const controllerMaxChars = 1_048_576;
@@ -81,3 +82,24 @@ export function controllerPrompt(transcript: string) {
 	if (exceedsLength(transcript, transcriptLimit)) throw new Error("Codex 主控输入超过 1,048,576 个字符。");
 	return controllerInstructions + transcript;
 }
+
+/**
+ * Parse the JSON object arguments of one controller tool call. Codex sometimes leaves a lone
+ * backslash from a regex or Windows path unescaped, which only breaks the outer JSON string.
+ */
+export function parseControllerArguments(text: string): JsonObject | undefined {
+	const parse = (value: string) => {
+		try {
+			const parsed: unknown = JSON.parse(value);
+			return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as JsonObject : undefined;
+		} catch {
+			return undefined;
+		}
+	};
+	// Valid escapes are consumed whole, so a valid "\\d" stays an escaped backslash followed by d.
+	return parse(text) ?? parse(text.replace(/\\(?:u[0-9a-fA-F]{4}|["\\/bfnrt])|\\/g, (escape) => escape.length > 1 ? escape : "\\\\"));
+}
+
+export const controllerArgumentsRetry = (names: string[]) =>
+	`Pi Desktop could not parse the arguments of your previous tool calls (${names.join(", ")}) as JSON objects. ` +
+	"Return the whole turn again. Encode each arguments value as a valid JSON object string and escape every backslash.";

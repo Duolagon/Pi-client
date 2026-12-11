@@ -6,7 +6,7 @@ import {
 	type AssistantMessage,
 } from "@earendil-works/pi-ai";
 import type { ProviderConfig } from "@earendil-works/pi-coding-agent";
-import { controllerTranscript, type ControllerBlock } from "./multi-controller-input.ts";
+import { controllerArgumentsRetry, controllerTranscript, parseControllerArguments, type ControllerBlock, type ControllerMessage } from "./multi-controller-input.ts";
 import { CODEX_CONTROLLER } from "./multi-agent.ts";
 
 type Invoke = (
@@ -87,32 +87,44 @@ export function nativeControllerProvider(id: string, nativeEffort: string | unde
 							};
 						});
 					stream.push({ type: "start", partial: message });
-					const result = await invoke(
-						"/multi-controller",
-						{
-							model: model.id,
-							effort: nativeEffort,
-							transcript: controllerTranscript(getCurrentSystemPrompt(context.messages), tools, messages),
-						},
-						options?.signal,
-					);
-					const reply = result?.reply as
-						| { text: string; calls: { name: string; arguments: string }[] }
-						| undefined;
-					if (
-						!reply ||
-						typeof reply.text !== "string" ||
-						!Array.isArray(reply.calls) ||
-						(!reply.text.trim() && !reply.calls.length)
-					)
-						throw new Error("Codex 主控返回了无效的回复。");
-					const calls = reply.calls.map((call) => {
-						if (!tools.some((tool) => tool.name === call.name))
-							throw new Error("主控请求了当前不可用的工具：" + call.name);
-						const args = JSON.parse(call.arguments);
-						if (!args || typeof args !== "object" || Array.isArray(args))
-							throw new Error("主控工具参数无效。");
-						return { type: "toolCall" as const, id: randomUUID(), name: call.name, arguments: args };
+					const ask = async (history: ControllerMessage[]) => {
+						const result = await invoke(
+							"/multi-controller",
+							{
+								model: model.id,
+								effort: nativeEffort,
+								transcript: controllerTranscript(getCurrentSystemPrompt(context.messages), tools, history),
+							},
+							options?.signal,
+						);
+						const reply = result?.reply as
+							| { text: string; calls: { name: string; arguments: string }[] }
+							| undefined;
+						if (
+							!reply ||
+							typeof reply.text !== "string" ||
+							!Array.isArray(reply.calls) ||
+							(!reply.text.trim() && !reply.calls.length)
+						)
+							throw new Error("Codex 主控返回了无效的回复。");
+						const parsed = reply.calls.map((call) => {
+							if (!tools.some((tool) => tool.name === call.name))
+								throw new Error("主控请求了当前不可用的工具：" + call.name);
+							return { name: call.name, args: parseControllerArguments(call.arguments) };
+						});
+						const usage = { input: Number(result?.input) || 0, cached: Number(result?.cached) || 0, output: Number(result?.generated) || 0 };
+						return { reply, parsed, usage };
+					};
+					const first = await ask(messages);
+					const invalid = first.parsed.filter((call) => !call.args).map((call) => call.name);
+					// One corrective round trip; the native process keeps no state between calls.
+					const final = invalid.length
+						? await ask([...messages, { role: "user", content: controllerArgumentsRetry(invalid) }])
+						: first;
+					const { reply } = final;
+					const calls = final.parsed.map((call) => {
+						if (!call.args) throw new Error("Codex 主控两次返回的工具参数都不是有效的 JSON 对象：" + call.name);
+						return { type: "toolCall" as const, id: randomUUID(), name: call.name, arguments: call.args };
 					});
 					if (reply.text) {
 						message.content.push({ type: "text", text: reply.text });
@@ -126,9 +138,10 @@ export function nativeControllerProvider(id: string, nativeEffort: string | unde
 						stream.push({ type: "toolcall_end", contentIndex: index, toolCall: call, partial: message });
 					}
 					message.stopReason = calls.length ? "toolUse" : "stop";
-					const cached = Number(result?.cached) || 0,
-						input = Number(result?.input) || 0,
-						output = Number(result?.generated) || 0;
+					const spent = final === first ? [first.usage] : [first.usage, final.usage];
+					const cached = spent.reduce((sum, item) => sum + item.cached, 0),
+						input = spent.reduce((sum, item) => sum + item.input, 0),
+						output = spent.reduce((sum, item) => sum + item.output, 0);
 					Object.assign(message.usage, {
 						input: Math.max(0, input - cached),
 						cacheRead: cached,
