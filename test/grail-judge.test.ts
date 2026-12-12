@@ -378,3 +378,15 @@ test("gold requires distinct reasoning, while CLI output calls for context", () 
 	assert.equal(hits[0].review, true);
 	assert.equal(gradeVerdict({ ...passing, distortion: { hits } }).grade, "grail");
 });
+
+test("a required finding without a valid citation cannot count as passed or failed", () => {
+	for (const pass of [true, false]) {
+		const review = comparison();
+		const required = review.findings.find(item => item.criterion === "requirement")!;
+		required.citations = [];
+		required.pass = pass;
+		const verdict = gradeVerdict({ ...passing, comparison: review });
+		assert.equal(verdict.grade, "unjudgeable");
+		assert.match(verdict.reasons.join(), /代码引用/);
+	}
+});

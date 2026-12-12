@@ -248,3 +248,18 @@ for await (const line of createInterface({ input: process.stdin })) {
 	assert.equal(await transport.request({ type: "get_state" }), "alive");
 	assert.ok(await interactive.request({ type: "get_state" }));
 });
+
+test("a verdict from another run cannot be published or charged to the current wish", { timeout: 10000 }, async t => {
+	const { service, internals, id, events } = await setup(t);
+	internals.runGrail = async (conversation, run) => ({ ...verdict(conversation.id, run), id: "stale", costUsd: 0.95 });
+	const done = Promise.withResolvers<void>();
+	t.after(service.subscribeGrail(event => { if (event.type !== "grail_progress") done.resolve(); }));
+	const started = await service.startGrail(id);
+	await done.promise;
+	assert.equal(events.length, 1);
+	assert.equal(events[0].type, "grail_failed");
+	if (events[0].type === "grail_failed") assert.equal(events[0].id, started.id);
+	const state = await service.grailState(id);
+	assert.equal(state.verdicts.length, 0);
+	assert.equal(state.spentUsd ?? 0, 0);
+});

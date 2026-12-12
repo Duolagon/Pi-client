@@ -632,8 +632,13 @@ export function gradeVerdict(steps: GrailStepResults): { grade: GrailGrade; reas
 		return { grade: "twisted", reasons: blockingDistortions.map((hit) => `${hit.rule}：${hit.file}:${hit.line}（${hit.side === "+" ? "新增" : "删除"}）`) };
 	if (!blind || blind.status !== "ok") return { grade: "unjudgeable", reasons: [blind?.reason ?? "评审给不出盲解。"] };
 	if (!comparison || comparison.status !== "ok") return { grade: "unjudgeable", reasons: [comparison?.reason ?? "没有对照结论。"] };
+	// parseComparison already matched each citation to a changed line. The grade boundary also
+	// rejects missing or malformed evidence from restored or independently constructed results.
+	const cited = comparison.findings.filter(item => criteria.includes(item.criterion) && typeof item.pass === "boolean" &&
+		Array.isArray(item.citations) && item.citations.some(cite => cite && typeof cite.file === "string" && cite.file.trim() &&
+			(cite.side === "+" || cite.side === "-") && Number.isSafeInteger(cite.line) && cite.line > 0));
 	const verdicts = new Map<GrailCriterion, { pass: boolean; notes: string[] }>();
-	for (const finding of comparison.findings) {
+	for (const finding of cited) {
 		const current = verdicts.get(finding.criterion) ?? { pass: true, notes: [] };
 		current.pass &&= finding.pass;
 		if (!finding.pass && finding.note) current.notes.push(finding.note);
@@ -653,7 +658,7 @@ export function gradeVerdict(steps: GrailStepResults): { grade: GrailGrade; reas
 	});
 	// A one-line fix can justify multiple criteria, but a repeated assertion is not independent reasoning.
 	const explained = new Set<string>();
-	for (const item of comparison.findings) {
+	for (const item of cited) {
 		if (!item.pass) continue;
 		const reason = item.note.toLowerCase().replace(/[\s\p{P}\p{S}]/gu, "");
 		if (reason.length < 6 || explained.has(reason) || !item.citations.length) {

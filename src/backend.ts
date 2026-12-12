@@ -5645,9 +5645,14 @@ export class DesktopService {
 		let completed: GrailVerdict | undefined;
 		try {
 			const verdict = await this.runGrail(conversation, run);
+			// Do not accept report data (including its usage) returned by another judgement.
+			if (verdict.id !== run.id || verdict.conversationId !== conversation.id || this.grailRuns.get(conversation.id) !== run)
+				throw new Error("鉴定结果与当前任务不一致，已停止发布。");
 			completed = verdict;
 			signal.throwIfAborted();
 			await this.updateGrail(conversation.id, (record) => {
+				if (verdict.wish !== record.sealedAt.length || record.verdicts.some(item => item.id === run.id))
+					throw new Error("愿望已封存或报告已发布，已停止重复写入。");
 				verdict.previousGrade = record.verdicts.filter((item) => item.wish === verdict.wish).at(-1)?.grade;
 				record.verdicts.push(verdict);
 			}, () => {
@@ -5676,7 +5681,7 @@ export class DesktopService {
 		} finally {
 			clearTimeout(timer);
 			await run.releaseCost?.().catch(error => this.diagnostic("warn", "grail.budget.failed", conversation.id, String(error)));
-			this.grailRuns.delete(conversation.id);
+			if (this.grailRuns.get(conversation.id) === run) this.grailRuns.delete(conversation.id);
 		}
 		this.emitGrail(terminal);
 	}
@@ -5727,8 +5732,8 @@ export class DesktopService {
 			requirement,
 			files,
 			model: model ? { provider: model.provider, id: model.id } : undefined,
-			costUsd: Math.round(budget.spent * 10000) / 10000,
-			...(budget.usage && { usage: budget.usage }),
+			costUsd: budget.spent,
+			...(budget.usage && { usage: { ...budget.usage } }),
 		});
 		step("diff");
 		const unjudgeable = (reason: string): GrailVerdict => {
