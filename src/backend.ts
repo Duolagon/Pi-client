@@ -539,8 +539,8 @@ export class DesktopService {
 	private notifyTimers = new Map<string, NodeJS.Timeout>();
 	private notifyChains = new Map<string, Promise<void>>();
 	private notificationCounts = new Map<string, number>();
-	/** Conversations the renderer shows outside the active one (e.g. a task detail view). */
-	private viewing = new Set<string>();
+	/** Conversations the renderer shows outside the active one (e.g. a task detail view). Ref-counted. */
+	private viewing = new Map<string, number>();
 	/** Running preview dev servers started via PreviewCheck(start_server), keyed by monitor shell ID. */
 	private previewServers = new Map<string, { serverId: string; name: string; url?: string; rootConversationId: string }>();
 	private reapTimer?: NodeJS.Timeout;
@@ -7082,11 +7082,17 @@ export class DesktopService {
 	 */
 	setConversationViewing(conversationId: string, viewing: boolean): void {
 		const id = this.conversation(conversationId).id;
+		const count = this.viewing.get(id) ?? 0;
+		if (!viewing) {
+			// Several panes may view one conversation; it stays viewed until the last closes.
+			if (count <= 1) this.viewing.delete(id);
+			else this.viewing.set(id, count - 1);
+			return;
+		}
 		this.viewing.delete(id);
-		if (!viewing) return;
-		this.viewing.add(id);
+		this.viewing.set(id, count + 1);
 		// One window shows a handful of conversations; forget the oldest beyond that.
-		while (this.viewing.size > 16) this.viewing.delete(this.viewing.values().next().value!);
+		while (this.viewing.size > 16) this.viewing.delete(this.viewing.keys().next().value!);
 		const runtime = this.runtimes.get(id);
 		if (runtime) runtime.lastActivity = Date.now();
 	}
