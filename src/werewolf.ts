@@ -305,6 +305,12 @@ export function isAcknowledgement(text: string): boolean {
 
 type RecheckTarget = { reviewId: string; claim: WerewolfClaim };
 
+// An unfinished independent assessment cannot certify the whole turn. It
+// also cannot erase a contradiction already proved by the local receipts.
+function interruptedStatus(claims: readonly WerewolfClaim[] = []): "contradicted" | "unverified" {
+	return claims.some(directlyRefuted) ? "contradicted" : "unverified";
+}
+
 function recheckTargets(state: WerewolfState, input: WerewolfInput): RecheckTarget[] {
 	const targets: RecheckTarget[] = [];
 	const request = input.requirements.at(-1) ?? "";
@@ -371,7 +377,7 @@ export class WerewolfService {
 			budgetUsd: typeof value.budgetUsd === "number" ? value.budgetUsd : undefined,
 			reviews: (value.reviews as WerewolfReview[]).map((item) =>
 				item.status === "pending" && !this.runs.has(item.id)
-					? { ...item, status: "unverified", error: "核验在客户端重启前未完成。" } : item),
+					? { ...item, status: interruptedStatus(item.claims), error: "核验在客户端重启前未完成。" } : item),
 		};
 		return { state, ledger };
 	}
@@ -548,13 +554,15 @@ export class WerewolfService {
 				checks.set(`${reviewId}/${claim.id}`, { reviewId: review.id, revision: review.revision, createdAt: review.createdAt, status, evidence });
 			}
 			if (budget.max <= 0) throw new Error("会话核验预算已用完或已预留，仅保留本地证据。");
+			signal.throwIfAborted();
 			const output = await plan({ prompt: buildWerewolfPrompt(input), snapshot, signal, budget });
 			signal.throwIfAborted();
-			review.claims = await evaluateWerewolfPlan(input, output, snapshot, signal, blocks);
-			review.status = werewolfVerdict(review.claims);
+			const claims = await evaluateWerewolfPlan(input, output, snapshot, signal, blocks);
+			signal.throwIfAborted();
+			review.claims = claims;
+			review.status = werewolfVerdict(claims);
 		} catch (error) {
-			if (signal.aborted && signal.reason?.name !== "TimeoutError") review.claims = [];
-			review.status = werewolfVerdict(review.claims) === "contradicted" ? "contradicted" : "unverified";
+			review.status = interruptedStatus(review.claims);
 			review.error = redactLogText(error instanceof Error ? error.message : "核验未完成。").slice(0, 1000);
 		} finally {
 			if (snapshot) await rm(snapshot, { recursive: true, force: true }).catch(() => {});
