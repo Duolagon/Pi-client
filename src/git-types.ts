@@ -20,6 +20,8 @@ export interface GitCheckpoint {
 	label: string;
 	/** Native Pi entry for the prompt that started this run. Older and manual checkpoints omit it. */
 	userEntryId?: string;
+	/** Last additional user entry in the same run, for locating the completion card after steering. */
+	lastUserEntryId?: string;
 	kind?: "discard-undo";
 	createdAt: number;
 	finishedAt?: number;

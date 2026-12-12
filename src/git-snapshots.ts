@@ -122,7 +122,7 @@ export class GitSnapshots {
 	}
 
 	/** Seal the after-state; subsequent changes are treated as external edits during restore. */
-	async finish(project: string, id: string, options?: { conversationId?: string; userEntryId?: string }): Promise<GitCheckpoint> {
+	async finish(project: string, id: string, options?: { conversationId?: string; userEntryId?: string; lastUserEntryId?: string }): Promise<GitCheckpoint> {
 		const root = await this.projectRoot(project);
 		return this.serialize(root, async () => {
 			const manifest = await this.load(root, id, options?.conversationId);
@@ -132,6 +132,7 @@ export class GitSnapshots {
 				? await this.capturePaths(root, new Set(paths))
 				: await this.capture(root, paths);
 			manifest.checkpoint.userEntryId = options?.userEntryId;
+			if (options?.lastUserEntryId) manifest.checkpoint.lastUserEntryId = options.lastUserEntryId;
 			manifest.checkpoint.finishedAt = Date.now();
 			manifest.checkpoint.afterHead = await this.head(root);
 			const excluded = excludedPaths(manifest.before, manifest.after);
@@ -1048,6 +1049,7 @@ function validateManifest(input: unknown, project: string, id: string): Manifest
 		typeof value.checkpoint.conversationId !== "string" ||
 		typeof value.checkpoint.createdAt !== "number" ||
 		typeof value.checkpoint.label !== "string" ||
+		(value.checkpoint.lastUserEntryId !== undefined && (typeof value.checkpoint.lastUserEntryId !== "string" || !/^[a-zA-Z0-9._-]{1,200}$/.test(value.checkpoint.lastUserEntryId))) ||
 		(value.checkpoint.userEntryId !== undefined && (typeof value.checkpoint.userEntryId !== "string" || !/^[a-zA-Z0-9._-]{1,200}$/.test(value.checkpoint.userEntryId))) ||
 		(value.checkpoint.kind !== undefined && value.checkpoint.kind !== "discard-undo") ||
 		!["pending", "ready", "partially-restored", "restored"].includes(value.checkpoint.status) ||

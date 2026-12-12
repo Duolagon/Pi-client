@@ -55,6 +55,31 @@ export function checkpointByEntry(checkpoints: GitCheckpoint[]): Map<string, Git
 	return byEntry;
 }
 
+/** Steered prompts share the first prompt's checkpoint. Keep history actions anchored to that first prompt. */
+export function completionCheckpoint(byEntry: Map<string, GitCheckpoint>, entryId?: string): GitCheckpoint | undefined {
+	if (!entryId) return undefined;
+	return byEntry.get(entryId) ?? [...byEntry.values()].find(item => item.lastUserEntryId === entryId);
+}
+
+export function checkpointTitle(checkpoint: GitCheckpoint, phase?: string) {
+	if (checkpoint.status === "restored") return "本轮记录的改动已恢复";
+	if (checkpoint.status === "partially-restored") return "本轮改动已部分恢复";
+	if (phase === "failed") return "任务失败，已有改动可检查";
+	if (phase === "stopped") return "任务已停止，已有改动可检查";
+	return "本轮改动可审查";
+}
+
+export function checkpointSummary(checkpoint: GitCheckpoint) {
+	if (checkpoint.status === "restored" && !checkpoint.excludedFiles) return "会话与检查点已保留";
+	const restored = new Set(checkpoint.restoredPaths);
+	const files = checkpoint.changes.filter(file => file.afterKind !== "directory" && file.beforeKind !== "directory");
+	const remaining = files.filter(file => !restored.has(file.path)).length;
+	const scope = checkpoint.status === "restored" ? "已恢复到检查点"
+		: checkpoint.status === "partially-restored" ? `已恢复 ${files.length - remaining} 个文件，剩余 ${remaining} 个`
+		: `${files.length} 个文件 · 已记录检查点`;
+	return checkpoint.excludedFiles ? `${scope} · ${checkpoint.excludedFiles} 个文件超出快照容量` : scope;
+}
+
 export function submittedPlan(messages: Message[]): { id: string; content: string } | undefined {
 	const start = messages.findLastIndex((message) => message.role === "user");
 	for (let i = messages.length - 1; i > start; i--) {

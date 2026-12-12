@@ -7822,6 +7822,7 @@ export class DesktopService {
 				runtime.checkpointId = undefined;
 				runtime.checkpointUserAnchor = undefined;
 				let userEntryId: string | undefined;
+				let lastUserEntryId: string | undefined;
 				if (anchor?.observedPrompt) {
 					const after = await runtime.agent?.request<{ messages: { entryId: string }[] }>({ type: "get_fork_messages" })
 						.catch(() => undefined);
@@ -7829,11 +7830,14 @@ export class DesktopService {
 						const index = after.messages.findIndex((entry) => entry.entryId === anchor.previousEntryId);
 						// The first native entry after the pre-run cursor started this checkpoint.
 						// A missing cursor after a session change does not identify any prompt.
-						if (index >= 0 || anchor.previousEntryId === null) userEntryId = after.messages[index + 1]?.entryId;
+						if (index >= 0 || anchor.previousEntryId === null) {
+							userEntryId = after.messages[index + 1]?.entryId;
+							if (userEntryId && after.messages.length > index + 2) lastUserEntryId = after.messages.at(-1)?.entryId;
+						}
 					}
 				}
 				const conversation = this.conversation(runtime.conversationId);
-				sealedCheckpoint = await this.git.finish(conversation.project, checkpointId, { conversationId: conversation.id, userEntryId });
+				sealedCheckpoint = await this.git.finish(conversation.project, checkpointId, { conversationId: conversation.id, userEntryId, lastUserEntryId });
 				if (userEntryId) await this.rememberGrailBaseline(conversation, sealedCheckpoint).catch(error =>
 					this.diagnostic("warn", "grail.baseline.failed", conversation.id, String(error)));
 			}
