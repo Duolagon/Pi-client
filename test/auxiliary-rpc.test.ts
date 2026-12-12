@@ -15,6 +15,7 @@ async function setup(t: TestContext, promptTokens = 11, options: {
 	balance?: (checks: number) => string;
 	waitForBalance?: (checks: number) => Promise<void>;
 	readFirst?: boolean;
+	readCount?: number;
 	retryFirst?: boolean;
 	agentRetry?: boolean;
 	finalText?: string;
@@ -57,8 +58,8 @@ async function setup(t: TestContext, promptTokens = 11, options: {
 		}
 		const reply = options.respond?.(requests.length);
 		const cut = reply?.length || body.includes("TEST_LENGTH") || body.includes("Conventional Commit");
-		const read = options.readFirst && requests.length === 1;
-		const delta = read ? { tool_calls: [{ index: 0, id: "read1", type: "function",
+		const read = requests.length <= (options.readCount ?? (options.readFirst ? 1 : 0));
+		const delta = read ? { tool_calls: [{ index: 0, id: "read" + requests.length, type: "function",
 			function: { name: "read", arguments: JSON.stringify({ path: "seed.txt" }) } }] } : body.includes("TEST_BLANK") ? { reasoning_content: "private" } : { content: cut ? "partial" : options.finalText ?? "complete" };
 		response.writeHead(200, { "content-type": "text/event-stream" });
 		for (const chunk of [
@@ -425,6 +426,7 @@ test("goal-only cap stops between two requests of a single tool loop", { timeout
 	assert.equal(requests.length, 1);
 	assert.equal(result.active?.goal?.status, "max_cost");
 	assert.ok((result.stats?.cost ?? 0) > 0.01);
+	assert.ok(!result.messages.some(m => m.role === "toolResult" && !m.isError), "the overshooting response cannot execute its read");
 	await prompt(service, id, "ordinary prompt");
 	assert.equal(requests.length, 2, "goal-only cap must not leak into later ordinary prompts");
 });
@@ -451,3 +453,20 @@ for (const shared of [false, true]) {
 		assert.match(notices[0], /完成.*超过.*目标费用上限/);
 	});
 }
+
+test("a growing tool loop stops before the next estimated charge and never bills the estimate", { timeout: 30000 }, async t => {
+	const { service, requests, id } = await setup(t, 11, {
+		readCount: 4, respond: n => ({ tokens: n === 1 ? 1000 : 12000 }),
+	});
+	const done = Promise.withResolvers<void>();
+	t.after(service.subscribe(({ event }) => { if (event.type === "agent_settled") done.resolve(); }));
+	await service.startGoal(id, { objective: "read in order", maxTurns: 1, maxCostUsd: 0.01 });
+	await done.promise;
+	const result = await service.snapshot();
+	assert.equal(requests.length, 3);
+	assert.equal(result.active?.title, "read in order");
+	assert.equal(result.active?.goal?.status, "max_cost");
+	assert.match(result.active?.goal?.stopReason ?? "", /预计/);
+	assert.ok(result.stats!.cost < 0.01);
+	assert.equal(result.active?.goal?.spentUsd, result.stats!.cost);
+});

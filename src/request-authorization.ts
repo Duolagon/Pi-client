@@ -1,5 +1,5 @@
 /** The host binds the caller to a runtime/reservation. No IDs supplied by a model can select a budget. */
-export type Boundary = "input" | "request" | "settle" | "summary" | "cache" | "summary_receipt";
+export type Boundary = "input" | "goal_tool" | "request" | "settle" | "summary" | "cache" | "summary_receipt";
 export interface PermitCheck {
 	at: Boundary;
 	spent: number;
@@ -13,11 +13,12 @@ export interface SpendingStop {
 }
 export type Permit = (check: PermitCheck) => Promise<SpendingStop | undefined>;
 
-const boundaries = new Set<Boundary>(["input", "request", "settle", "summary", "cache", "summary_receipt"]);
+const boundaries = new Set<Boundary>(["input", "goal_tool", "request", "settle", "summary", "cache", "summary_receipt"]);
 export function parsePermit(value: unknown): PermitCheck | undefined {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return;
 	const { at, spent, anticipated, entryId } = value as PermitCheck;
 	const receipt = at === "summary_receipt";
+	if (at === "goal_tool" && (spent !== 0 || anticipated !== 0)) return;
 	if (receipt && (typeof entryId !== "string" || !entryId || entryId.length > 200 || anticipated !== 0)) return;
 	if (!boundaries.has(at) || !Number.isFinite(spent) || spent < 0 ||
 		!Number.isFinite(anticipated) || anticipated < 0 || Object.keys(value).length !== (receipt ? 4 : 3)) return;

@@ -1115,7 +1115,7 @@ export class DesktopService {
 		const cancelled = () => this.cancellingRun(runtime) || this.runtimes.get(id) !== runtime ||
 			task?.status === "cancelled" || task?.status === "interrupted";
 		if (cancelled()) return cancelledStop;
-		const overSession = this.store.settings.maxCostUsd && await this.serializeCost(async () => {
+		const overSession = check.at !== "goal_tool" && this.store.settings.maxCostUsd && await this.serializeCost(async () => {
 			if (!this.store.settings.maxCostUsd) return false;
 			if (!task?.parentConversationId)
 				return !canSpend(await this.rootCostLimit(id), check.spent, check.anticipated);
@@ -1129,11 +1129,14 @@ export class DesktopService {
 		if (goal !== undefined && !goal?.active) return cancelledStop;
 		if (goal?.maxCostUsd !== undefined && !canSpend(goal.maxCostUsd, goal.spentUsd ?? 0, check.anticipated)) {
 			const turn = runtime.workingTurn?.goal;
+			const stop = check.anticipated && canSpend(goal.maxCostUsd, goal.spentUsd ?? 0)
+				? { ...goalStop, content: `目标剩余额度可能不足以支付下一次请求（本轮单次最高 $${check.anticipated.toFixed(6)}），已暂停。` }
+				: goalStop;
 			if (turn && check.at !== "cache") {
 				turn.costLimitReached = true;
-				turn.notice = goalStop.content;
+				turn.notice = stop.content;
 			}
-			return goalStop;
+			return stop;
 		}
 		if (overSession) return sessionStop;
 	}

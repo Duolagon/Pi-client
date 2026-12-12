@@ -58,6 +58,8 @@ export function registerSpendingGuard(pi: ExtensionAPI, options: GuardOptions): 
 		const limit = costFile ? Number(await readFile(costFile, "utf8").catch(() => "NaN")) : fixed;
 		if (!Number.isFinite(limit) || limit < 0) return "无法确认当前会话的费用额度，本次请求已暂停。";
 		if (canSpend(limit, spent, anticipated)) return;
+		if (anticipated > 0 && canSpend(limit, spent))
+			return `本轮单次请求最高费用为 $${anticipated.toFixed(6)}，剩余额度 $${(limit - spent).toFixed(6)} 可能不足，已暂停下一次请求。`;
 		return options.child
 			? `子 Agent 已用完会话剩余的费用额度（$${spent.toFixed(2)}），已自动停止。`
 			: `会话费用额度已用完或已预留，已自动停止。当前对话已用 $${spent.toFixed(4)}，分配上限 $${limit.toFixed(4)}。子任务、压缩、独立评审、侧问和提交说明共用会话额度。`;
@@ -101,6 +103,9 @@ export function registerSpendingGuard(pi: ExtensionAPI, options: GuardOptions): 
 
 	const check: SpendingGuard = async (ctx, at, anticipated = 0) => {
 		try {
+			// A session ceiling limits model dispatches. Its existing manual approvals
+			// must stay available for cancellation and receipt reconciliation.
+			if (at === "goal_tool") return await permit?.({ at, spent: 0, anticipated: 0 });
 			const spent = hasCap ? sessionCost(ctx.sessionManager.getEntries()) : 0;
 			let cost = await checkCost(spent, anticipated);
 			if (cost && permit && at === "settle") {
@@ -139,9 +144,25 @@ export function registerSpendingGuard(pi: ExtensionAPI, options: GuardOptions): 
 		try { ctx.ui.notify(stop.content, "warning"); } catch { /* A disconnected UI must not let the request through. */ }
 		return { action: "handled" };
 	});
-	pi.on("before_agent_start", () => { stopped = false; });
+	// A tool loop repeats a growing context. Use the largest settled request in
+	// this run as headroom, without charging estimates or leaking them into a new prompt.
+	let peak = 0;
+	pi.on("before_agent_start", () => { stopped = false; peak = 0; });
+	pi.on("message_end", event => {
+		if (event.message.role !== "assistant") return;
+		const cost = event.message.usage?.cost?.total;
+		if (Number.isFinite(cost) && cost > peak) peak = cost;
+	});
+	pi.on("tool_call", async (_event, ctx) => {
+		// A tool proposed by a response that exhausted the budget must not
+		// run before turn_end. No additional provider balance lookup here.
+		if (!permit || options.ephemeral) return;
+		const stop = await check(ctx, "goal_tool");
+		if (!stop) return;
+		return { block: true, terminate: true, reason: stop.content };
+	});
 	pi.on("before_provider_request", async (_event, ctx) => {
-		const stop = await check(ctx, "request");
+		const stop = await check(ctx, "request", peak);
 		if (!stop) return;
 		ctx.abort();
 		if (!stopped && stop.customType !== "desktop_cancelled") ctx.ui.notify(stop.content, "warning");

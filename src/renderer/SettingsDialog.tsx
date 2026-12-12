@@ -1367,7 +1367,7 @@ export function SettingsDialog({
 								disabled={pending || busy}
 								onChange={(event) => setMaxCostText(event.target.value)}
 							/>
-							<small>按模型返回的用量和价格累计，包含子 Agent、上下文压缩、独立评审、侧问和提交说明。已返回的摘要用量即使压缩失败也会计入。达到上限后暂停后续请求。已发出的请求可能使总额超限，缺少价格时无法计费。</small>
+							<small>按模型返回的用量和价格累计，包含子 Agent、上下文压缩、独立评审、侧问和提交说明。已返回的摘要用量即使压缩失败也会计入。连续调用时按本轮单次最高费用预估下一笔，余额不足时提前暂停。已发出的请求可能使总额超限，缺少价格时无法计费。</small>
 						</label>
 						<label className="field-label">
 							账户余额底线（可选）
