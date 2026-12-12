@@ -135,6 +135,12 @@ export function SelectPopover({
 		updatePlacement();
 		const onScroll = (event: Event) => {
 			if (menuNodeRef.current && event.target instanceof Node && menuNodeRef.current.contains(event.target)) return;
+			const rect = triggerRef.current?.getBoundingClientRect();
+			// A trigger scrolled fully out of view leaves a detached menu pinned to a viewport edge.
+			if (rect && (rect.bottom < 0 || rect.top > window.innerHeight)) {
+				setOpen(false);
+				return;
+			}
 			updatePlacement();
 		};
 		window.addEventListener("resize", updatePlacement);
