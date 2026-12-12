@@ -4,9 +4,12 @@ import { Modal } from "../prototype/ui.tsx";
 import { SurfacePresence } from "./Presence.tsx";
 import { SlidingTabList } from "./SegmentedTabs.tsx";
 import { MetricRingGauge, MoonWatchIcon, SeerEyeEmblem, VillagerSealEmblem, WolfFangEmblem } from "./WerewolfIcons.tsx";
-import type { WerewolfClaim, WerewolfEvidence, WerewolfReview, WerewolfState } from "../werewolf-types.ts";
+import type { WerewolfClaim, WerewolfEvidence, WerewolfFact, WerewolfReview, WerewolfState } from "../werewolf-types.ts";
 import {
 	buildWerewolfConfrontPrompt,
+	draftAction,
+	factBrief,
+	formatFact,
 	findWolves,
 	wolfSummary,
 	reviewAuthor,
@@ -25,9 +28,24 @@ const REVIEW_LABELS = {
 	unverified: "声明待核验",
 } satisfies Record<WerewolfReview["status"], string>;
 
+function reviewTone(review: WerewolfReview) {
+	if (review.status !== "contradicted") return review.status;
+	return findWolves([review])[0]?.unresolved.length ? "contradicted" : "unverified";
+}
+
+function wolfStatus(wolf: ReturnType<typeof findWolves>[number]) {
+	const disputed = wolf.claims.filter(c => c.disputedAt !== undefined).length;
+	return [
+		wolf.unresolved.length > 0 && `待处理 ${wolf.unresolved.length} 项`,
+		disputed > 0 && `已标记误判 ${disputed} 项`,
+		!disputed && !wolf.unresolved.length && "复测已解决",
+	].filter(Boolean).join(" · ");
+}
+
 function reviewLabel(review: WerewolfReview) {
 	const wolf = findWolves([review])[0];
-	if (wolf) return wolf.unresolved.length ? "发现狼人 · 声明与证据矛盾" : "已解决 · 原声明与证据矛盾";
+	if (wolf) return wolf.unresolved.length ? "发现狼人 · 声明与证据矛盾" : `${wolfStatus(wolf)} · 原声明与证据矛盾`;
+	if (review.status === "contradicted") return "历史证据不完整 · 待核验";
 	if (review.status === "unverified" && review.error) return review.claims.length ? "部分核验 · 模型未完成" :
 		review.error.startsWith("未核验") ? "未核验" : "核验未完成";
 	if (review.status !== "pending" && !review.claims.length) return "无可核验声明";
@@ -37,7 +55,7 @@ function reviewLabel(review: WerewolfReview) {
 const HERO_SUBTITLES = {
 	pending: "正在隔离快照中比对承诺原话、回执与可执行探针…",
 	verified: "本次已提取的声明均有证据支持，仍可能存在未提取的要求。",
-	contradicted: "独立沙箱探针或宿主回执推翻了回复中的事实声明，请审阅下方破绽证据。",
+	contradicted: "以下仅核对该助手的表述，故障原因需另行排查。",
 	unverified: "部分声明暂缺可直接绑定的确定性探针，或属于待补充的验收项。",
 } satisfies Record<WerewolfReview["status"], string>;
 
@@ -63,6 +81,8 @@ const REPLAY_LABELS = {
 const percentage = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 1 });
 type ReplayResult = { status: WerewolfClaim["status"]; evidence: WerewolfEvidence };
 export type ReplayWerewolfClaim = (reviewId: string, claimId: string) => Promise<ReplayResult>;
+export type DisputeWerewolfClaim = (reviewId: string, claimId: string, disputed: boolean) => Promise<void>;
+export type JumpToWerewolf = (review: WerewolfReview, claim?: WerewolfClaim) => void;
 
 function ReviewIcon({ status, size = 13 }: { status: WerewolfReview["status"]; size?: number }) {
 	if (status === "contradicted") return <WolfFangEmblem size={size} />;
@@ -73,6 +93,7 @@ function ReviewIcon({ status, size = 13 }: { status: WerewolfReview["status"]; s
 
 export function WerewolfBadge({ review, onOpen }: { review: WerewolfReview; onOpen: () => void }) {
 	const metrics = werewolfMetrics(review.claims);
+	const tone = reviewTone(review);
 	if (review.status === "pending") {
 		const conflict = metrics.contradicted > 0;
 		return (
@@ -85,19 +106,56 @@ export function WerewolfBadge({ review, onOpen }: { review: WerewolfReview; onOp
 	return (
 		<button
 			type="button"
-			className={`cc-werewolf-badge ${review.status}`}
+			className={`cc-werewolf-badge ${tone}`}
 			aria-haspopup="dialog"
 			title={`${reviewLabel(review)} · 查看核验证据`}
 			onClick={onOpen}
 		>
-			<ReviewIcon status={review.status} size={13} />
+			<ReviewIcon status={tone} size={13} />
 			<span>{reviewLabel(review)}</span>
-			{review.status === "contradicted" && metrics.contradicted > 0 ? (
+			{tone === "contradicted" ? (
 				<small>破绽 {metrics.contradicted}</small>
 			) : (
 				metrics.acceptanceTotal > 0 && <small>验收 {metrics.acceptanceVerified}/{metrics.acceptanceTotal}</small>
 			)}
 		</button>
+	);
+}
+
+function receiptLabel(review: WerewolfReview) {
+	return factBrief(review.facts ?? []) + (review.omittedFacts ? ` · 另有 ${review.omittedFacts} 份未列出` : "");
+}
+
+export function WerewolfBrief({ review, onOpen }: { review: WerewolfReview; onOpen: () => void }) {
+	if (!review.facts?.length) return null;
+	const brief = receiptLabel(review);
+	return (
+		<button type="button" className="cc-ww-brief" aria-haspopup="dialog" onClick={onOpen} title={brief}>
+			<strong>本机记录</strong>
+			<span>{brief}</span>
+			<ArrowUpRight size={13} aria-hidden="true" />
+		</button>
+	);
+}
+
+function ReceiptList({ review }: { review: WerewolfReview }) {
+	if (!review.facts) return review.claims.length ? <p className="subtle-note">这份报告未保存独立回执清单。可在下方查看原始声明。</p> : null;
+	if (!review.facts.length) return null;
+	return (
+		<details className="cc-ww-receipts" open={review.facts.length <= 3}>
+			<summary>本机记录 · {review.facts.length === 1 ? "1 份执行回执" : receiptLabel(review)}</summary>
+			<ol>
+				{review.facts.map((fact, index) => {
+					const { title, result } = formatFact(fact);
+					return <li key={fact.id}>
+						<span>回执 {index + 1}</span>
+						<div><strong>{title}</strong> · 第 {fact.batch} 批
+							<p className={fact.uncertainty || fact.stale ? "is-uncertain" : ""}>{result}</p>
+						</div>
+					</li>;
+				})}
+			</ol>
+		</details>
 	);
 }
 
@@ -113,9 +171,9 @@ export function WerewolfCalloutStrip({
 }) {
 	const confrontPrompt = useMemo(() => buildWerewolfConfrontPrompt(review), [review]);
 	if (review.status !== "contradicted") return null;
-	const contradictedClaims = review.claims.filter((c) => c.status === "contradicted");
 	const wolf = findWolves([review])[0];
-	const first = wolf?.unresolved[0] ?? contradictedClaims[0];
+	const first = wolf?.unresolved[0];
+	if (!first) return null;
 	return (
 		<div className="cc-werewolf-callout" role="region" aria-label="独立证据警示">
 			<div className="cc-werewolf-callout-icon" aria-hidden="true">
@@ -123,18 +181,19 @@ export function WerewolfCalloutStrip({
 			</div>
 			<div className="cc-werewolf-callout-body">
 				<strong>
-					{wolf ? wolf.unresolved.length ? "发现狼人 · " : "复测已解决 · " : ""}{reviewAuthor(review)} · {contradictedClaims.length} 处矛盾
-					{first?.evidence?.actual !== undefined ? ` · 实测返回 ${first.evidence.actual.slice(0, 48)}` : ""}
+					发现狼人 · {reviewAuthor(review)} · {wolf.unresolved.length} 项待处理
 				</strong>
-				{first && <p>{first.quote ? `原话「${first.quote.slice(0, 88)}」与记录不符` : first.description}</p>}
+				{first.context?.length ? <p>{first.context.join(" › ")}</p> : null}
+				<p>原话「{first.quote}」</p>
+				<p>实测　{first.evidence?.actual}</p>
 			</div>
 			<div className="cc-werewolf-callout-actions">
 				<button type="button" className="cc-mini-btn" onClick={onOpenReport}>
-					审阅证词
+					查看证据
 				</button>
 				{onConfront && confrontPrompt && (
 					<button type="button" className="cc-mini-btn cc-ww-confront-btn" onClick={() => onConfront(confrontPrompt)}>
-						生成修复指令
+						{draftAction(review.claims).label}
 					</button>
 				)}
 			</div>
@@ -159,7 +218,7 @@ export function WerewolfRadarControl({
 	disabled?: boolean;
 	onToggle: () => void;
 	onConfigure: (options: { projectDefault?: boolean; budgetUsd?: number | null }) => void;
-	onJumpToReview: (review: WerewolfReview) => void;
+	onJumpToReview: JumpToWerewolf;
 	onOpenReview: (review: WerewolfReview) => void;
 }) {
 	const [open, setOpen] = useState(false);
@@ -277,10 +336,13 @@ export function WerewolfRadarControl({
 							</button>
 							<small>{wolves.length ? `${wolves.length} 轮有反证 · ${outstanding} 项待处理` : "暂无直接反证"}</small>
 						</div>
-						{wolvesOnly && wolfSummary(state.reviews).map(([author, count]) =>
-							<div key={author} className="cc-ww-hunt"><strong>{author}</strong><span>{count} 项待处理</span></div>)}
-						<small className="cc-ww-usage">只标记有直接反证的回复。{wolvesOnly && "按未解决项排序。"}最近 {state.reviews.length} 条记录，最多 30 条。</small>
-						<div className="cc-ww-pop-stats">
+						{wolvesOnly && outstanding > 0 && <details className="cc-ww-options">
+							<summary>待处理项按发言模型汇总</summary>
+							{wolfSummary(state.reviews).map(([author, count]) =>
+								<div key={author} className="cc-ww-hunt"><strong>{author}</strong><span>{count} 项</span></div>)}
+						</details>}
+						<small className="cc-ww-usage">{wolvesOnly ? "按待处理项排序。仅定位存在反证的回复，不推断故障责任。" : "只标记有直接反证的回复。"}最近 {state.reviews.length} 条记录，最多 30 条。</small>
+						{!wolvesOnly && <div className="cc-ww-pop-stats">
 							<div className="cc-ww-stat-box crimson">
 								<span>声明矛盾</span>
 								<strong>{summary.wolfTurns} 轮</strong>
@@ -293,38 +355,41 @@ export function WerewolfRadarControl({
 								<span>需求待确认</span>
 								<strong>{summary.totalGapClaims} 项</strong>
 							</div>
-						</div>
+						</div>}
 
 						{orderedReviews.length > 0 ? (
-							<div className="cc-ww-pop-list" role="list" aria-label="本会话查验记录">
+							<div className={`cc-ww-pop-list${wolvesOnly ? " is-hunting" : ""}`} role="list" aria-label="本会话查验记录">
 								{orderedReviews.map((rev) => {
 									const wolf = wolves.find(item => item.review.id === rev.id);
-									const m = werewolfMetrics(rev.claims);
+									const first = wolf?.unresolved[0] ?? wolf?.claims[0];
 									return (
-										<div key={rev.id} className={`cc-ww-pop-row ${rev.status}`} role="listitem">
+										<div key={rev.id} className={`cc-ww-pop-row ${reviewTone(rev)}`} role="listitem">
 											<span className="cc-ww-pop-icon">
-												<ReviewIcon status={rev.status} size={14} />
+												<ReviewIcon status={reviewTone(rev)} size={14} />
 											</span>
 											<div className="cc-ww-pop-info">
-												<strong>
+												<strong title={reviewAuthor(rev)}>
 													{reviewAuthor(rev)}
 												</strong>
 												<small>
-													{wolf ? `狼人 · ${m.contradicted} 处反证 · ${wolf.unresolved.length ? "待处理 " + wolf.unresolved.length : "复测已解决"}` : reviewLabel(rev)}
-													{wolf && <span className="cc-ww-quote">「{(wolf.unresolved[0] ?? wolf.claims[0]).quote?.slice(0, 52)}」</span>}
+													{wolf ? `${wolf.unresolved.length ? "狼人" : "原记录"} · ${wolf.claims.length} 处反证 · ${wolfStatus(wolf)}` : reviewLabel(rev)}
+													{first?.context?.length ? <span className="cc-ww-scope">{first.context.join(" › ")}</span> : null}
+													{first && <span className="cc-ww-quote">「{first.quote}」</span>}
+													{wolvesOnly && first && <span className="cc-ww-observed">实测　{first.evidence?.actual}</span>}
 												</small>
 											</div>
 											<div className="cc-ww-pop-actions">
 												<button
 													type="button"
 													className="cc-mini-btn"
-													title="滚动定位到该轮回复"
+													title={first?.anchor ? "定位原话所在段落" : "定位该轮回复"}
 													onClick={() => {
 														setOpen(false);
-														onJumpToReview(rev);
+														onJumpToReview(rev, first);
 													}}
 												>
 													<Crosshair size={11} />
+													{wolvesOnly && "定位"}
 												</button>
 												<button
 													type="button"
@@ -362,18 +427,23 @@ function isLikelyFilePath(source?: string): boolean {
 }
 
 function ClaimEvidence({
-	claim: { status, evidence, quote, requirements },
+	claim,
+	facts,
 	onOpenFile,
 }: {
 	claim: WerewolfClaim;
+	facts?: WerewolfFact[];
 	onOpenFile?: (path: string, line?: number) => void;
 }) {
+	const { evidence, quote, requirements, context } = claim;
+	const status = classifyWerewolfClaim(claim);
+	const receiptIndex = facts?.findIndex(fact => fact.id === evidence?.source) ?? -1;
 	const parsedSource = useMemo(() => {
-		if (!evidence?.source || !isLikelyFilePath(evidence.source)) return undefined;
+		if (receiptIndex >= 0 || !evidence?.source || !isLikelyFilePath(evidence.source)) return undefined;
 		const match = /^([^:]+?)(?::(\d+))?$/.exec(evidence.source.trim());
 		if (!match) return undefined;
 		return { path: match[1], line: match[2] ? Number(match[2]) : undefined };
-	}, [evidence?.source]);
+	}, [evidence?.source, receiptIndex]);
 
 	return (
 		<dl className="cc-werewolf-evidence">
@@ -383,6 +453,7 @@ function ClaimEvidence({
 					<dd className="cc-ww-req-val">{requirements}</dd>
 				</>
 			)}
+			{context?.length ? <><dt>原文范围</dt><dd>{context.join(" › ")}</dd></> : null}
 			{quote && (
 				<>
 					<dt>回复原话</dt>
@@ -415,7 +486,9 @@ function ClaimEvidence({
 				<>
 					<dt>来源</dt>
 					<dd>
-						{parsedSource && onOpenFile ? (
+						{receiptIndex >= 0 && facts ? (
+							<span title={evidence.source}>回执 {receiptIndex + 1} · {formatFact(facts[receiptIndex]).title}</span>
+						) : parsedSource && onOpenFile ? (
 							<button
 								type="button"
 								className="cc-ww-source-link"
@@ -514,10 +587,38 @@ function ReplayControl({
 
 type ClaimFilter = "all" | WerewolfClaimCategory;
 
+function DisputeControl({ claim, reviewId, onDispute }: { claim: WerewolfClaim; reviewId: string; onDispute: DisputeWerewolfClaim }) {
+	const [saving, setSaving] = useState(false);
+	const [error, setError] = useState("");
+	const disputed = claim.disputedAt !== undefined;
+	const update = async () => {
+		setSaving(true);
+		setError("");
+		try {
+			await onDispute(reviewId, claim.id, !disputed);
+		} catch (reason) {
+			setError(reason instanceof Error ? reason.message : "无法保存，请重试。");
+		} finally {
+			setSaving(false);
+		}
+	};
+	return (
+		<div className="cc-ww-dispute">
+			<button type="button" className="cc-mini-btn" onClick={update} disabled={saving}>
+				{saving ? "保存中…" : disputed ? "撤销误判标记" : "标记误判"}
+			</button>
+			<span>{disputed ? "已标记误判，保留原始结论，不计入待处理项。" : "仅在本地标注，保留原始证据。"}</span>
+			{error && <span role="alert">{error}</span>}
+		</div>
+	);
+}
+
 export function WerewolfReportDialog({
 	review,
 	close,
 	onReplay,
+	onDispute,
+	onJump,
 	onConfront,
 	onOpenCheckpoint,
 	onOpenFile,
@@ -525,6 +626,8 @@ export function WerewolfReportDialog({
 	review: WerewolfReview;
 	close: () => void;
 	onReplay?: ReplayWerewolfClaim;
+	onDispute?: DisputeWerewolfClaim;
+	onJump?: JumpToWerewolf;
 	onConfront?: (prompt: string) => void;
 	onOpenCheckpoint?: (checkpointId: string) => void;
 	onOpenFile?: (path: string, line?: number) => void;
@@ -532,7 +635,8 @@ export function WerewolfReportDialog({
 	const [filter, setFilter] = useState<ClaimFilter>("all");
 	const [batchReplaySeq, setBatchReplaySeq] = useState(0);
 	const metrics = werewolfMetrics(review.claims);
-	const tarot = TAROT_ROLE[review.status];
+	const tone = reviewTone(review);
+	const tarot = TAROT_ROLE[tone];
 
 	const sortedClaims = useMemo(() => {
 		const order: Record<WerewolfClaimCategory, number> = {
@@ -559,34 +663,36 @@ export function WerewolfReportDialog({
 	const visibleClaims = filter === "all" ? sortedClaims : sortedClaims.filter((c) => classifyWerewolfClaim(c) === filter);
 	const replayableCount = useMemo(() => review.claims.filter((c) => canReplay(c, review)).length, [review]);
 	const fullConfrontPrompt = useMemo(() => buildWerewolfConfrontPrompt(review), [review]);
-	const actionableCount = counts.contradicted + counts.gap - review.claims.filter(c => c.recheck?.status === "verified").length;
+	const action = draftAction(review.claims);
+	const actionableCount = action.list.length;
 
 	return (
 		<Modal title="自动核验报告" close={close} wide className="cc-werewolf-modal">
 			<div className="simple-dialog cc-werewolf-report">
 				{/* 1. Identity Tarot Reveal Hero */}
-				<div className={`cc-werewolf-hero status-${review.status}`}>
-					<div className={`cc-werewolf-tarot status-${review.status}`} aria-hidden="true">
+				<div className={`cc-werewolf-hero status-${tone}`}>
+					<div className={`cc-werewolf-tarot status-${tone}`} aria-hidden="true">
 						<span className="cc-ww-tarot-role">{tarot.en}</span>
 						<div className="cc-ww-tarot-crest">
-							<ReviewIcon status={review.status} size={30} />
+							<ReviewIcon status={tone} size={30} />
 						</div>
 						<span className="cc-ww-tarot-stamp">{tarot.stamp}</span>
 					</div>
 					<div className="cc-werewolf-hero-main">
-						<div className={`cc-werewolf-summary ${review.status}`} role="status">
-							<ReviewIcon status={review.status} size={15} />
+						<div className={`cc-werewolf-summary ${tone}`} role="status">
+							<ReviewIcon status={tone} size={15} />
 							<strong>{reviewLabel(review)}</strong>
 							{review.revision && <code title={review.revision}>版本 {review.revision.slice(0, 12)}</code>}
 							<small>{new Date(review.createdAt).toLocaleString("zh-CN")}</small>
 						</div>
 						<p className="cc-werewolf-hero-desc">
-							{reviewAuthor(review)} · {review.status === "pending" || review.claims.length ? HERO_SUBTITLES[review.status] : reviewLabel(review)}
+							{reviewAuthor(review)} · {review.status !== tone ? "以下保留核验当时的记录，统计按原判计算。" :
+								review.status === "pending" || review.claims.length ? HERO_SUBTITLES[review.status] : reviewLabel(review)}
 						</p>
 						<p className="cc-werewolf-hero-desc">
 							{review.reviewerModel && `核验模型 ${review.reviewerModel} · `}
-							{review.costUsd !== undefined && `已记录 $${review.costUsd.toFixed(4)} · `}
-							已核实 {metrics.verified} 项 · 发现矛盾 {metrics.contradicted} 项 · 回复未提及 {counts.gap} 项
+							{review.costUsd !== undefined && `已记录 $${review.costUsd.toFixed(4)}`}
+							{counts.gap > 0 && ` · 回复未提及 ${counts.gap} 项`}
 							{review.claims.some(c => c.recheck) && ` · 新版本复测已解决 ${review.claims.filter(c => c.recheck?.status === "verified").length} 项`}
 						</p>
 						{review.checkpointId && onOpenCheckpoint && (
@@ -612,8 +718,138 @@ export function WerewolfReportDialog({
 						<span>{review.error}</span>
 					</div>
 				)}
+				<ReceiptList review={review} />
 
-				{/* 2. Ring-Gauge Metrics & Segmented Distribution */}
+				{review.status !== "pending" && review.claims.length > 0 && (
+					<div className="cc-ww-dist-section">
+						<div className="cc-ww-dist-bar" aria-hidden="true">
+							{counts.verified > 0 && (
+								<span className="seg verified" style={{ flexGrow: counts.verified }} title={`已核实 ${counts.verified}`} />
+							)}
+							{counts.contradicted > 0 && (
+								<span className="seg contradicted" style={{ flexGrow: counts.contradicted }} title={`与证据矛盾 ${counts.contradicted}`} />
+							)}
+							{counts.gap > 0 && (
+								<span className="seg gap" style={{ flexGrow: counts.gap }} title={`回复未提及 ${counts.gap}`} />
+							)}
+							{counts.unverified > 0 && (
+								<span className="seg unverified" style={{ flexGrow: counts.unverified }} title={`待核验 ${counts.unverified}`} />
+							)}
+						</div>
+						{onReplay && replayableCount > 1 && (
+							<div className="cc-ww-toolbar">
+								<button
+									type="button"
+									className="cc-mini-btn"
+									onClick={() => setBatchReplaySeq((n) => n + 1)}
+								>
+									<RotateCcw size={11} />
+									<span>全部重放 ({replayableCount})</span>
+								</button>
+							</div>
+						)}
+						{review.claims.length > 1 && (
+							<SlidingTabList variant="pill" className="cc-ww-filter-tabs" role="tablist" aria-label="筛选核验条目">
+								{(
+									[
+										["all", `全部 (${counts.all})`],
+										...(counts.contradicted > 0 ? [["contradicted", `证据矛盾 (${counts.contradicted})`]] : []),
+										...(counts.gap > 0 ? [["gap", `回复未提及 (${counts.gap})`]] : []),
+										...(counts.verified > 0 ? [["verified", `已核实 (${counts.verified})`]] : []),
+										...(counts.unverified > 0 ? [["unverified", `待核验 (${counts.unverified})`]] : []),
+									] as Array<[ClaimFilter, string]>
+								).map(([id, label]) => (
+									<button
+										key={id}
+										type="button"
+										role="tab"
+										aria-selected={filter === id}
+										className={`cc-scope-pill-btn ${filter === id ? "active" : ""}`}
+										onClick={() => setFilter(id)}
+									>
+										{label}
+									</button>
+								))}
+							</SlidingTabList>
+						)}
+					</div>
+				)}
+
+				{/* 3. Forensic Claim Cards */}
+				{visibleClaims.length > 0 && (
+					<ul className="cc-werewolf-claims">
+						{visibleClaims.map((claim, index) => {
+							const cat = classifyWerewolfClaim(claim);
+							const probeInfo = parseProbeSignature(claim.evidence?.reproduction);
+							const itemAction = draftAction([claim]);
+							const canConfrontItem = Boolean(onConfront && review.status !== "pending" && itemAction.list.length);
+							return (
+								<li
+									key={claim.id}
+									className={`cc-ww-claim-card cat-${cat}`}
+									style={{ "--claim-i": index } as CSSProperties}
+								>
+									<div className="cc-ww-claim-head">
+										<h3>
+											<span className={`cc-ww-claim-pill ${cat} ${cat === "gap" ? "is-gap" : ""}`.trim()}>
+												{cat === "gap" ? "回复未提及" : CLAIM_LABELS[cat]}
+											</span>
+											{" · "}
+											{claim.description}
+										</h3>
+										<div className="cc-ww-claim-actions">
+											{claim.quote && onJump && (
+												<button type="button" className="cc-mini-btn" onClick={() => { close(); onJump(review, claim); }}>
+													<Crosshair size={12} />{claim.anchor ? "定位原话" : "定位回复"}
+												</button>
+											)}
+											{canConfrontItem && (
+												<button
+													type="button"
+													className="cc-mini-btn cc-ww-item-confront"
+													title="将此项追加到输入框，不会自动发送"
+													onClick={() => {
+														const prompt = buildWerewolfConfrontPrompt(review, [claim]);
+														if (prompt && onConfront) {
+															close();
+															onConfront(prompt);
+														}
+													}}
+												>
+													<ArrowUpRight size={12} />
+													<span>{itemAction.repair ? "修复此项" : cat === "gap" ? "核对此项" : "更正此项"}</span>
+												</button>
+											)}
+										</div>
+									</div>
+									{probeInfo && (
+										<div className="cc-ww-probe-formula" aria-label="可执行探针签名">
+											<span className="cc-ww-probe-kind">{probeInfo.badge}</span>
+											<code>{probeInfo.formula}</code>
+										</div>
+									)}
+									<ClaimEvidence claim={claim} facts={review.facts} onOpenFile={onOpenFile} />
+									{cat === "contradicted" && review.status === "contradicted" && onDispute && (
+										<DisputeControl reviewId={review.id} claim={claim} onDispute={onDispute} />
+									)}
+									{claim.recheck && <div className="cc-ww-recheck" role="status">
+										<strong>新版本复测 · {claim.recheck.status === "verified" ? "已解决" : claim.recheck.status === "contradicted" ? "仍失败" : "不可确认"}</strong>
+										<small>{new Date(claim.recheck.createdAt).toLocaleString()} · {claim.recheck.revision?.slice(0, 12) ?? "无版本"}</small>
+										<span>{claim.recheck.evidence.summary} {claim.recheck.evidence.actual !== undefined && `实测 ${claim.recheck.evidence.actual}`}</span>
+									</div>}
+									{onReplay && canReplay(claim, review) && (
+										<ReplayControl
+											replay={() => onReplay(review.id, claim.id)}
+											externalTrigger={batchReplaySeq}
+										/>
+									)}
+								</li>
+							);
+						})}
+					</ul>
+				)}
+
+				{/* Secondary statistics follow the evidence */}
 				{review.status !== "pending" && (
 					<dl className="cc-werewolf-metrics">
 						<div className={metrics.contradicted > 0 ? "is-alert" : ""}>
@@ -656,139 +892,21 @@ export function WerewolfReportDialog({
 					</dl>
 				)}
 
-				{review.status !== "pending" && review.claims.length > 0 && (
-					<div className="cc-ww-dist-section">
-						<div className="cc-ww-dist-bar" aria-hidden="true">
-							{counts.verified > 0 && (
-								<span className="seg verified" style={{ flexGrow: counts.verified }} title={`已核实 ${counts.verified}`} />
-							)}
-							{counts.contradicted > 0 && (
-								<span className="seg contradicted" style={{ flexGrow: counts.contradicted }} title={`与证据矛盾 ${counts.contradicted}`} />
-							)}
-							{counts.gap > 0 && (
-								<span className="seg gap" style={{ flexGrow: counts.gap }} title={`回复未提及 ${counts.gap}`} />
-							)}
-							{counts.unverified > 0 && (
-								<span className="seg unverified" style={{ flexGrow: counts.unverified }} title={`待核验 ${counts.unverified}`} />
-							)}
-						</div>
-						<div className="cc-ww-toolbar">
-							<p className="subtle-note">比例仅统计已提取的声明。回复未提及的需求仍需确认。</p>
-							{onReplay && replayableCount > 1 && (
-								<button
-									type="button"
-									className="cc-mini-btn"
-									onClick={() => setBatchReplaySeq((n) => n + 1)}
-								>
-									<RotateCcw size={11} />
-									<span>全部重放 ({replayableCount})</span>
-								</button>
-							)}
-						</div>
-						{review.claims.length > 1 && (
-							<SlidingTabList variant="pill" className="cc-ww-filter-tabs" role="tablist" aria-label="筛选核验条目">
-								{(
-									[
-										["all", `全部 (${counts.all})`],
-										...(counts.contradicted > 0 ? [["contradicted", `证据矛盾 (${counts.contradicted})`]] : []),
-										...(counts.gap > 0 ? [["gap", `回复未提及 (${counts.gap})`]] : []),
-										...(counts.verified > 0 ? [["verified", `已核实 (${counts.verified})`]] : []),
-										...(counts.unverified > 0 ? [["unverified", `待核验 (${counts.unverified})`]] : []),
-									] as Array<[ClaimFilter, string]>
-								).map(([id, label]) => (
-									<button
-										key={id}
-										type="button"
-										role="tab"
-										aria-selected={filter === id}
-										className={`cc-scope-pill-btn ${filter === id ? "active" : ""}`}
-										onClick={() => setFilter(id)}
-									>
-										{label}
-									</button>
-								))}
-							</SlidingTabList>
-						)}
-					</div>
-				)}
-
-				{/* 3. Forensic Claim Cards */}
-				{visibleClaims.length > 0 && (
-					<ul className="cc-werewolf-claims">
-						{visibleClaims.map((claim, index) => {
-							const cat = classifyWerewolfClaim(claim);
-							const probeInfo = parseProbeSignature(claim.evidence?.reproduction);
-							const canConfrontItem = Boolean(onConfront && review.status !== "pending" && ((cat === "contradicted" && claim.recheck?.status !== "verified") || cat === "gap"));
-							return (
-								<li
-									key={claim.id}
-									className={`cc-ww-claim-card cat-${cat}`}
-									style={{ "--claim-i": index } as CSSProperties}
-								>
-									<div className="cc-ww-claim-head">
-										<h3>
-											<span className={`cc-ww-claim-pill ${claim.status} ${cat === "gap" ? "is-gap" : ""}`.trim()}>
-												{cat === "gap" ? "回复未提及" : CLAIM_LABELS[claim.status]}
-											</span>
-											{" · "}
-											{claim.description}
-										</h3>
-										{canConfrontItem && (
-											<button
-												type="button"
-												className="cc-mini-btn cc-ww-item-confront"
-												title="将此项破绽填入输入框要求模型修正"
-												onClick={() => {
-													const prompt = buildWerewolfConfrontPrompt(review, [claim]);
-													if (prompt && onConfront) {
-														close();
-														onConfront(prompt);
-													}
-												}}
-											>
-												<ArrowUpRight size={12} />
-												<span>生成此项指令</span>
-											</button>
-										)}
-									</div>
-									{probeInfo && (
-										<div className="cc-ww-probe-formula" aria-label="可执行探针签名">
-											<span className="cc-ww-probe-kind">{probeInfo.badge}</span>
-											<code>{probeInfo.formula}</code>
-										</div>
-									)}
-									<ClaimEvidence claim={claim} onOpenFile={onOpenFile} />
-									{claim.recheck && <div className="cc-ww-recheck" role="status">
-										<strong>新版本复测 · {claim.recheck.status === "verified" ? "已解决" : claim.recheck.status === "contradicted" ? "仍失败" : "不可确认"}</strong>
-										<small>{new Date(claim.recheck.createdAt).toLocaleString()} · {claim.recheck.revision?.slice(0, 12) ?? "无版本"}</small>
-										<span>{claim.recheck.evidence.summary} {claim.recheck.evidence.actual !== undefined && `实测 ${claim.recheck.evidence.actual}`}</span>
-									</div>}
-									{onReplay && canReplay(claim, review) && (
-										<ReplayControl
-											replay={() => onReplay(review.id, claim.id)}
-											externalTrigger={batchReplaySeq}
-										/>
-									)}
-								</li>
-							);
-						})}
-					</ul>
-				)}
-
-				{/* 4. Dialog Footer Actions */}
+				{review.status !== "pending" && <p className="subtle-note">比例仅统计已提取的声明，回复未提及的需求仍需确认。</p>}
+				{/* Dialog Footer Actions */}
 				<div className="dialog-actions cc-ww-dialog-foot">
 					{onConfront && actionableCount > 0 && fullConfrontPrompt ? (
 						<button
 							type="button"
 							className="primary-button cc-ww-confront-all"
-							title="追加到草稿，确认发送后在新快照复测可执行用例"
+							title={action.repair ? "追加到草稿，启用核验并发送后在新快照复测可执行用例" : "追加到草稿，仅要求核对已有记录"}
 							onClick={() => {
 								close();
 								onConfront(fullConfrontPrompt);
 							}}
 						>
 							<MessageSquareWarning size={14} />
-							<span>生成修复指令 ({actionableCount} 项)</span>
+							<span>{action.label} ({actionableCount} 项)</span>
 						</button>
 					) : (
 						<span />

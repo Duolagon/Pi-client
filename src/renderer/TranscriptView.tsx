@@ -16,8 +16,8 @@ import { summarizeLineChanges, type LineChangeCounts } from "./diff-lines.ts";
 import { highlightCode, inferLangFromPath } from "./highlight.tsx";
 import { collectVerificationEvidence, scoreTurn, type QualityVerdict, type VerificationCheck } from "./quality-verdict.ts";
 import type { WerewolfReview } from "../werewolf-types.ts";
-import { WerewolfBadge, WerewolfCalloutStrip, WerewolfReportDialog, type ReplayWerewolfClaim } from "./WerewolfReport.tsx";
-import { werewolfReviewForReply } from "./werewolf-view.ts";
+import { WerewolfBadge, WerewolfBrief, WerewolfCalloutStrip, WerewolfReportDialog, type DisputeWerewolfClaim, type JumpToWerewolf, type ReplayWerewolfClaim } from "./WerewolfReport.tsx";
+import { replyAnchors, werewolfReviewForReply } from "./werewolf-view.ts";
 import { OmenGlyph } from "./GrailIcons.tsx";
 import { isDesktopWorkspaceContext } from "../file-references.ts";
 import { toolOutputReference } from "../tool-output-types.ts";
@@ -292,12 +292,14 @@ const REMARK_PLUGINS = [remarkGfm];
 
 const MarkdownContent = memo(function MarkdownContent({
 	text,
+	reviewOffset,
 	forceExpand = false,
 	onOpenPreview,
 	onRunInTerminal,
 	onOpenFile,
 }: {
 	text: string;
+	reviewOffset?: number;
 	forceExpand?: boolean;
 	onOpenPreview?: (url: string) => void;
 	onRunInTerminal?: (cmd: string) => void;
@@ -305,6 +307,15 @@ const MarkdownContent = memo(function MarkdownContent({
 }) {
 	const components = useMemo<Components>(
 		() => ({
+			p({ node, ...props }) {
+				return <p {...props} {...sourceRange(reviewOffset, node?.position)} />;
+			},
+			li({ node, ...props }) {
+				return <li {...props} {...sourceRange(reviewOffset, node?.position)} />;
+			},
+			td({ node, ...props }) {
+				return <td {...props} {...sourceRange(reviewOffset, node?.position)} />;
+			},
 			pre({ children }) {
 				return <>{children}</>;
 			},
@@ -368,7 +379,7 @@ const MarkdownContent = memo(function MarkdownContent({
 				);
 			},
 		}),
-		[forceExpand, onOpenFile, onOpenPreview, onRunInTerminal],
+		[forceExpand, onOpenFile, onOpenPreview, onRunInTerminal, reviewOffset],
 	);
 	return (
 		<div className="cl-markdown">
@@ -379,10 +390,16 @@ const MarkdownContent = memo(function MarkdownContent({
 	);
 });
 
+function sourceRange(offset?: number, position?: { start: { offset?: number }; end: { offset?: number } }) {
+	if (offset === undefined || position?.start.offset === undefined || position.end.offset === undefined) return {};
+	return { "data-ww-start": offset + position.start.offset, "data-ww-end": offset + position.end.offset };
+}
+
 const noticeStatusLabel: Record<string, string> = { completed: "已完成", failed: "失败", stopped: "已停止" };
 const noticeStopLabel: Record<string, string> = { user_stop: "用户停止", restart: "应用重启" };
 const checkStatusLabel: Record<VerificationCheck["status"], string> = {
 	passed: "通过",
+	uncertain: "结果待核验",
 	failed: "未通过",
 	pending: "未记录退出结果",
 	stale: "早于后续改动",
@@ -520,6 +537,8 @@ export function TranscriptView({
 	assistantEntryIds,
 	werewolfReviews,
 	onReplayWerewolf,
+	onDisputeWerewolf,
+	onJumpWerewolf,
 	onConfrontWerewolf,
 	openWerewolfId,
 	onOpenWerewolfChange,
@@ -554,6 +573,8 @@ export function TranscriptView({
 	assistantEntryIds?: Record<number, string>;
 	werewolfReviews?: readonly WerewolfReview[];
 	onReplayWerewolf?: ReplayWerewolfClaim;
+	onDisputeWerewolf?: DisputeWerewolfClaim;
+	onJumpWerewolf?: JumpToWerewolf;
 	onConfrontWerewolf?: (prompt: string) => void;
 	openWerewolfId?: string;
 	onOpenWerewolfChange?: (id?: string) => void;
@@ -844,6 +865,7 @@ export function TranscriptView({
 							unit.messages.flatMap((message, part) =>
 								turnItems({
 									message,
+									review: message === last ? werewolfReview : undefined,
 									state,
 									toolResultsById,
 									tasksByCallId,
@@ -885,6 +907,7 @@ export function TranscriptView({
 								)}
 							</div>
 						)}
+						{werewolfReview && <WerewolfBrief review={werewolfReview} onOpen={() => setWerewolfReportId(werewolfReview.id)} />}
 						{!isStreaming && werewolfReview?.status === "contradicted" && (
 							<WerewolfCalloutStrip
 								review={werewolfReview}
@@ -945,6 +968,8 @@ export function TranscriptView({
 					key={werewolfReport.id}
 					review={werewolfReport}
 					onReplay={onReplayWerewolf}
+					onDispute={onDisputeWerewolf}
+					onJump={onJumpWerewolf}
 					onConfront={onConfrontWerewolf}
 					onOpenCheckpoint={onRewindPrompt}
 					onOpenFile={onOpenFile}
@@ -968,6 +993,7 @@ type TurnItem = { key: string; block: TurnBlock; node: ReactNode; live?: boolean
 /** Builds one renderable item per content block of an assistant message; grouping happens per turn. */
 function turnItems({
 	message,
+	review,
 	state,
 	toolResultsById,
 	tasksByCallId,
@@ -988,6 +1014,7 @@ function turnItems({
 	onZoomImage,
 }: {
 	message: Assistant;
+	review?: WerewolfReview;
 	state: Transcript;
 	toolResultsById: Map<string, Extract<Message, { role: "toolResult" }>>;
 	tasksByCallId: Map<string, DesktopTask | ExternalTask>;
@@ -1010,6 +1037,9 @@ function turnItems({
 	onZoomImage?: (image: ImagePreview) => void;
 }): TurnItem[] {
 	const items: TurnItem[] = [];
+	const targets = review?.claims.some(claim => claim.anchor)
+		? replyAnchors(message.content.flatMap(b => b.type === "text" ? [b.text] : []), review.claims) : undefined;
+	let textIndex = 0;
 	// Consecutive Agent calls of one message render as one block, like a parallel fan-out in Claude Code.
 	let agentBlock: { item: TurnItem; calls: AgentCall[] } | undefined;
 	const renderAgentBlock = (calls: AgentCall[]) => (
@@ -1064,6 +1094,7 @@ function turnItems({
 		const invisible = (block.type === "text" && !block.text.trim()) || (block.type === "thinking" && !block.thinking);
 		if (!invisible) agentBlock = undefined;
 		if (block.type === "text") {
+			const target = targets?.[textIndex++];
 			if (!block.text.trim()) return;
 			const activeStreamText = isStreaming && part === message.content.length - 1;
 			items.push({
@@ -1072,8 +1103,9 @@ function turnItems({
 				node: (
 					<div className={`cc-ai-text ${activeStreamText ? "is-streaming" : ""}`.trim()} key={key}>
 						<span className="cc-ai-bullet" aria-hidden="true" />
-						<div className="cc-ai-text-inner">
-							<MarkdownContent text={block.text} forceExpand={expandAll} onOpenPreview={onOpenPreview} onRunInTerminal={onRerunCheck} onOpenFile={onOpenFile} />
+						<div className="cc-ai-text-inner" data-ww-anchors={target?.positions.join(" ") || undefined}>
+							<MarkdownContent text={block.text} reviewOffset={target?.positions.length ? target.start : undefined}
+								forceExpand={expandAll} onOpenPreview={onOpenPreview} onRunInTerminal={onRerunCheck} onOpenFile={onOpenFile} />
 						</div>
 					</div>
 				),

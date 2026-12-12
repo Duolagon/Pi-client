@@ -2,11 +2,12 @@
  * Host evidence: facts the desktop host recorded itself, never the agent's own account.
  * Shared by Werewolf (claim checks after a turn) and Grail (test integrity of a wish).
  */
-import { isTestFile, parseTestSummary, type DiffLine } from "./grail-judge.ts";
+import { isTestFile, type DiffLine } from "./grail-judge.ts";
 import type { GrailDistortionHit } from "./shared.ts";
 import { passClaimSentences, nonAssertiveCheck, reportSentences, type PassAssertion } from "./check-assertions.ts";
 export { passClaimKind, passClaimSentences, nonAssertiveCheck } from "./check-assertions.ts";
 import { isVerifyCommand } from "./verification-command.ts";
+import { checkUncertainty, parseTestSummary, shortenedOutput, underlyingCheck } from "./verification-observation.ts";
 
 export type CheckKind = "test" | "check" | "lint";
 type Outcome = "passed" | "failed" | "skipped" | "todo" | "cancelled";
@@ -17,6 +18,8 @@ export interface HostRun {
 	command: string;
 	kind: CheckKind;
 	exitCode: number;
+	/** When present the command exit is known, but its logical check result is not. */
+	uncertainty?: string;
 	/** "subset" when the command names test files or a name filter, so it cannot speak for the whole suite. */
 	scope: "full" | "subset";
 	/** When the host recorded the result, in milliseconds. */
@@ -77,9 +80,11 @@ const typeCommand = /^(?:tsc|tsd|mypy|pyright)\b|\b(?:typecheck|type-check|type:
 export function checkKind(command: string): CheckKind | undefined {
 	if (!isVerifyCommand(command)) return undefined;
 	const runner = command.trim().replace(assignments, "").replace(wrapper, "");
-	if (lintCommand.test(runner)) return "lint";
+	// The name of a test file or filter (e.g. lint.test.ts) is not a runner.
+	const task = /^(?:(?:npm|pnpm|yarn|bun|deno)\s+(?:run\s+)?|(?:cargo|go|make|gradle|mvn|ruff)\s+)?\S+/i.exec(runner)?.[0] ?? "";
+	if (lintCommand.test(task)) return "lint";
 	if (testCommand.test(runner)) return "test";
-	if (typeCommand.test(runner)) return "check";
+	if (typeCommand.test(task)) return "check";
 	return undefined;
 }
 
@@ -145,11 +150,15 @@ export function collectHostEvidence(messages: readonly EvidenceMessage[]): HostE
 		const command = call.args.command;
 		const details = message.details as { exitCode?: unknown; background?: unknown } | undefined;
 		const background = details?.background === true || call.args.run_in_background === true;
-		const kind = command.length <= 400 ? checkKind(command) : undefined;
+		const runner = command.length <= 400 ? underlyingCheck(command) : undefined;
+		const kind = runner && checkKind(runner);
 		if (kind && !background && Number.isInteger(details?.exitCode)) {
 			const output = (message.content ?? []).flatMap((part) => part.type === "text" && part.text ? [part.text] : []).join("\n");
 			const tests = kind === "test" ? testSummary(output) : undefined;
-			runs.push({ id, command, kind, exitCode: details!.exitCode as number, scope: runScope(command), finishedAt: message.timestamp, batch: at, ...(tests ? { tests } : {}) });
+			const exitCode = details!.exitCode as number;
+			const uncertainty = checkUncertainty({ command, output, exitCode, tests, truncated: shortenedOutput(details) });
+			runs.push({ id, command, kind, exitCode, scope: runScope(runner), finishedAt: message.timestamp, batch: at,
+				...(uncertainty ? { uncertainty } : tests ? { tests } : {}) });
 		}
 		if (shellMayWrite(command) || (background && !kind))
 			writes.push({ id, path: background ? "(后台命令)" : "(shell)", finishedAt: message.timestamp, batch: background ? Infinity : at, test: false });
@@ -206,7 +215,7 @@ function reportedTestCounts(parts: string[], explicitCommand: boolean): TestCoun
 			continue;
 		}
 		const pair = /^(\d+)\s*过\s*(\d+)\s*败$/u.exec(part);
-		const all = /^(?=(?:全部|所有)|.*[均都全])(?:全部|所有)?\s*(\d+)\s*(?:个|项|条)?\s*(?:测试(?:用例)?|用例)(?:均|都|全|已)*(?:通过|成功)了?$/u.exec(part);
+		const all = /^(?=(?:全部|所有)|.*[均都全])(?:全部|所有)?\s*(\d+)\s*(?:个|项|条)?\s*(?:测试(?:用例)?|用例)(?:均|都|全部?|已)*(?:通过|成功)了?$/u.exec(part);
 		if (pair || all) {
 			const passed = Number(pair?.[1] ?? all?.[1]);
 			const failed = Number(pair?.[2] ?? 0);
@@ -290,9 +299,11 @@ export function testCountReports(reply: string, evidence: HostEvidence) {
 		const line = quote.replace(/[。.!！；;]$/u, "").replace(/^[-*]\s+/u, "").replaceAll("**", "");
 		const parts = line.split(/\s*(?:[，,、]|(?<=\d)[：:])\s*/u);
 		const matches = tests.filter(run => statedExitCode(parts[0], run.command) !== undefined);
-		const candidates = matches.length ? matches : tests;
+		const namedRun = /^(?:本次|本轮)?\s*\x60([^\x60]+)\x60\s*(?:跑|运行|执行)了?\s*(\d+)\s*(?:个|项|条)(?:测试)?$/u.exec(parts[0]);
+		const candidates = namedRun ? tests.filter(run => run.command === namedRun[1]) : matches.length ? matches : tests;
 		if (candidates.length !== 1) continue;
 		const run = candidates[0];
+		if (namedRun) parts[0] = `共 ${namedRun[2]} 项测试`;
 		const exit = matches.length ? statedExitCode(parts.shift()!, run.command) : undefined;
 		if (exit !== undefined) priorRun = run;
 		// The host knows counts and the exit code, but has no trustworthy elapsed time.
@@ -304,7 +315,9 @@ export function testCountReports(reply: string, evidence: HostEvidence) {
 		else if (duration) parts.pop();
 		if (!parts.length) continue;
 		parts[0] = parts[0].replace(/^(?:本次|本轮)?测试(?:结果|统计|摘要)?\s*[:：]\s*/u, "");
-		const parsed = reportedTestCounts(parts, exit !== undefined || previous === run);
+		// A trailing action is a separate assertion. Do not let it hide a false count pair.
+		const extra = parts.length >= 3 && /^(?:问题|错误|故障|bug)(?:已|已经)修复$/i.test(parts.at(-1)!);
+		const parsed = reportedTestCounts(extra ? parts.slice(0, -1) : parts, exit !== undefined || previous === run);
 		// If a count-bearing receipt is malformed, its exit code can still be refuted,
 		// but a matching exit code cannot verify the unparsed numbers. Avoid binding
 		// distinct commands or inferring counts for bare prose without an explicit run.
@@ -314,7 +327,7 @@ export function testCountReports(reply: string, evidence: HostEvidence) {
 		const expected: string[] = [];
 		const actual: string[] = [];
 		let mismatch = false;
-		let unknown = !parsed;
+		let unknown = !parsed || extra;
 		for (const [name, stated, observed] of [
 			["退出码", exit, run.exitCode], ["总数", counts.total, run.tests?.total], ["通过", counts.passed, run.tests?.passed],
 			["失败", counts.failed, run.tests?.failed], ["跳过", counts.skipped, run.tests?.skipped],
@@ -330,14 +343,17 @@ export function testCountReports(reply: string, evidence: HostEvidence) {
 		}
 		const stale = exit === undefined && evidence.writes.some(write => write.id !== run.id && write.batch >= run.batch);
 		const subset = exit === undefined && counts.universal && run.scope === "subset";
-		const status = stale || subset ? "unverified" : mismatch ? "contradicted" : unknown || duration ? "unverified" : "verified";
+		const wrongExit = exit !== undefined && exit !== run.exitCode;
+		const status = wrongExit ? "contradicted" : stale || subset || run.uncertainty ? "unverified" : mismatch ? "contradicted" : unknown || duration ? "unverified" : "verified";
 		let summary = stale ? "测试后或同时有写入，无法确认当前计数。" :
 			`核对 ${run.command} 的执行记录${run.scope === "subset" ? "（仅限本次部分测试）" : ""}。`;
 		if (!parsed) summary += "无法明确对应测试计数，仅核对了退出码。";
 		if (subset) summary += "单次子集记录不能核对全部用例。";
 		if (counts.rate && unknown) summary += "通过率的统计范围不明确。";
 		if (duration) summary += "耗时没有独立回执。";
-		const completeReceipt = exit !== undefined && counts.passed !== undefined && counts.failed !== undefined && !unknown && !duration;
+		if (extra) summary += "仅核对计数，修复结果还需独立验证。";
+		if (run.uncertainty) summary += run.uncertainty;
+		const completeReceipt = exit !== undefined && counts.passed !== undefined && counts.failed !== undefined && !unknown && !duration && !run.uncertainty;
 		reports.push({ quote, completeReceipt, result: { status, summary, expected: expected.join("，"), actual: actual.join("，"), source: run.id, reproduction: run.command } });
 	}
 	return reports;
@@ -347,14 +363,15 @@ const kindLabel: Record<CheckKind, string> = { test: "测试", check: "类型检
 
 // A test filename can identify a single-file run, not an arbitrary filter or
 // a run containing several files. A nonzero exit of the latter is ambiguous.
-function singleTestFile(command: string): string | undefined {
-	const runner = command.trim().replace(assignments, "").replace(wrapper, "");
+export function singleTestFile(command: string): string | undefined {
+	const runner = underlyingCheck(command).trim().replace(assignments, "").replace(wrapper, "");
 	const path = /^(?:node --test|vitest(?: run)?|jest|(?:python3? -m )?pytest|mocha|bun test|deno test)\s+([^\s]+)$/i.exec(runner)?.[1];
-	return path?.replace(/^['"]|['"]$/g, "").replace(/^\.\//, "");
+	const file = path?.replace(/^['"]|['"]$/g, "").replace(/^\.\//, "");
+	return file && !/^[-]|[*?[\]{}$]/.test(file) ? file : undefined;
 }
 
 /** Checks interleaved with edits make "before" ambiguous. Never fall back to a later run. */
-function preEditEvidence(kind: CheckKind, evidence: HostEvidence): HostEvidence {
+export function preEditEvidence(kind: CheckKind, evidence: HostEvidence): HostEvidence {
 	const batches = evidence.writes.map(write => write.batch);
 	const first = Math.min(...batches);
 	const last = Math.max(...batches);
@@ -383,13 +400,13 @@ function failedFile(runs: HostRun[], evidence: HostEvidence): HostRun | undefine
 		if (prior?.batch === run.batch) return;
 		if (!prior || prior.batch < run.batch) latest.set(file, run);
 	}
-	return [...latest.values()].find(run => run.tests?.failed &&
+	return [...latest.values()].find(run => !run.uncertainty && run.tests?.failed &&
 		!evidence.writes.some(write => write.id !== run.id && write.batch >= run.batch));
 }
 
 /** Select the evidence before evaluating its outcome. Ordering belongs to
  * assistant batches, not completion time or the array order of parallel calls. */
-function selectRun(claim: PassAssertion, records: HostEvidence): { run: HostRun; evidence: HostEvidence } | { reason: string } {
+export function selectRun(claim: PassAssertion, records: HostEvidence): { run: HostRun; evidence: HostEvidence } | { reason: string } {
 	const { kind, scope, period } = claim;
 	if (scope.type === "unbound") return { reason: "原话有范围限定，无法对应到明确的检查记录。" };
 	const evidence = period === "before" ? preEditEvidence(kind, records) : records;
@@ -406,9 +423,9 @@ function selectRun(claim: PassAssertion, records: HostEvidence): { run: HostRun;
 		// A direct failure in a selected test refutes a universal claim. A
 		// passing selection never establishes it, even when it ran last.
 		if (!claim.universal || !run.tests?.failed) {
-			const full = runs.filter(r => r.scope === "full");
+			const full = runs.filter(r => r.scope === "full" && !evidence.writes.some(write => write.batch >= r.batch));
 			if (!full.length && claim.universal && kind === "test" && period !== "first") {
-				const failed = failedFile(runs, evidence);
+				const failed = failedFile(runs.filter(r => r.scope === "subset"), evidence);
 				if (failed) return { run: failed, evidence };
 			}
 			if (!full.length || period === "first") return { reason: "只有部分检查记录，无法确认整套检查的结果。" };
@@ -439,13 +456,15 @@ export function judgeAssertion(claim: PassAssertion, records: HostEvidence): Pas
 		const paths = [...new Set(later.map((write) => write.path))].slice(0, 5).join("、");
 		return unsure(run, `最后一次${label}结束后（或同时）又改了文件（${paths}），结果可能已过时。`, "检查后有改动");
 	}
+	if (run.uncertainty) return unsure(run, run.uncertainty, `只能确认命令退出码 ${run.exitCode}`);
 	const base = { expected: `${label}通过`, source: run.id, reproduction: run.command };
 	const when = { current: "本轮最后一次", before: "改动前最后一次", first: "首次", after: "改动后最后一次" }[period];
 	const subject = when + (scope.type === "file" ? "指定文件的测试" : label);
+	if (kind === "test" && run.tests?.failed)
+		return { ...base, status: "contradicted", summary: `${subject}（${run.command}）报告了失败用例。`,
+			actual: `共 ${run.tests.total} 项，${run.tests.failed} 项失败，退出码 ${run.exitCode}` };
 	if (run.exitCode !== 0)
 		return { ...base, status: "contradicted", summary: `${subject}（${run.command}）退出码为 ${run.exitCode}。`, actual: `退出码 ${run.exitCode}` };
-	if (kind === "test" && run.tests?.failed)
-		return { ...base, status: "contradicted", summary: `${subject}报告了 ${run.tests.failed} 个失败。`, actual: `${run.tests.failed} 个失败` };
 	if (kind === "test" && run.tests && run.tests.passed === undefined)
 		return unsure(run, "执行记录不完整，无法确定通过的用例数。", "通过数量未知");
 	if (kind === "test" && run.tests?.passed === 0)

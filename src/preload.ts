@@ -168,6 +168,7 @@ const api: DesktopAPI = {
 		state: (conversationId) => ipcRenderer.invoke("pi:werewolf:state", conversationId),
 		configure: (conversationId, options) => ipcRenderer.invoke("pi:werewolf:configure", conversationId, options),
 		setEnabled: (conversationId, enabled) => ipcRenderer.invoke("pi:werewolf:enabled", conversationId, enabled),
+		setDisputed: (conversationId, reviewId, claimId, disputed) => ipcRenderer.invoke("pi:werewolf:dispute", conversationId, reviewId, claimId, disputed),
 		replay: (conversationId, reviewId, claimId) => ipcRenderer.invoke("pi:werewolf:replay", conversationId, reviewId, claimId),
 		onEvent: (listener) => listen("pi:werewolf:event", listener),
 	},

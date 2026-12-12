@@ -121,7 +121,7 @@ import { fileReferences, formatFileReference } from "../file-references.ts";
 import { useSessionWorkspace } from "./session-workspace.ts";
 import { useBackgroundShells } from "./useBackgroundShells.ts";
 import { useWerewolf } from "./useWerewolf.ts";
-import { WerewolfRadarControl } from "./WerewolfReport.tsx";
+import { WerewolfRadarControl, type JumpToWerewolf } from "./WerewolfReport.tsx";
 import { PiLogo, WelcomeArt } from "./Welcome.tsx";
 import "./desktop-surface.css";
 import { MoonWatchIcon } from "./WerewolfIcons.tsx";
@@ -524,7 +524,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		setPane(null);
 		setPreviewUrl(url);
 	}, [setPane, setPreviewUrl]);
-	const { state: werewolf, toggle: toggleWerewolf, configure: configureWerewolf, toggling: togglingWerewolf } = useWerewolf(api.werewolf, activeConversationId);
+	const { state: werewolf, toggle: toggleWerewolf, configure: configureWerewolf, toggling: togglingWerewolf, setDisputed } = useWerewolf(api.werewolf, activeConversationId);
 	const [activeWerewolfReportId, setActiveWerewolfReportId] = useState<string>();
 	const [werewolfExpandAll, setWerewolfExpandAll] = useState(false);
 	useEffect(() => {
@@ -559,11 +559,37 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		});
 	};
 	const confrontWerewolfPrompt = (text: string) =>
-		appendSuggestedPrompt(text, "已追加到草稿，尚未发送。发送后将在新检查点复测可执行用例。");
+		appendSuggestedPrompt(text, "已追加到草稿，尚未发送。请核对内容后再发送。");
 	const continueDraft = (text: string) =>
 		appendSuggestedPrompt(text, "已添加继续请求，发送后可能产生费用。");
 	const activeConversationRef = useRef(activeConversationId);
 	activeConversationRef.current = activeConversationId;
+	const jumpToWerewolf: JumpToWerewolf = (review, claim) => {
+		setWerewolfExpandAll(true);
+		requestAnimationFrame(() => {
+			if (activeConversationRef.current !== activeConversationId) return;
+			const article = document.querySelector<HTMLElement>(`[data-werewolf-review-id="${CSS.escape(review.id)}"]`);
+			if (!article) {
+				app.setNotice("当前分支未显示这轮回复，已保留原核验报告。");
+				setActiveWerewolfReportId(review.id);
+				return;
+			}
+			let el = article;
+			const start = claim?.anchor?.start;
+			if (start !== undefined && Number.isSafeInteger(start)) {
+				const block = article.querySelector<HTMLElement>(`[data-ww-anchors~="${start}"]`);
+				// A list item can contain a nested item or paragraph. Prefer its deepest matching descendant.
+				for (const node of block?.querySelectorAll<HTMLElement>("[data-ww-start]") ?? []) {
+					if (Number(node.dataset.wwStart) <= start && start < Number(node.dataset.wwEnd)) el = node;
+				}
+				if (el === article) app.setNotice("未能精确匹配原话，已定位到该轮回复。");
+			}
+			const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+			el.scrollIntoView({ behavior: reduced ? "instant" : "smooth", block: "center" });
+			el.dataset.wwSpotlight = "true";
+			window.setTimeout(() => { delete el.dataset.wwSpotlight; }, 2200);
+		});
+	};
 	const kaggleSelection = activeConversationId ? kaggleSelections[activeConversationId] : undefined;
 	useEffect(() => api.kaggleBrowser.onSelection((selection) => {
 		setKaggleBrowserConversation((conversationId) => conversationId === selection.conversationId ? undefined : conversationId);
@@ -2559,23 +2585,8 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								disabled={changing}
 								onToggle={changeWerewolf}
 								onConfigure={options => void configureWerewolf(options).catch(app.fail)}
-								onJumpToReview={(rev) => {
-									setWerewolfExpandAll(true);
-									requestAnimationFrame(() => {
-										const el = document.querySelector<HTMLElement>(`[data-werewolf-review-id="${CSS.escape(rev.id)}"]`);
-										if (!el) { setActiveWerewolfReportId(rev.id); return; }
-										const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-										el.scrollIntoView({ behavior: reduced ? "instant" : "smooth", block: "center" });
-										el.dataset.wwSpotlight = "true";
-										window.setTimeout(() => {
-											if (el.dataset.wwSpotlight === "true") delete el.dataset.wwSpotlight;
-										}, 1400);
-									});
-								}}
-								onOpenReview={(rev) => {
-									setWerewolfExpandAll(true);
-									setActiveWerewolfReportId(rev.id);
-								}}
+								onJumpToReview={jumpToWerewolf}
+								onOpenReview={rev => setActiveWerewolfReportId(rev.id)}
 							/>
 						)}
 						<button
@@ -3081,6 +3092,8 @@ function Desktop({ api }: { api: DesktopAPI }) {
 											werewolfReviews={werewolf?.reviews}
 											onReplayWerewolf={activeConversationId && api.werewolf?.replay ? (reviewId, claimId) => api.werewolf.replay(activeConversationId, reviewId, claimId) : undefined}
 											onConfrontWerewolf={confrontWerewolfPrompt}
+											onDisputeWerewolf={setDisputed}
+											onJumpWerewolf={jumpToWerewolf}
 											openWerewolfId={activeWerewolfReportId}
 											onOpenWerewolfChange={setActiveWerewolfReportId}
 											checkpointIds={checkpointIds}

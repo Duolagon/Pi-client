@@ -1,5 +1,6 @@
 import type { Message, MonitorRecord } from "../shared.ts";
 import { isVerifyCommand } from "../verification-command.ts";
+import { checkUncertainty, parseTestSummary, shortenedOutput } from "../verification-observation.ts";
 export { isVerifyCommand } from "../verification-command.ts";
 
 /** Summarize recorded checks without promoting older results to the current code state. */
@@ -18,7 +19,8 @@ export interface VerificationCheck {
 	command: string;
 	exitCode?: number;
 	shellId?: string;
-	status: "passed" | "failed" | "pending" | "stale" | "stopped" | "timed_out";
+	status: "passed" | "failed" | "pending" | "stale" | "stopped" | "timed_out" | "uncertain";
+	uncertainty?: string;
 }
 
 export interface QualityVerdict {
@@ -165,6 +167,18 @@ function exitStatus(exitCode: number | undefined, failed: boolean): Verification
 	return exitCode === undefined ? "pending" : exitCode === 0 ? "passed" : "failed";
 }
 
+function inspectSuccess(check: VerificationCheck, output: string, truncated: boolean): void {
+	if (check.status !== "passed" || check.exitCode !== 0) return;
+	const tests = parseTestSummary(output);
+	const reason = checkUncertainty({ command: check.command, output, exitCode: 0, truncated, tests })
+		?? (tests?.failed ? "命令退出码为 0，但测试报告中有失败项。" :
+			tests && !tests.passed ? "未能确认有实际通过的测试。" : undefined);
+	if (reason) {
+		check.status = "uncertain";
+		check.uncertainty = reason;
+	}
+}
+
 export function scoreTurn(
 	turnMessages: readonly Message[],
 	evidence: VerificationEvidence = collectVerificationEvidence(turnMessages),
@@ -221,6 +235,10 @@ export function scoreTurn(
 					} else {
 						entry.check.exitCode = exitCodeOf(details?.exitCode);
 						entry.check.status = exitStatus(entry.check.exitCode, message.isError);
+						const output = Array.isArray(message.content)
+							? message.content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n")
+							: String(message.content ?? "");
+						inspectSuccess(entry.check, output, shortenedOutput(details));
 					}
 				}
 				break;
@@ -236,7 +254,9 @@ export function scoreTurn(
 				const id = `shell-${message.timestamp}-${runningChecks.size}`;
 				const exitCode = exitCodeOf(message.exitCode);
 				const status = message.cancelled ? "stopped" : exitStatus(exitCode, false);
-					runningChecks.set(id, { check: { id, command: message.command, exitCode, status }, version: editVersion, startedAt: message.timestamp });
+				const check = { id, command: message.command, exitCode, status };
+				inspectSuccess(check, message.output ?? "", message.truncated);
+				runningChecks.set(id, { check, version: editVersion, startedAt: message.timestamp });
 				break;
 			}
 		}
@@ -259,7 +279,7 @@ export function scoreTurn(
 	for (const { check, started } of assessed)
 		if (check.status === "passed") latestPass.set(check.command, Math.max(latestPass.get(check.command) ?? -Infinity, started));
 	const checks = assessed.map(({ check, started }) => {
-		if (["failed", "stopped", "timed_out"].includes(check.status) && (latestPass.get(check.command) ?? -Infinity) > started)
+		if (["failed", "stopped", "timed_out", "uncertain"].includes(check.status) && (latestPass.get(check.command) ?? -Infinity) > started)
 			check.status = "stale";
 		return check;
 	});
@@ -274,6 +294,8 @@ export function scoreTurn(
 	// A dedicated notice offers continuation. Keep the check list, but do not badge an incomplete reply as verified.
 	if (truncated) return result("none", "", "回复已达到输出上限");
 	if (!signals.edited) return result("none", "", "本轮无代码改动");
+	const uncertain = checks.find(check => check.status === "uncertain");
+	if (uncertain) return result("unverified", "检查结果待核验", uncertain.uncertainty!);
 	if (verifyPassed && !checks.some((check) => check.status === "pending"))
 		return result("verified", `${checks.filter((check) => check.status === "passed").length} 项命令检查通过`, "这些检查在本轮最后一次编辑后完成");
 	if (checks.some((check) => check.status === "stale"))

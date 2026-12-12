@@ -49,13 +49,21 @@ export function useWerewolf(api: DesktopWerewolfAPI | undefined, conversationId?
 		toggleInFlight.current = true;
 		setToggling(true);
 		try {
+			const requestedRevision = revision.current;
 			const next = await api.configure(state.conversationId, options);
-			if (activeId.current === state.conversationId) setState(next);
+			if (activeId.current === state.conversationId && revision.current === requestedRevision) setState(next);
 		} finally {
 			toggleInFlight.current = false;
 			setToggling(false);
 		}
 	}, [api, state]);
 
-	return { state, toggle, toggling, configure };
+	const setDisputed = useCallback(async (reviewId: string, claimId: string, disputed: boolean) => {
+		if (!api?.setDisputed || !conversationId || activeId.current !== conversationId) return;
+		const requestedRevision = revision.current;
+		const next = await api.setDisputed(conversationId, reviewId, claimId, disputed);
+		if (activeId.current === conversationId && revision.current === requestedRevision) setState(next);
+	}, [api, conversationId]);
+
+	return { state, toggle, toggling, configure, setDisputed: api?.setDisputed ? setDisputed : undefined };
 }

@@ -5412,6 +5412,11 @@ export class DesktopService {
 		return this.werewolf.setEnabled(this.conversation(conversationId).id, enabled);
 	}
 
+	async setWerewolfDisputed(conversationId: string, reviewId: string, claimId: string, disputed: boolean): Promise<WerewolfState> {
+		await this.operation;
+		return this.werewolf.setDisputed(this.conversation(conversationId).id, reviewId, claimId, disputed);
+	}
+
 	async replayWerewolfEvidence(conversationId: string, reviewId: string, claimId: string) {
 		await this.operation;
 		const conversation = this.conversation(conversationId);

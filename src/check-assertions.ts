@@ -85,12 +85,12 @@ const periods = {
 	current: /现在|目前|当前|本轮|本次|\bnow\b/i,
 };
 
-function periodOf(text: string): PassAssertion["period"] {
+export function periodOf(text: string): PassAssertion["period"] {
 	for (const key of Object.keys(periods) as PassAssertion["period"][]) if (periods[key].test(text)) return key;
 	return "current";
 }
 
-function fileNames(text: string): string[] {
+export function fileNames(text: string): string[] {
 	const names = text.match(/[\p{L}\p{N}_./-]+/gu) ?? [];
 	return names.filter(path => isTestFile(path) || /(?:^|\/)test_[\w.-]+\.py$|_test\.(?:go|py)$/i.test(path))
 		.map(path => path.replace(/^\.\//, ""));

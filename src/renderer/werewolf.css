@@ -108,6 +108,37 @@ article.cl-msg-ai[data-ww-spotlight="true"] {
 	animation: ww-spotlight-pulse 1.35s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+.cl-markdown [data-ww-spotlight="true"] {
+	background: var(--ww-indigo-soft);
+	outline: 2px solid var(--ww-indigo-line);
+	outline-offset: 3px;
+	border-radius: 4px;
+}
+
+.cc-ww-brief {
+	display: inline-flex;
+	align-items: center;
+	max-width: 100%;
+	gap: 7px;
+	margin-top: 7px;
+	padding: 5px 8px;
+	border: 1px solid var(--cl-line-soft);
+	border-radius: 8px;
+	background: var(--cl-soft);
+	color: var(--cl-2);
+	font: inherit;
+	font-size: 12px;
+	line-height: 1.5;
+	text-align: left;
+	font-variant-numeric: tabular-nums;
+	cursor: pointer;
+}
+
+.cc-ww-brief :is(strong, svg) { flex-shrink: 0; }
+.cc-ww-brief strong { color: var(--cl-text); font-weight: 600; }
+.cc-ww-brief span { overflow-wrap: anywhere; }
+.cc-ww-brief:is(:hover, :focus-visible) { border-color: var(--ww-indigo); color: var(--cl-text); }
+
 /* ── 1. Inline Turn Verdict Seal Badge ── */
 .cc-werewolf-badge,
 .cc-werewolf-summary {
@@ -203,6 +234,7 @@ article.cl-msg-ai[data-ww-spotlight="true"] {
 .cc-werewolf-callout {
 	display: flex;
 	align-items: center;
+	flex-wrap: wrap;
 	gap: 10px;
 	margin: 10px 0 6px;
 	padding: 9px 12px;
@@ -227,7 +259,7 @@ article.cl-msg-ai[data-ww-spotlight="true"] {
 
 .cc-werewolf-callout-body {
 	min-width: 0;
-	flex: 1;
+	flex: 1 1 230px;
 	display: flex;
 	flex-direction: column;
 	gap: 1px;
@@ -243,14 +275,14 @@ article.cl-msg-ai[data-ww-spotlight="true"] {
 	margin: 0;
 	font-size: 12px;
 	color: var(--cl-2);
-	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
+	line-height: 1.55;
 }
 
 .cc-werewolf-callout-actions {
 	display: inline-flex;
 	align-items: center;
+	flex-wrap: wrap;
+	margin-inline-start: auto;
 	gap: 6px;
 	flex-shrink: 0;
 }
@@ -466,6 +498,7 @@ article.cl-msg-ai[data-ww-spotlight="true"] {
 
 .cc-ww-pop-list {
 	display: flex;
+	flex: none;
 	flex-direction: column;
 	gap: 5px;
 	max-height: 240px;
@@ -474,6 +507,7 @@ article.cl-msg-ai[data-ww-spotlight="true"] {
 
 .cc-ww-pop-row {
 	display: flex;
+	flex: none;
 	align-items: center;
 	gap: 8px;
 	padding: 7px 9px;
@@ -529,6 +563,43 @@ article.cl-msg-ai[data-ww-spotlight="true"] {
 	flex-shrink: 0;
 }
 
+.cc-ww-pop-list.is-hunting {
+	max-height: min(44vh, 410px);
+}
+.is-hunting .cc-ww-pop-row {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	padding: 10px 12px;
+	align-items: start;
+}
+.is-hunting .cc-ww-pop-info strong {
+	white-space: normal;
+	overflow-wrap: anywhere;
+	font-size: 13px;
+}
+.is-hunting .cc-ww-pop-info small {
+	font-size: 12px;
+	line-height: 1.5;
+	color: var(--cl-2);
+}
+.is-hunting .cc-ww-pop-actions {
+	grid-column: 2;
+	justify-content: flex-end;
+	gap: 6px;
+}
+.cc-ww-scope, .cc-ww-observed, .cc-ww-quote, .cc-werewolf-callout-body p {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	overflow: hidden;
+	overflow-wrap: anywhere;
+}
+.cc-ww-scope, .cc-ww-observed { margin-top: 4px; }
+.cc-ww-quote { color: var(--cl-text); }
+.is-hunting .cc-ww-quote { -webkit-line-clamp: 3; }
+.cc-ww-observed { font-weight: 550; }
+.cc-ww-pop-row.contradicted .cc-ww-observed { color: var(--ww-crimson); }
+
 .cc-ww-pop-empty {
 	margin: 0;
 	padding: 10px 12px;
@@ -542,10 +613,10 @@ article.cl-msg-ai[data-ww-spotlight="true"] {
 /* ── 4. Werewolf Evidence Tribunal Modal ── */
 .cc-werewolf-report {
 	display: grid;
+	grid-template-columns: minmax(0, 1fr);
 	gap: 14px;
 	overflow-y: auto;
 	max-height: min(76vh, 720px);
-	padding-right: 2px;
 }
 
 .cc-werewolf-report > * {
@@ -555,6 +626,38 @@ article.cl-msg-ai[data-ww-spotlight="true"] {
 .cc-werewolf-report > p {
 	margin: 0;
 }
+
+.cc-ww-receipts {
+	padding: 10px 12px;
+	border: 1px solid var(--cl-line);
+	border-radius: 10px;
+	color: var(--cl-2);
+	font-size: 12.5px;
+	line-height: 1.55;
+	font-variant-numeric: tabular-nums;
+	overflow-wrap: anywhere;
+}
+.cc-ww-receipts summary {
+	color: var(--cl-text);
+	font-weight: 600;
+	cursor: pointer;
+}
+.cc-ww-receipts ol {
+	margin: 8px 0 0;
+	padding: 0;
+	list-style: none;
+}
+.cc-ww-receipts li {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	gap: 10px;
+	border-top: 1px solid var(--cl-line-soft);
+	padding: 7px 0;
+}
+.cc-ww-receipts li:last-child { padding-bottom: 0; }
+.cc-ww-receipts li > span { color: var(--cl-3); }
+.cc-ww-receipts p { margin: 2px 0 0; }
+.cc-ww-receipts .is-uncertain { color: var(--ww-amber); }
 
 .cc-werewolf-hero {
 	display: flex;
@@ -890,10 +993,24 @@ article.cl-msg-ai[data-ww-spotlight="true"] {
 
 .cc-ww-claim-head {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: flex-start;
 	justify-content: space-between;
 	gap: 10px;
 }
+.cc-ww-claim-head h3 { flex: 1 1 240px; }
+.cc-ww-claim-actions, .cc-ww-dispute {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+.cc-ww-dispute {
+	margin-top: 10px;
+	color: var(--cl-2);
+	font-size: 12px;
+}
+.cc-ww-dispute [role="alert"] { color: var(--ww-crimson); }
 
 .cc-werewolf-claims h3 {
 	font: inherit;
@@ -1011,11 +1128,6 @@ article.cl-msg-ai[data-ww-spotlight="true"] {
 	border-radius: 5px;
 	background: var(--cl-soft);
 	justify-self: start;
-}
-
-.cc-ww-expected-val {
-	color: var(--ww-emerald);
-	background: var(--ww-emerald-soft);
 }
 
 .cc-ww-actual-val.is-mismatch {
@@ -1168,8 +1280,6 @@ article.cl-msg-ai[data-ww-spotlight="true"] {
 .cc-ww-options label { margin: 8px 0; }
 .cc-ww-hunt { justify-content: space-between; }
 .cc-ww-hunt button[aria-pressed="true"] { color: var(--ww-crimson); }
-.cc-ww-quote { display: block; overflow-wrap: anywhere; color: var(--cl-text); }
-.cc-ww-pop-list { flex: none; }
 .cc-ww-recheck {
 	display: grid;
 	gap: 4px;

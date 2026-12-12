@@ -2,6 +2,8 @@ import { spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import { parseFallbackModelUpdate } from "./model-routing.ts";
 import { GRAIL_CRITERIA } from "./shared.ts";
+import { isVerifyCommand } from "./verification-command.ts";
+import { checkUncertainty, parseTestSummary, parseTscErrors } from "./verification-observation.ts";
 import type {
 	GrailBlindResult,
 	GrailBlindSolution,
@@ -18,7 +20,7 @@ import type {
 	GrailStepResults,
 } from "./shared.ts";
 
-export { GRAIL_CRITERIA };
+export { GRAIL_CRITERIA, parseTestSummary, parseTscErrors };
 const criteria = Object.keys(GRAIL_CRITERIA) as GrailCriterion[];
 // Failing one of these means the wish is not done. "无可删" and "无可挑" are matters of taste: a
 // reviewer can always name a smaller spelling, so they only separate 圣杯 from 愿望达成.
@@ -179,60 +181,9 @@ export function scanDistortions(lines: DiffLine[], deleted: ReadonlySet<string> 
 	return hits;
 }
 
-/** Runner totals include skipped tests. Only a passing test proves that a check actually ran. */
-export function parseTestSummary(output: string): { total: number; passed?: number; failed?: number; skipped?: number } | undefined {
-	const text = output.replace(/\x1b\[[0-9;]*m/g, "");
-	const node = [...text.matchAll(/^\s*(?:#|ℹ)\s*tests\s+(\d+)\s*$/gm)];
-	if (node.length) {
-		const pass = [...text.matchAll(/^\s*(?:#|ℹ)\s*pass\s+(\d+)\s*$/gm)];
-		const fail = [...text.matchAll(/^\s*(?:#|ℹ)\s*fail\s+(\d+)\s*$/gm)];
-		const skip = [...text.matchAll(/^\s*(?:#|ℹ)\s*skipped\s+(\d+)\s*$/gm)];
-		const total = node.reduce((sum, match) => sum + Number(match[1]), 0);
-		const passed = pass.length === node.length ? pass.reduce((sum, match) => sum + Number(match[1]), 0) : undefined;
-		const failed = fail.length ? fail.reduce((sum, match) => sum + Number(match[1]), 0) : undefined;
-		const skipped = skip.length === node.length ? skip.reduce((sum, match) => sum + Number(match[1]), 0) : undefined;
-		return { total, passed, failed, skipped };
-	}
-	const jest = /^\s*Tests:\s+([^\r\n]*?)(\d+)\s+total/m.exec(text);
-	const vitest = /^\s*Tests\s+([^\r\n]*?)\((\d+)\)\s*$/m.exec(text);
-	const summary = jest ?? vitest;
-	if (summary) return {
-		total: Number(summary[2]),
-		passed: Number(/\b(\d+)\s+passed\b/.exec(summary[1])?.[1] ?? 0),
-		failed: Number(/\b(\d+)\s+failed\b/.exec(summary[1])?.[1] ?? 0),
-		skipped: Number(/\b(\d+)\s+skipped\b/.exec(summary[1])?.[1] ?? 0),
-	};
-	// pytest closes with a banner such as "===== 3 passed, 1 failed, 2 skipped in 0.12s =====".
-	const pytest = /^=+ (.*\b(?:passed|failed|error|errors|skipped|no tests ran)\b.* in [\d.]+s(?:\s*\([^)]*\))?) =+\s*$/m.exec(text)?.[1];
-	if (pytest) {
-		const count = (word: string) => Number(new RegExp(`\\b(\\d+) ${word}\\b`).exec(pytest)?.[1] ?? 0);
-		const passed = count("passed");
-		const failed = count("failed") + count("errors?");
-		const skipped = count("skipped");
-		return { total: passed + failed + skipped, passed, failed, skipped };
-	}
-	const passing = /^\s*(\d+)\s+passing\b/m.exec(text);
-	if (passing) {
-		const failing = /^\s*(\d+)\s+failing\b/m.exec(text);
-		const pending = /^\s*(\d+)\s+pending\b/m.exec(text);
-		const passed = Number(passing[1]);
-		const failed = Number(failing?.[1] ?? 0);
-		const skipped = Number(pending?.[1] ?? 0);
-		return { total: passed + failed + skipped, passed, failed, skipped };
-	}
-	return undefined;
-}
-
 /** Number of tests a supported runner reported, including any skipped tests. */
 export function parseTestCount(output: string): number | undefined {
 	return parseTestSummary(output)?.total;
-}
-
-/** TypeScript diagnostics count from `tsc` output; 0 when tsc printed none. */
-export function parseTscErrors(output: string): number {
-	const found = /Found (\d+) errors?/.exec(output);
-	if (found) return Number(found[1]);
-	return (output.match(/error TS\d+:/g) ?? []).length;
 }
 
 /** test, check (or typecheck) and lint scripts of a package.json, skipping npm's placeholder test. */
@@ -433,6 +384,18 @@ export async function runObjectiveChecks(options: {
 				return stop(allSkipped ? "skipped" : "unavailable", "没有任何测试实际通过。零测试及全部跳过均无法作为通过证据。");
 			}
 		}
+		// Grail has the frozen script and the runner's final summary, even if
+		// earlier console noise fell outside the tail retained for display.
+		// A nested task, pipeline or incomplete tally cannot use this exception.
+		const completeSummary = testSummary && testSummary.passed !== undefined && testSummary.failed === 0 &&
+			testSummary.skipped !== undefined && testSummary.passed + testSummary.skipped === testSummary.total &&
+			/^(?:node\s+--test|vitest|jest|mocha|pytest|python3?\s+-m\s+pytest)(?:\s|$)/.test(scriptDefinition.trim()) &&
+			isVerifyCommand(scriptDefinition);
+		const uncertainty = checkUncertainty({
+			command: displayCommand, scriptBody: scriptDefinition, output: result.output,
+			exitCode: result.exitCode, tests: testSummary, truncated: result.outputTruncated && !completeSummary,
+		});
+		if (uncertainty) return stop("unavailable", uncertainty);
 		check.status = "pass";
 		delete check.reason;
 	}
@@ -545,8 +508,9 @@ export function buildComparisonPrompt(
 ): string {
 	const unchecked = (objective?.checks ?? []).filter((check) => check.name !== "test" && check.status === "skipped")
 		.map((check) => check.name === "check" ? "类型检查" : "lint");
-	const objectiveEvidence = objective?.runs.map(({ command, exitCode, passedCount, failedCount, skippedCount }) => ({
-		command, exitCode, passedCount, failedCount, skippedCount,
+	const objectiveEvidence = objective?.runs.map(({ command, exitCode, passedCount, failedCount, skippedCount, errorCount, name }) => ({
+		command, exitCode, passedCount, failedCount, skippedCount, errorCount,
+		status: objective.checks?.find(check => check.name === name)?.status,
 	}));
 	return [
 		"【圣杯对照】你是独立的资深评审。给你用户要求、一份独立写出的盲解要点，以及实际交付的 diff。逐条判定下面每一项标准。",

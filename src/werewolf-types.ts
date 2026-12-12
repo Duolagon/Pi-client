@@ -19,6 +19,11 @@ export interface WerewolfRecheck {
 }
 
 export interface WerewolfClaim {
+	/** Local user annotation. The original verdict and evidence remain immutable. */
+	disputedAt?: number;
+	/** UTF-16 offsets within the recorded reply, separate from the surrounding Markdown labels. */
+	anchor?: { start: number; end: number };
+	context?: string[];
 	recheck?: WerewolfRecheck;
 	id: string;
 	quote?: string;
@@ -28,7 +33,22 @@ export interface WerewolfClaim {
 	evidence?: WerewolfEvidence;
 }
 
+/** A projection of one host-observed call, never a sum of separate invocations. */
+export interface WerewolfFact {
+	id: string;
+	kind: "test" | "check" | "lint";
+	scope: "full" | "subset";
+	file?: string;
+	batch: number;
+	exitCode: number;
+	stale: boolean;
+	uncertainty?: string;
+	tests?: { total: number; passed?: number; failed?: number; cancelled?: number; skipped?: number; todo?: number };
+}
+
 export interface WerewolfReview {
+	facts?: WerewolfFact[];
+	omittedFacts?: number;
 	usage?: ReviewUsage;
 	id: string;
 	replyTimestamp: number;
@@ -59,6 +79,7 @@ export interface DesktopWerewolfAPI {
 	state(conversationId: string): Promise<WerewolfState>;
 	configure(conversationId: string, options: { projectDefault?: boolean; budgetUsd?: number | null }): Promise<WerewolfState>;
 	setEnabled(conversationId: string, enabled: boolean): Promise<WerewolfState>;
+	setDisputed(conversationId: string, reviewId: string, claimId: string, disputed: boolean): Promise<WerewolfState>;
 	replay(conversationId: string, reviewId: string, claimId: string): Promise<{ status: WerewolfClaimStatus; evidence: WerewolfEvidence }>;
 	onEvent(listener: (state: WerewolfState) => void): () => void;
 }
