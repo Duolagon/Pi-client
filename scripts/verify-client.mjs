@@ -2400,6 +2400,18 @@ async function verifyClient() {
 
 	await page.getByRole("button", { name: "代码修改", exact: true }).click();
 	await newChat();
+	await submit("/goal --max-cost .02 --max-turns 1 验证目标审批费用");
+	await page.getByRole("region", { name: "允许写入文件？", exact: true }).waitFor();
+	await page.locator('.cc-status-item[title^="会话估算费用"]').filter({ hasText: "$0.001230" }).waitFor();
+	await page.getByRole("button", { name: "拒绝", exact: true }).click();
+	await until(async () => (await snapshot()).active?.goal?.status === "achieved", "goal completion");
+	await idle();
+	assert.equal((await snapshot()).active.title, "验证目标审批费用");
+	await page.getByText("已确认拒绝写入。", { exact: true }).first().waitFor();
+	assert.doesNotMatch(await page.locator(".cl-transcript").first().innerText(), /goal-achieved|目标模式已启动|请逐步推进/);
+	await assert.rejects(access(join(project, "goal-denied.txt")));
+	checks.push("approval reflects the settled cost and the transcript hides the goal protocol");
+	await newChat();
 	await submit("/goal --max-cost .01 --max-turns 1 验证目标逐笔限额");
 	await until(async () => (await snapshot()).active?.goal?.status === "max_cost", "goal budget stops within a tool loop");
 	await idle();

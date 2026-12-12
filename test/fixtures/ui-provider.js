@@ -51,12 +51,16 @@ export default function uiProvider(pi) {
 				return slow.provider.streamSimple(model, context, streamOptions);
 			}
 			const auxiliary = process.env.PI_DESKTOP_AUXILIARY === "1";
+			const approvalProbe = !auxiliary && prompt.includes("验证目标审批费用");
 			const goalProbe = !auxiliary && prompt.includes("验证目标逐笔限额");
 			if (goalProbe && process.env.PI_TEST_GOAL_LOG) appendFileSync(process.env.PI_TEST_GOAL_LOG, "request\n");
-			if (goalProbe || (auxiliary && prompt.includes("验证侧问面板"))) {
-				const demo = goalProbe ? fast : slow;
+			if (goalProbe || approvalProbe || (auxiliary && prompt.includes("验证侧问面板"))) {
+				const demo = goalProbe || approvalProbe ? fast : slow;
 				const cost = goalProbe ? 0.012 : 0.00123;
-				demo.setResponses([goalProbe
+				demo.setResponses([approvalProbe
+					? results.length ? fauxAssistantMessage("已确认拒绝写入。\n\n<goal-achieved/>") :
+						fauxAssistantMessage(fauxToolCall("write", { path: "goal-denied.txt", content: "no" }), { stopReason: "toolUse" })
+					: goalProbe
 					? results.length ? fauxAssistantMessage("目标超限后仍在执行。") :
 						fauxAssistantMessage(fauxToolCall("read", { path: "package.json" }), { stopReason: "toolUse" })
 					: fauxAssistantMessage("本地侧问回复。".repeat(8))]);

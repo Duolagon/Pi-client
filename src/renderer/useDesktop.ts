@@ -342,9 +342,11 @@ export function useDesktop(api: DesktopAPI) {
 		}
 		if (event.type === "extension_ui_request") {
 			flushPendingHistory();
-			if (["confirm", "select", "input", "editor"].includes(event.method))
+			if (interactive) {
 				setRequests((items) => (items.some((item) => item.id === event.id) ? items : [...items, event]));
-			else if (event.method === "notify") {
+				// The triggering model receipt has settled. Refresh while the user is deciding.
+				if (!replay) void refresh();
+			} else if (event.method === "notify") {
 				if (event.notifyType === "error") fail(event.message);
 				else setNotice(event.message);
 			} else if (event.method === "setStatus") setNotice(event.statusText ?? "");
