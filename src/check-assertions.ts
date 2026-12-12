@@ -90,6 +90,11 @@ export function periodOf(text: string): PassAssertion["period"] {
 	return "current";
 }
 
+/** Remove only the recognized time reference, leaving all other scope constraints intact. */
+export function withoutPeriod(text: string, period: PassAssertion["period"]): string {
+	return text.replace(periods[period], "");
+}
+
 export function fileNames(text: string): string[] {
 	const names = text.match(/[\p{L}\p{N}_./-]+/gu) ?? [];
 	return names.filter(path => isTestFile(path) || /(?:^|\/)test_[\w.-]+\.py$|_test\.(?:go|py)$/i.test(path))

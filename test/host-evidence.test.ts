@@ -134,10 +134,26 @@ test("check kind follows the runner or script name, and builds count as none", (
 });
 
 test("shell writes are recognized without flagging common read-only spellings", () => {
-	for (const command of ["echo x > src/a.ts", "sed -i '' s/a/b/ f", "npx eslint --fix .", "npm run format", "git pull", "git stash", "git checkout src/a.ts", "node -e \"require('fs').writeFileSync('a','b')\"", "cat a | tee out.txt"])
+	for (const command of ["echo x > src/a.ts", "sed -i '' s/a/b/ f", "npx eslint --fix .", "npm run format", "git pull", "git stash", "git checkout src/a.ts", "node -e \"require('fs').writeFileSync('a','b')\"", "cat a | tee out.txt",
+		"node change.mjs", "node script.mjs --test", "python3 tasks.py", "sh scripts/run", "npm run refresh", "./custom-tool", "git status && ./generate",
+		"cat $(./write)", "find . -exec touch '{}' +", "rg --pre=./transform x", "git diff --output=file", "ls 2> src/a.ts"])
 		assert.equal(shellMayWrite(command), true, command);
-	for (const command of ["npm test 2>&1", "grep x src > /dev/null", "ls > /tmp/list", "echo 'a > b'", "git stash list", "git checkout -b feature", "cat a | tee", "node --test 2> err.log"])
+	for (const command of ["npm test 2>&1", "grep x src > /dev/null", "ls > /tmp/list", "echo 'a > b'", "git stash list", "git checkout -b feature", "cat a | tee", "node --test 2> err.log",
+		"git status && git diff --stat", "node --test price.test.mjs", "npx tsc --noEmit", "find . -name '*.ts' | head", "rg 'parser' src"])
 		assert.equal(shellMayWrite(command), false, command);
+});
+
+test("direct scripts and unsuccessful shell calls invalidate a pass unless they were denied", () => {
+	const checked = [
+		call("t", "bash", { command: "node --test" }), result("t", 1, { exitCode: 0 }, "ℹ tests 1\nℹ pass 1\nℹ fail 0"),
+	];
+	const status = (...messages: EvidenceMessage[]) => judgePassClaim("test", collectHostEvidence([...checked, ...messages])).status;
+	assert.equal(status({ role: "bashExecution", command: "./unknown", timestamp: 2 }), "unverified");
+	assert.equal(status({ role: "bashExecution", command: "git diff", timestamp: 2 }), "verified");
+	const script = call("s", "bash", { command: "./unknown" });
+	assert.equal(status(script, result("s", 2, { exitCode: 1 })), "unverified");
+	assert.equal(status(script, { role: "toolResult", toolCallId: "s", timestamp: 2, isError: true,
+		content: [{ type: "text", text: "用户未批准此操作。" }] }), "verified");
 });
 
 test("parallel calls, background work and delegated agents make an earlier pass stale", () => {

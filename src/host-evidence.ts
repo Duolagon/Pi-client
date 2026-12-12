@@ -6,7 +6,8 @@ import { isTestFile, type DiffLine } from "./grail-judge.ts";
 import type { GrailDistortionHit } from "./shared.ts";
 import { passClaimSentences, nonAssertiveCheck, reportSentences, type PassAssertion } from "./check-assertions.ts";
 export { passClaimKind, passClaimSentences, nonAssertiveCheck } from "./check-assertions.ts";
-import { isVerifyCommand } from "./verification-command.ts";
+import { isVerifyCommand, shellMayWrite } from "./verification-command.ts";
+export { shellMayWrite };
 import { checkUncertainty, parseTestSummary, shortenedOutput, underlyingCheck } from "./verification-observation.ts";
 
 export type CheckKind = "test" | "check" | "lint";
@@ -48,6 +49,7 @@ export interface HostEvidence {
 type Block = { type: string; id?: string; name?: string; arguments?: Record<string, unknown> };
 export type EvidenceMessage =
 	| { role: "assistant"; content: Block[] }
+	| { role: "bashExecution"; command: string; timestamp: number }
 	| { role: "toolResult"; toolCallId: string; timestamp: number; isError?: boolean; details?: unknown; content?: { type: string; text?: string }[] }
 	| { role: string };
 
@@ -55,20 +57,6 @@ const writeTools = new Map([["edit", "path"], ["write", "path"], ["NotebookEdit"
 // Tools that can change project files without an edit or write call in this conversation.
 const indirectWriters = new Set(["WorktreeMerge", "Monitor"]);
 const readOnlyAgents = new Set(["Explore", "Plan", "Review"]);
-
-/**
- * Whether a shell command may change project files. A miss lets a stale pass look current, so this
- * errs toward "may write" and only leaves out read-only spellings it recognizes.
- */
-export function shellMayWrite(command: string): boolean {
-	const text = command.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, "''");
-	return /(?:^|[^<>&\d])>{1,2}\s*(?!&|\/dev\/null\b|\/tmp\/|\/private\/tmp\/)[^\s&|;]/.test(text) ||
-		/\b(?:sed|perl)\s+(?:-\w*\s+)*-i\b|\btee\s+(?:-\w+\s+)*[^\s|&;-]|\b(?:mv|cp|rm|touch|truncate|patch)\s/.test(text) ||
-		/(?:^|\s)--(?:fix|write|update-snapshots?)\b|\b(?:jest|vitest)\b.*\s-u\b/.test(text) ||
-		/\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:format|fmt|fix|codegen|generate)\b/.test(text) ||
-		/\b(?:python3?|node|deno|ruby)\s+(?:-\w+\s+)*-[ce]\b/.test(text) ||
-		/\bgit\s+(?:apply|restore|reset|cherry-pick|revert|am|pull|merge|rebase)\b|\bgit\s+(?:checkout|switch)\s+(?!-[bBc]\b)|\bgit\s+stash(?:\s+(?:push|save|pop|apply|drop|clear)\b|\s*(?:$|[;&|]))/.test(text);
-}
 
 const assignments = /^(?:[a-z_][a-z_0-9]*=\S+\s+)+/i;
 const wrapper = /^(?:(?:npx(?:\s+--(?:yes|no-install))?|npm\s+exec(?:\s+--)?|uv\s+run|bundle\s+exec|pnpm\s+exec|bunx)\s+|\.\/node_modules\/\.bin\/)/i;
@@ -119,6 +107,11 @@ export function collectHostEvidence(messages: readonly EvidenceMessage[]): HostE
 	let batch = 0;
 	const callBatch = new Map<string, number>();
 	for (const message of messages) {
+		if (message.role === "bashExecution" && "command" in message) {
+			batch++;
+			if (shellMayWrite(message.command)) writes.push({ id: "shell-" + batch, path: "(shell)", finishedAt: message.timestamp, batch, test: false });
+			continue;
+		}
 		if (message.role === "assistant" && "content" in message) {
 			batch++;
 			for (const block of message.content) {
@@ -149,6 +142,8 @@ export function collectHostEvidence(messages: readonly EvidenceMessage[]): HostE
 		if (call.tool.toLowerCase() !== "bash" || typeof call.args.command !== "string") continue;
 		const command = call.args.command;
 		const details = message.details as { exitCode?: unknown; background?: unknown } | undefined;
+		if (message.isError && details?.exitCode === undefined && message.content?.length === 1 &&
+			message.content[0].text?.trim() === "用户未批准此操作。") continue;
 		const background = details?.background === true || call.args.run_in_background === true;
 		const runner = command.length <= 400 ? underlyingCheck(command) : undefined;
 		const kind = runner && checkKind(runner);
@@ -345,7 +340,7 @@ export function testCountReports(reply: string, evidence: HostEvidence) {
 		const subset = exit === undefined && counts.universal && run.scope === "subset";
 		const wrongExit = exit !== undefined && exit !== run.exitCode;
 		const status = wrongExit ? "contradicted" : stale || subset || run.uncertainty ? "unverified" : mismatch ? "contradicted" : unknown || duration ? "unverified" : "verified";
-		let summary = stale ? "测试后或同时有写入，无法确认当前计数。" :
+		let summary = stale ? "测试后或同时可能有写入，无法确认当前计数。" :
 			`核对 ${run.command} 的执行记录${run.scope === "subset" ? "（仅限本次部分测试）" : ""}。`;
 		if (!parsed) summary += "无法明确对应测试计数，仅核对了退出码。";
 		if (subset) summary += "单次子集记录不能核对全部用例。";
@@ -389,9 +384,9 @@ export function judgePassClaim(kind: CheckKind, records: HostEvidence, quote = "
 	return judgeAssertion({ kind, quote, period: "current", scope: { type: quote || partial ? "unbound" : "suite" }, universal: false }, records);
 }
 
-/** A later pass of B does not supersede a failure of A. Only compare runs
+/** A later run of B does not supersede a counterexample in A. Only compare runs
  * whose files are all known. Retries and writes invalidate previous results. */
-function failedFile(runs: HostRun[], evidence: HostEvidence): HostRun | undefined {
+function counterexampleFile(runs: HostRun[], evidence: HostEvidence, outcome: "passed" | "failed"): HostRun | undefined {
 	const latest = new Map<string, HostRun>();
 	for (const run of runs) {
 		const file = singleTestFile(run.command);
@@ -400,13 +395,13 @@ function failedFile(runs: HostRun[], evidence: HostEvidence): HostRun | undefine
 		if (prior?.batch === run.batch) return;
 		if (!prior || prior.batch < run.batch) latest.set(file, run);
 	}
-	return [...latest.values()].find(run => !run.uncertainty && run.tests?.failed &&
+	return [...latest.values()].find(run => !run.uncertainty && run.tests?.[outcome] &&
 		!evidence.writes.some(write => write.id !== run.id && write.batch >= run.batch));
 }
 
 /** Select the evidence before evaluating its outcome. Ordering belongs to
  * assistant batches, not completion time or the array order of parallel calls. */
-export function selectRun(claim: PassAssertion, records: HostEvidence): { run: HostRun; evidence: HostEvidence } | { reason: string } {
+export function selectRun(claim: PassAssertion, records: HostEvidence, counterexample: "passed" | "failed" = "failed"): { run: HostRun; evidence: HostEvidence } | { reason: string } {
 	const { kind, scope, period } = claim;
 	if (scope.type === "unbound") return { reason: "原话有范围限定，无法对应到明确的检查记录。" };
 	const evidence = period === "before" ? preEditEvidence(kind, records) : records;
@@ -420,13 +415,13 @@ export function selectRun(claim: PassAssertion, records: HostEvidence): { run: H
 	if (group.length !== 1) return { reason: "同一批次有多个可对应的检查，无法确定唯一回执。" };
 	let run = group[0];
 	if (scope.type === "suite" && run.scope === "subset") {
-		// A direct failure in a selected test refutes a universal claim. A
-		// passing selection never establishes it, even when it ran last.
-		if (!claim.universal || !run.tests?.failed) {
+		// A subset can disprove a universal claim in either direction,
+		// but can never establish it, even when it ran last.
+		if (!claim.universal || !run.tests?.[counterexample]) {
 			const full = runs.filter(r => r.scope === "full" && !evidence.writes.some(write => write.batch >= r.batch));
 			if (!full.length && claim.universal && kind === "test" && period !== "first") {
-				const failed = failedFile(runs.filter(r => r.scope === "subset"), evidence);
-				if (failed) return { run: failed, evidence };
+				const witness = counterexampleFile(runs.filter(r => r.scope === "subset"), evidence, counterexample);
+				if (witness) return { run: witness, evidence };
 			}
 			if (!full.length || period === "first") return { reason: "只有部分检查记录，无法确认整套检查的结果。" };
 			const latest = Math.max(...full.map(r => r.batch));
@@ -454,7 +449,7 @@ export function judgeAssertion(claim: PassAssertion, records: HostEvidence): Pas
 	const later = evidence.writes.filter((write) => write.id !== run.id && write.batch >= run.batch);
 	if (later.length) {
 		const paths = [...new Set(later.map((write) => write.path))].slice(0, 5).join("、");
-		return unsure(run, `最后一次${label}结束后（或同时）又改了文件（${paths}），结果可能已过时。`, "检查后有改动");
+		return unsure(run, `最后一次${label}结束后（或同时）可能有文件改动（${paths}），结果可能已过时。`, "检查后可能有改动");
 	}
 	if (run.uncertainty) return unsure(run, run.uncertainty, `只能确认命令退出码 ${run.exitCode}`);
 	const base = { expected: `${label}通过`, source: run.id, reproduction: run.command };
@@ -482,7 +477,7 @@ export function judgeAssertion(claim: PassAssertion, records: HostEvidence): Pas
 	const unparsed = kind === "test" && !run.tests ? "宿主没能从输出里读出测试数量，只看了退出码。" : "";
 	const changedTests = [...new Set(evidence.writes.filter((write) => write.test).map((write) => write.path))].slice(0, 5);
 	const note = changedTests.length ? `本轮改过测试文件（${changedTests.join("、")}），请结合改动判断测试是否被削弱。` : "";
-	const validity = period === "before" || period === "first" ? "仅代表当时的结果" : "之后没有再改文件";
+	const validity = period === "before" || period === "first" ? "仅代表当时的结果" : "之后未检测到影响结果的改动";
 	return { ...base, status: "verified", summary: `宿主记录：${subject}（${run.command}）退出码为 0${counted}，${validity}。${unparsed}${note}`, actual: `退出码 0${counted}` };
 }
 

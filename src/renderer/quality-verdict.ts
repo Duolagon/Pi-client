@@ -1,5 +1,5 @@
 import type { Message, MonitorRecord } from "../shared.ts";
-import { isVerifyCommand } from "../verification-command.ts";
+import { isVerifyCommand, shellMayWrite } from "../verification-command.ts";
 import { checkUncertainty, parseTestSummary, shortenedOutput } from "../verification-observation.ts";
 export { isVerifyCommand } from "../verification-command.ts";
 
@@ -55,16 +55,6 @@ function toolName(call: { name: string }): string {
 	return call.name.toLowerCase();
 }
 
-const READ_ONLY_COMMAND = /^(?:pwd|ls|cat|head|tail|wc|rg|grep|find|git\s+(?:status|diff|log|show|ls-files|rev-parse))\b/;
-
-function mayEditWithShell(command: string): boolean {
-	if (/[<>`]|\$\(/.test(command)) return true;
-	return command.trim().split(/&&|\|\||[;|\n]/).some((segment) =>
-		!READ_ONLY_COMMAND.test(segment.trim()) ||
-		/(?:^|\s)(?:-exec(?:dir)?|-ok(?:dir)?|-delete|-fprint\w*|--pre(?:=|\s)|--ext-diff|--output(?:=|\s))(?:\s|$|=)/.test(segment),
-	);
-}
-
 const USER_DENIAL_TEXT = "用户未批准此操作。";
 
 function isUserDenial(result: ToolResult): boolean {
@@ -89,7 +79,7 @@ function possibleWrite(call: ToolCall, result: ToolResult | undefined): boolean 
 	if (!result || isUserDenial(result)) return false;
 	if (EDIT_TOOLS.has(toolName(call))) return !result.isError;
 	const command = bashCommandOf(call);
-	return command !== null && !isVerifyCommand(command) && mayEditWithShell(command);
+	return command !== null && shellMayWrite(command);
 }
 
 function resultIndex(messages: readonly Message[]): Map<string, ToolResult> {
@@ -142,7 +132,7 @@ export function collectVerificationEvidence(messages: readonly Message[], monito
 				const result = results.get(call.id);
 				if (result && possibleWrite(call, result)) writeTimes.push(result.timestamp);
 			}
-		} else if (message.role === "bashExecution" && !isVerifyCommand(message.command) && mayEditWithShell(message.command)) {
+		} else if (message.role === "bashExecution" && shellMayWrite(message.command)) {
 			writeTimes.push(message.timestamp);
 		}
 	}
@@ -245,10 +235,10 @@ export function scoreTurn(
 			}
 			case "bashExecution": {
 				if (!isVerifyCommand(message.command)) {
-						if (mayEditWithShell(message.command)) {
-							editVersion++;
-							latestWriteEnd = Math.max(latestWriteEnd, message.timestamp);
-						}
+					if (shellMayWrite(message.command)) {
+						editVersion++;
+						latestWriteEnd = Math.max(latestWriteEnd, message.timestamp);
+					}
 					break;
 				}
 				const id = `shell-${message.timestamp}-${runningChecks.size}`;

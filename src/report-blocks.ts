@@ -45,14 +45,18 @@ function excluded(text: string) {
 function looseHeading(raw: string): boolean {
 	const title = label(raw);
 	if (!title) return false;
+	// Preserve a trailing case/filter note in the actual label. Dropping
+	// the entire label here would turn the next line into a suite claim.
+	const bare = title.replace(/\s*[（(][^()（）]+[）)]$/u, "");
+	const fileLabel = file.test(bare) && /^(?:\s|[\x60*#（）()、,，/]|和|与|及|文件|验证|测试|结果|的|and\b|results?\b)*$/i.test(bare.replace(files, ""));
+	if (fileLabel) return true;
 	// A conditional can itself name the desired outcome, e.g. “若测试通过：”.
 	if (excluded(title) && (/[:：]$/u.test(raw) || /^(?:假设|假如|如果|倘若|若|if\b|assuming\b)/i.test(title)) &&
 		!/[。！？!?；;.]$/u.test(title)) return true;
 	if (result.test(title.replace(files, ""))) return false;
 	if (/[:：]$/u.test(raw) || /^(\*\*|__).+\1$/u.test(raw) || scopeNote.test(title)) return true;
 	if (/[。！？!?；;.]$/u.test(title)) return false;
-	const fileLabel = file.test(title) && /^(?:\s|[\x60*#（）()、,，/]|和|与|及|文件|验证|测试|结果|的|and\b|results?\b)*$/i.test(title.replace(files, ""));
-	return period.test(title) || fileLabel || excluded(title);
+	return period.test(title) || excluded(title);
 }
 
 function lastSentence(text: string) {

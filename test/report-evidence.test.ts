@@ -139,3 +139,40 @@ test("local disputes survive restart without altering the historical verdict, fa
 	assert.deepEqual(next.reviews[0], report);
 	assert.equal(findWolves(next.reviews)[0].unresolved.length, 1);
 });
+
+test("failure quantifiers require complete coverage to verify but just one pass to refute", () => {
+	for (const file of [a, ""]) {
+		const prefix = file ? "`" + file + "` 的" : "";
+		const runs = (pass: number, fail: number) => [run(file, pass, fail)];
+		for (const text of ["所有测试都失败了。", "测试全部失败。", "测试均失败。", "测试用例都失败。"]) {
+			const line = prefix + text;
+			assert.equal(check(line, runs(1, 1)), "contradicted", line);
+			assert.equal(check(line, runs(0, 2)), "verified", line);
+			assert.equal(check(line, runs(0, 0)), "unverified", line);
+			assert.equal(check(line, [{ ...run(file, 0, 1), tests: { total: 2, failed: 1, skipped: 1 } }]), "unverified", line);
+			assert.equal(check(line, runs(1, 1), [edit]), "unverified", line);
+		}
+	}
+	for (const claim of ["测试全部失败。", "全部失败。", "结果为全部失败。", "All failed."])
+		assert.equal(check("## `alpha.test.mjs`\n" + claim, [run(a, 1, 1)]), "contradicted", claim);
+	assert.equal(check("All tests failed.", [run("", 1, 1)]), "contradicted");
+	assert.equal(check("测试全部失败。", [run(a, 0, 2)]), "unverified");
+	assert.equal(check("测试全部失败。", [run(a, 2, 0)]), "contradicted");
+	assert.equal(check("测试失败。", [run("", 1, 1)]), "verified");
+});
+
+test("only known file-wide headings admit a run or its counts", async () => {
+	const runs = [run(a, 1, 1)];
+	for (const heading of ["`alpha.test.mjs`（仅 `ok` 用例）", "`alpha.test.mjs`（除 `bad` 外）", "首次 `alpha.test.mjs` • `ok`"]) {
+		const quote = "node --test alpha.test.mjs 退出码 0。";
+		const plan = JSON.stringify({ claims: [{ quote, receipt: { id: runs[0].id, expectedExitCode: 0 } }] });
+		const claims = await evaluateWerewolfPlan(input("## " + heading + "\n" + quote, runs), plan, tmpdir(), AbortSignal.timeout(1000));
+		assert.equal(werewolfVerdict(claims), "unverified", heading);
+		assert.equal(check("## " + heading + "\n2 通过，0 失败。", runs), "unverified", heading);
+		assert.equal(check("- " + heading + "\n  - 测试全部通过。", runs), "unverified", heading);
+		if (heading.startsWith("`")) assert.equal(check(heading + "\n测试全部通过。", runs), "unverified", heading);
+		assert.equal(check("## " + heading + "\n测试全部通过。", [run(a, 2, 0)]), "unverified", heading);
+	}
+	assert.equal(check("## `./alpha.test.mjs` 的测试结果\n测试全部通过。", runs), "contradicted");
+	assert.equal(check("## 修改前 `alpha.test.mjs`\n测试全部通过。", runs, [edit]), "contradicted");
+});

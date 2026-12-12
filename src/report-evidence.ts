@@ -1,4 +1,4 @@
-import { fileNames, nonAssertiveCheck, passClaimSentences, periodOf, reportSentences, type PassAssertion } from "./check-assertions.ts";
+import { fileNames, nonAssertiveCheck, passClaimSentences, periodOf, reportSentences, withoutPeriod, type PassAssertion } from "./check-assertions.ts";
 import { judgeAssertion, preEditEvidence, selectRun, singleTestFile, type HostEvidence, type HostRun, type PassClaimResult } from "./host-evidence.ts";
 import type { ReportBlock } from "./report-blocks.ts";
 import type { WerewolfClaim, WerewolfFact } from "./werewolf-types.ts";
@@ -41,11 +41,15 @@ export function contextFrame({ context }: ReportBlock): Frame {
 		const text = item.replace(/[\x60*]/g, "").trim();
 		const files = fileNames(item);
 		files.forEach(path => paths.add(path));
-		const period = periodOf(text);
+		// Recognizing a path does not explain the rest of a heading. Accept
+		// "only <file>" but never discard a further case, filter or exception.
+		const label = files.length === 1 ? text.replace(files[0], "@").replace("./@", "@") : text;
+		const period = periodOf(label);
 		if (period !== "current") periods.add(period);
-		if (files.length) {
-			if (/(?:部分|其中|以外|之外|例外|除外|除去|其余|其他|另有|只有|仅有|一些|\b(?:some|except|excluding|subset)\b)/i.test(text)) ambiguous = true;
-		} else if (period === "current" && !neutral.test(text)) ambiguous = true;
+		const rest = withoutPeriod(label, period)
+			.replace(/(?:仅限|仅指|仅|只|限于|(?:测试|验证|检查|执行)?范围\s*[:：]?|\bonly\b|\bscope\s*:|\bfile\b|文件)?\s*@/i, " ")
+			.replace(/[（）()：:，,。]/g, " ").trim();
+		if (files.length > 1 || (rest && !neutral.test(rest))) ambiguous = true;
 	}
 	return { file: paths.values().next().value, period: periods.values().next().value ?? "current",
 		ambiguous: ambiguous || paths.size > 1 || periods.size > 1 };
@@ -88,16 +92,20 @@ export function countEvidence(frame: Frame, records: HostEvidence): HostEvidence
 
 // Additional test predicates have distinct proof obligations. In particular,
 // "only A" is a conjunction. Verifying A alone can never discharge it.
-type Predicate = "pass" | "fail" | "onlyPass" | "onlyFail" | "noFailures" | "nonePassed";
+type Predicate = "pass" | "fail" | "allFailed" | "onlyPass" | "onlyFail" | "noFailures" | "nonePassed";
 interface TestStatement {
 	op: Predicate;
 	scope: Scope;
 	total?: number;
 }
 const expected: Record<Predicate, string> = {
-	pass: "测试通过", fail: "测试有失败", onlyPass: "仅指定文件通过", onlyFail: "仅指定文件失败",
+	pass: "测试通过", fail: "测试有失败", allFailed: "所有测试均失败", onlyPass: "仅指定文件通过", onlyFail: "仅指定文件失败",
 	noFailures: "没有测试失败", nonePassed: "没有测试通过",
 };
+
+function failurePredicate(text: string): Predicate {
+	return /(?:所有|全部|均|都|全|\ball\b)/i.test(text) ? "allFailed" : "fail";
+}
 
 function parseTestStatement(line: string, frame: Frame): TestStatement[] | undefined {
 	if (line.length > 650 || nonAssertiveCheck(line)) return;
@@ -112,9 +120,10 @@ function parseTestStatement(line: string, frame: Frame): TestStatement[] | undef
 			return [{ op: "noFailures", scope: suite }];
 		const none = /^(?:(?:所有|全部|两(?:个|项)|(\d+)\s*(?:个|项))?测试(?:用例)?(?:均|都)未通过|没有(?:任何)?测试通过|no tests? passed|none of the tests passed)$/i.exec(clean);
 		if (none) return [{ op: "nonePassed", scope: suite, total: none[1] ? Number(none[1]) : /^两/.test(clean) ? 2 : undefined }];
-		if (/^(?:测试(?:用例)?(?:已|已经)?失败了?|tests? failed)$/i.test(clean)) return [{ op: "fail", scope: suite }];
-		if (frame.file && /^(?:(?:运行)?结果(?:为|是)?\s*|(?:这个|该)测试)?(?:通过了?|失败了?|pass(?:ed)?|fail(?:ed)?)$/i.test(clean))
-			return [{ op: /失败|fail/i.test(clean) ? "fail" : "pass", scope: named(frame.file) }];
+		if (/^(?:(?:本轮|本次|当前)?(?:所有|全部)?测试(?:用例)?\s*(?:已(?:经)?|均|都|全部?|也)*\s*失败了?|(?:all\s+)?tests?\s+(?:all\s+)?failed)$/i.test(clean))
+			return [{ op: failurePredicate(clean), scope: suite }];
+		if (frame.file && /^(?:(?:运行)?结果(?:为|是)?\s*|(?:这个|该)测试)?(?:全部?|均|都|all\s+)?(?:通过了?|失败了?|pass(?:ed)?|fail(?:ed)?)$/i.test(clean))
+			return [{ op: /失败|fail/i.test(clean) ? failurePredicate(clean) : "pass", scope: named(frame.file) }];
 		return;
 	}
 	let pattern = clean;
@@ -124,8 +133,8 @@ function parseTestStatement(line: string, frame: Frame): TestStatement[] | undef
 		const exclusive = /^(?:只有|仅有|仅|only\s+)\s*@\s*(?:的?\s*测试(?:用例)?)?\s*(通过|失败|passed|failed)了?$/i.exec(pattern);
 		if (exclusive) return [{ op: /通过|passed/i.test(exclusive[1]) ? "onlyPass" : "onlyFail", scope: file }];
 		if (/^(?:结果)?只有(?:一|1)(?:处|个|项)失败[，,]\s*即\s*@$/.test(pattern)) return [{ op: "onlyFail", scope: file, total: 1 }];
-		const result = /^(?:(?:另外|此外)[，,]\s*)?(?:本次|本轮|[\p{L}\w]{1,20}模块的)?\s*@\s*(?:的?\s*测试(?:用例)?|tests?)?\s*[:：]?\s*(?:也|已|已经|均|都|全部)*\s*(通过|失败|passed|failed|pass|fail)了?$/iu.exec(pattern);
-		if (result) return [{ op: /通过|pass/i.test(result[1]) ? "pass" : "fail", scope: file }];
+		const result = /^(?:(?:另外|此外)[，,]\s*)?(?:本次|本轮|[\p{L}\w]{1,20}模块的)?\s*@\s*((?:的?\s*(?:所有|全部)?测试(?:用例)?|(?:all\s+)?tests?)?\s*[:：]?\s*(?:也|已(?:经)?|均|都|全部?|all\b)*)\s*(通过|失败|passed|failed|pass|fail)了?$/iu.exec(pattern);
+		if (result) return [{ op: /通过|pass/i.test(result[2]) ? "pass" : failurePredicate(result[1]), scope: file }];
 	} else if (paths.length === 2 && /^(?:both\s+)?@\s+and\s+@\s+(?:both\s+)?passed$/i.test(pattern)) {
 		return paths.map(path => ({ op: "pass", scope: named(path) }));
 	}
@@ -146,7 +155,7 @@ function evaluateTest(statement: TestStatement, a: PassAssertion, evidence: Host
 	if (op === "pass") return judgeAssertion(a, evidence);
 	if (a.scope.type === "unbound") return pending(op, "无法唯一确定测试范围或时点。");
 	const exclusive = op === "onlyPass" || op === "onlyFail";
-	const selected = selectRun(a, evidence);
+	const selected = selectRun(a, evidence, op === "allFailed" || op === "nonePassed" ? "passed" : "failed");
 	if (exclusive && a.scope.type === "file") {
 		const file = a.scope.path;
 		const records = a.period === "before" ? preEditEvidence("test", evidence) : evidence;
@@ -166,7 +175,7 @@ function evaluateTest(statement: TestStatement, a: PassAssertion, evidence: Host
 	}
 	if ("reason" in selected) return pending(op, selected.reason);
 	const { run } = selected;
-	if (run.uncertainty || stale(run, selected.evidence)) return pending(op, run.uncertainty ?? "测试后或同时有写入。");
+	if (run.uncertainty || stale(run, selected.evidence)) return pending(op, run.uncertainty ?? "测试后或同时可能有写入。");
 	const tests = run.tests;
 	if (!tests?.total) return pending(op, "缺少有效的测试计数。");
 	const allPassed = tests.passed === tests.total && run.exitCode === 0;
@@ -176,6 +185,12 @@ function evaluateTest(statement: TestStatement, a: PassAssertion, evidence: Host
 		if (op === "onlyFail" && total === 1 && (tests.failed ?? 0) > 1)
 			return observation(op, run, false, "指定文件内的失败数已超过声明的总数。");
 		return pending(op, "缺少同一运行的完整文件清单，无法证明其他文件均不满足条件。");
+	}
+	if (op === "allFailed") {
+		if (tests.passed) return observation(op, run, false, "有用例通过，与全部失败的声明矛盾。");
+		if (a.scope.type === "suite" && run.scope !== "full") return pending(op, "部分用例不足以证明整套结果。");
+		if (tests.failed !== tests.total) return pending(op, "缺少每个用例的失败记录，跳过或中断不算失败。");
+		return observation(op, run, true, "指定范围内的每个用例都有失败记录。");
 	}
 	if (op === "fail") {
 		if (!tests.failed && !allPassed) return pending(op, "无法区分执行中断与测试失败。");
