@@ -143,7 +143,10 @@ test("Grail judgement: grail, 愿望达成, failing test, cancel and seal, never
 		assert.doesNotMatch(blind.prompt, /a \+ b/);
 		assert.notEqual(resolve(blind.cwd), resolve(fixture.project));
 		assert.match(calls.find((call) => call.step === "comparison")!.prompt, /a \+ b/);
-		assert.match(calls.find((call) => call.step === "comparison")!.prompt, /"command":"npm run test","exitCode":0/);
+		const comparisonPrompt = calls.find((call) => call.step === "comparison")!.prompt;
+		assert.match(comparisonPrompt, /"actor":"reviewer","receipt":"R\d+","name":"test","status":"pass"/);
+		assert.doesNotMatch(comparisonPrompt, /"command":"npm run test"/);
+		assert.match(comparisonPrompt, /"complete":false/);
 		assert.ok(calls.every((call) => !call.prompt.includes("PRIVATE_GRAIL_LOG_MARKER")));
 		assert.notEqual(resolve(calls.find((call) => call.step === "comparison")!.cwd), resolve(fixture.project));
 
@@ -232,7 +235,11 @@ test("nested Git project tests selected changes against frozen siblings and reje
 				message(root, null, "Define add using both operands."),
 				message("other", root, "Discarded: subtract both operands."),
 				message("selected", root, "Preserve the sum for negative operands."),
-				{ id: "compact", parentId: "selected", type: "compaction", firstKeptEntryId: "selected" },
+				{ id: "dev", parentId: "selected", type: "message", message: { role: "assistant", timestamp: started,
+					content: [{ type: "toolCall", id: "run", name: "bash", arguments: { command: "node --test count.test.mjs" } }] } },
+				{ id: "receipt", parentId: "dev", type: "message", message: { role: "toolResult", timestamp: started, toolCallId: "run",
+					content: [{ type: "text", text: "PRIVATE_RUN_LOG" }], details: { exitCode: 0 } } },
+				{ id: "compact", parentId: "receipt", type: "compaction", firstKeptEntryId: "selected" },
 			] } as T)
 			: command<T>(input);
 		await writeFile(join(project, "src", "add.mjs"), "export function add(a, b) {\n\treturn a + b;\n}\n");
@@ -255,6 +262,10 @@ test("nested Git project tests selected changes against frozen siblings and reje
 		assert.ok(result.blindCharge!.usage.cost > 0 && result.blindCharge!.usage.cost < result.costUsd);
 		assert.equal(result.model?.id, "grail-judge-1");
 		const stages = (await readFile(log, "utf8")).trim().split("\n").map(row => JSON.parse(row)).filter(row => row.step !== "other");
+		assert.doesNotMatch(stages[0].prompt, /count\.test|PRIVATE_RUN_LOG/);
+		assert.match(stages[1].prompt, /"actor":"developer","receipt":"D1","command":"node --test count.test.mjs","exitCode":0/);
+		assert.match(stages[1].prompt, /"complete":true/);
+		assert.doesNotMatch(stages[1].prompt, /PRIVATE_RUN_LOG|"command":"npm run test"/);
 		assert.deepEqual(stages.map(row => [row.step, row.model]), [["blind", "grail-blind"], ["comparison", "grail-judge-1"]]);
 		const stats = await service.usageStats();
 		assert.equal(stats.reviewCosts?.grail, result.costUsd);

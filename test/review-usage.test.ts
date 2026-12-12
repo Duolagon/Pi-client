@@ -27,7 +27,7 @@ function host(dir: string, modelStep?: (budget: ReviewBudget, signal: AbortSigna
 		usage: new UsageStatsCollector(), external: { usageRecords: () => [] },
 		grailWrites: new Map(), grailRuns: new Map(), grailListeners: new Set(),
 		grailWish: async () => ({ wish: 0, since: 0, checkpoint: { id: "cp" }, readiness: "ready" }),
-		grailRequirements: async () => ["PRIVATE_REQUIREMENT"],
+		grailRequirements: async () => ({ requirements: ["PRIVATE_REQUIREMENT"] }),
 		isProjectTrusted: () => true,
 		git: {
 			diffToWorktree: async () => ({

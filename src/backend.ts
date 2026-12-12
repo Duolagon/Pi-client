@@ -20,7 +20,7 @@ import { execFile } from "node:child_process";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { access, cp, lstat, mkdir, mkdtemp, readFile, writeFile, rename, realpath, stat, readdir, readlink, rm, symlink } from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
-import { summarizeEngineError, tildify } from "./desktop-log.ts";
+import { redactLogText, summarizeEngineError, tildify } from "./desktop-log.ts";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
@@ -33,6 +33,7 @@ import { executeWerewolfProbe, parseWerewolfProbe } from "./werewolf-probes.ts";
 import { collectHostEvidence, scanTestIntegrity, type EvidenceMessage } from "./host-evidence.ts";
 import {
 	annotateDiff,
+	type DeveloperChecks,
 	buildBlindPrompt,
 	buildComparisonPrompt,
 	detectScripts,
@@ -5910,32 +5911,50 @@ export class DesktopService {
 	}
 
 	/** Read the selected raw session branch. Compaction only affects the model's context. */
-	private async grailRequirements(conversation: Conversation, since: number, until: number, signal: AbortSignal, anchor?: string): Promise<string[]> {
+	private async grailRequirements(conversation: Conversation, since: number, until: number, signal: AbortSignal, anchor?: string) {
 		const agent = this.runtimes.get(conversation.id)?.agent;
 		const history = agent
 			? await agent.request<SessionEntriesResult>({ type: "get_entries" }, signal)
 			: conversation.sessionFile ? await this.history.inspect({ sessionFile: conversation.sessionFile, leafId: conversation.sessionLeafId }, signal) : undefined;
 		signal.throwIfAborted();
-		if (!history?.leafId) return [];
+		if (!history?.leafId) throw new Error("会话分支没有原始记录。");
 		const entries = new Map(history.entries.map((entry) => [entry.id, entry]));
+		const messages: EvidenceMessage[] = [];
 		const requirements: string[] = [];
 		let firstId: string | undefined;
+		let anchorLength = 0;
 		let id: string | null = history.leafId;
 		while (id) {
 			const entry = entries.get(id);
 			if (!entry) throw new Error("会话分支的原始记录不完整，无法确认需求范围。");
 			entries.delete(id);
 			id = entry.parentId;
-			if (entry.type !== "message" || entry.message.role !== "user") continue;
+			if (entry.type !== "message") continue;
+			if (entry.message.timestamp <= until) messages.push(entry.message as EvidenceMessage);
+			if (entry.message.role !== "user") continue;
 			const { content, timestamp } = entry.message;
 			if (timestamp < since || timestamp > until) continue;
 			firstId = entry.id;
+			anchorLength = messages.length;
 			const text = typeof content === "string" ? visiblePromptText(content) : content
 				.flatMap((block) => block.type === "text" && !isDesktopWorkspaceContext(block.text) ? [block.text] : []).join("\n");
-			if (text.trim()) requirements.push(text);
+			const envelope = goalEnvelope(text);
+			if (text.trim() && !envelope?.continuation) requirements.push(envelope?.objective ?? text);
 		}
 		if (!anchor || firstId !== anchor) throw new Error("当前分支与愿望起点不匹配，无法完整鉴定。请切回原分支或封存后重新开始。");
-		return requirements.reverse();
+		// Keep exactly the selected branch back to the anchored wish. Do not send tool output,
+		// non-check shell arguments or any reviewer commands as developer evidence.
+		const branch = messages.slice(0, anchorLength).reverse();
+		const evidence = collectHostEvidence(branch);
+		const calls = branch.flatMap(message => message.role === "assistant" && "content" in message
+			? message.content.filter(block => block.type === "toolCall" && block.name?.toLowerCase() === "bash") : []);
+		const ids = new Set(evidence.runs.map(run => run.id));
+		const complete = calls.length <= 40 && calls.length === evidence.runs.length && ids.size === calls.length &&
+			calls.every(call => call.id && ids.has(call.id));
+		const runs = evidence.runs.slice(-40).map(({ command, exitCode, kind, tests }, i) => ({
+			actor: "developer" as const, receipt: `D${i + 1}`, command: redactLogText(command), exitCode, kind, tests,
+		}));
+		return { requirements: requirements.reverse(), developer: { runs, complete } };
 	}
 
 	async cancelGrail(conversationId: string): Promise<boolean> {
@@ -6070,6 +6089,7 @@ export class DesktopService {
 		const { blind, comparison: model } = reviewRoutes(settings, runtime?.models ?? [], runtime?.state?.model ?? settings.defaultModel);
 		if (model) run.model = `${model.provider}/${model.id}`;
 		let requirement: string[] = [];
+		let developer: DeveloperChecks;
 		const steps: GrailStepResults = {};
 		let files: GrailVerdict["files"] = [];
 		let evidence: GrailVerdict["evidence"];
@@ -6096,7 +6116,7 @@ export class DesktopService {
 		};
 		if (!checkpoint) return unjudgeable(reason ?? "当前需求没有 Git 检查点。");
 		try {
-			requirement = await this.grailRequirements(conversation, since, run.startedAt, signal, checkpoint.userEntryId);
+			({ requirements: requirement, developer } = await this.grailRequirements(conversation, since, run.startedAt, signal, checkpoint.userEntryId));
 		} catch (error) {
 			signal.throwIfAborted();
 			return unjudgeable(error instanceof Error ? error.message : "无法确认愿望范围。");
@@ -6168,7 +6188,7 @@ export class DesktopService {
 		step("comparison");
 		try {
 			const prompt = buildComparisonPrompt(requirement, steps.blind.solution!, annotated.text, steps.objective,
-				steps.distortion.hits.filter((hit) => hit.review));
+				steps.distortion.hits.filter((hit) => hit.review), developer);
 			steps.comparison = await this.grailStage(conversation.id, run, workspace, model, prompt, output => parseComparison(output, lines));
 		} catch (error) {
 			if (signal.aborted) throw error;
