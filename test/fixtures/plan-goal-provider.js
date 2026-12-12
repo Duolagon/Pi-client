@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { appendFileSync as recordDispatch, existsSync } from "node:fs";
 import { setTimeout as wait } from "node:timers/promises";
 import { createAssistantMessageEventStream, fauxAssistantMessage, fauxProvider, fauxThinking, fauxToolCall, getCurrentTools } from "@earendil-works/pi-ai";
 
@@ -12,6 +12,11 @@ const faux = fauxProvider(options);
 const tool = (name, args) => fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
 
 export default function planGoalFixture(pi) {
+	pi.on("before_agent_start", async (event) => {
+		if (event.prompt !== "GOAL_CHILD_HELD") return;
+		const deadline = Date.now() + 10000;
+		while (!existsSync(process.env.PI_TEST_GOAL_CHILD_GATE) && Date.now() < deadline) await wait(20);
+	});
 	pi.on("input", (event) => {
 		if (event.text === "TASK_INTERCEPT" || (event.text.includes("GOAL_INTERCEPT") && event.text.includes("[目标模式自动继续")))
 			return { action: "handled" };
@@ -78,6 +83,9 @@ export default function planGoalFixture(pi) {
 				response = fauxAssistantMessage("Truncated.\n<goal-achieved/>", { stopReason: "length" });
 			} else if (text.includes("GOAL_EMPTY_REPLY")) {
 				response = fauxAssistantMessage(fauxThinking("Not a final answer.\n<goal-achieved/>"));
+			} else if (text === "GOAL_CHILD_HELD") {
+				recordDispatch(process.env.PI_TEST_GOAL_CHILD_GATE + ".sent", "sent\n");
+				response = results.length ? fauxAssistantMessage("GOAL_CHILD_RESULT") : tool("read", { path: "seed.txt" });
 			} else if (text.startsWith("GOAL_CHILD_GATED") || text.includes("GOAL_WAIT_FOR_STOP")) {
 				response = async (_context, opts) => {
 					const end = Date.now() + 12000;
@@ -89,10 +97,11 @@ export default function planGoalFixture(pi) {
 				response = fauxAssistantMessage("GOAL_READY\n<goal-achieved/>");
 			} else if (text.includes("GOAL_WITH_CHILD") && text.includes("[目标模式已启动")) {
 				response = results.length
-					? fauxAssistantMessage("Awaiting the child, so I will not output <goal-achieved/> yet.")
+					? fauxAssistantMessage(text.includes("_FINISH") ? "Done.\n<goal-achieved/>" : "Awaiting the child, so I will not output <goal-achieved/> yet.")
 					: tool("Agent", {
 						description: "Gate an isolated background child",
-						prompt: text.includes("GOAL_WITH_CHILD_EXPENSIVE") ? "GOAL_CHILD_GATED_EXPENSIVE" : "GOAL_CHILD_GATED",
+						prompt: text.includes("GOAL_WITH_CHILD_HELD") ? "GOAL_CHILD_HELD" :
+							text.includes("GOAL_WITH_CHILD_EXPENSIVE") ? "GOAL_CHILD_GATED_EXPENSIVE" : "GOAL_CHILD_GATED",
 						subagent_type: "Explore",
 						run_in_background: true,
 					});
@@ -101,7 +110,8 @@ export default function planGoalFixture(pi) {
 			}
 			faux.setResponses([response]);
 			const sourceStream = faux.provider.streamSimple(model, context, streamOptions);
-			const cost = text === "GOAL_CHILD_GATED_EXPENSIVE" ? 0.013 : text === "GOAL_CHILD_GATED" ? 0.003 : text.includes("GOAL_WITH_CHILD") || hasChildResult ? 0.001 :
+			const cost = text.includes("GOAL_WITH_CHILD_HELD_CAP") && results.length ? 0.010 : text === "GOAL_CHILD_HELD" ? 0.013 :
+				text === "GOAL_CHILD_GATED_EXPENSIVE" ? 0.013 : text === "GOAL_CHILD_GATED" ? 0.003 : text.includes("GOAL_WITH_CHILD") || hasChildResult ? 0.001 :
 				["GOAL_STANDALONE", "SEPARATE_REQUEST", "UNRELATED_NEW_CHILD"].includes(text) ? 0.021 : 0;
 			if (!cost) return sourceStream;
 			const metered = createAssistantMessageEventStream();

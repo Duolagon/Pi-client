@@ -44,18 +44,25 @@ export function ownsGoalTurn(goal: GoalState | undefined, turn: GoalTurn): goal 
 /** The same task can be resumed for an unrelated request. Only the delegated turn belongs to this goal. */
 export class GoalChildren {
 	readonly goalId: string;
-	private readonly turns = new Set<string>();
+	private readonly turns: Map<string, string>;
 
-	constructor(goalId: string) {
+	constructor(goalId: string, previous?: GoalChildren) {
 		this.goalId = goalId;
+		// Old results may arrive after a replacement. A late bind to the old goal
+		// must also be visible to the new owner, without granting it permission.
+		this.turns = previous?.turns ?? new Map();
 	}
 
 	bind(taskId: string, turn: number): void {
-		this.turns.add(`${taskId}:${turn}`);
+		this.turns.set(`${taskId}:${turn}`, this.goalId);
+	}
+
+	ownerOf(taskId: string, turn: number): string | undefined {
+		return this.turns.get(`${taskId}:${turn}`);
 	}
 
 	owns(taskId: string, turn: number): boolean {
-		return this.turns.has(`${taskId}:${turn}`);
+		return this.ownerOf(taskId, turn) === this.goalId;
 	}
 }
 

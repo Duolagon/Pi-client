@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { DesktopService } from "../src/backend.ts";
+import { GoalChildren } from "../src/goal-mode.ts";
 import type { DesktopEvent } from "../src/shared.ts";
 import { createCoreFixture } from "./fixtures/core-fixture.ts";
 
@@ -162,6 +163,74 @@ test("An overspending goal child stops the parent before its next model request"
 		assert.doesNotMatch(JSON.stringify(after.messages), /GOAL_READY/);
 	} finally { await data.close(); }
 });
+
+test("a late goal receipt is charged once even before cancellation reaches the child", async () => {
+	const root = { id: "root", goal: { goalId: "old", active: false, spentUsd: 0.011 } };
+	const runtime = { conversationId: "child" };
+	const task = { id: "task", conversationId: "child", parentConversationId: root.id, turn: 1, status: "running" };
+	const old = new GoalChildren("old");
+	old.bind(task.id, 1);
+	const goalBindings = new WeakMap([[root, old]]);
+	const service = Object.assign(Object.create(DesktopService.prototype), {
+		store: { tasks: [task], conversations: [root], settings: {} },
+		runtimes: new Map([["child", runtime]]), goalBindings,
+	});
+	const permit = (at: string) => service.sessionPermit(runtime, { at, spent: 0, anticipated: 0 });
+	const receipt = (entryId: string) => service.sessionPermit(runtime, { at: "summary_receipt", spent: 0.003, anticipated: 0, entryId });
+	for (const at of ["input", "request", "cache", "summary"]) assert.equal((await permit(at)).customType, "desktop_cancelled");
+	await receipt("late");
+	await receipt("late");
+	assert.ok(Math.abs(root.goal.spentUsd - 0.014) < 1e-12);
+	root.goal = { goalId: "new", active: true, spentUsd: 0 };
+	goalBindings.set(root, new GoalChildren("new", old));
+	await receipt("another");
+	assert.equal(root.goal.spentUsd, 0);
+	assert.equal((await permit("request")).customType, "desktop_cancelled");
+	task.turn++;
+	assert.equal(await permit("request"), undefined, "a user resume is an independent turn");
+});
+
+for (const mode of ["max_cost", "max_turns", "achieved", "replace"] as const) {
+	test(`A parent goal ending by ${mode} revokes child requests before provider dispatch`, { timeout: 25000 }, async () => {
+		const data = await setup();
+		const { service, gate } = data;
+		try {
+			const id = (await service.initialize()).active!.id;
+			await service.saveSettings({ permission: "auto", theme: "light" });
+			const initial = settled(service, id);
+			const suffix = mode === "max_cost" ? "_CAP" : mode === "achieved" ? "_FINISH" : "";
+			await service.startGoal(id, { objective: "GOAL_WITH_CHILD_HELD" + suffix, maxTurns: mode === "max_turns" ? 1 : 3, maxCostUsd: 0.01 });
+			await initial;
+			const [child] = await service.listTasks();
+			assert.equal(child.prompt, "GOAL_CHILD_HELD");
+			if (mode === "replace") {
+				assert.equal((await service.snapshot()).active?.goal?.active, true);
+				const next = settled(service, id);
+				await service.startGoal(id, { objective: "GOAL_PRIOR_COMPLETE", maxTurns: 2 });
+				await next;
+			}
+			const before = (await service.snapshot()).active!.goal!;
+			assert.equal(before.status, mode === "replace" ? "achieved" : mode);
+			await writeFile(gate, "");
+			const end = Date.now() + 9000;
+			let task = child;
+			while (Date.now() < end && ["queued", "running", "waiting_for_input"].includes(task.status)) {
+				await wait(30);
+				task = (await service.listTasks()).find(item => item.id === child.id)!;
+			}
+			assert.equal(await readFile(gate + ".sent", "utf8").catch(error => {
+				if (error.code === "ENOENT") return "";
+				throw error;
+			}), "", "a stopped owner must never be interpreted as an unbounded request");
+			assert.equal(task.status, "cancelled");
+			assert.equal(task.stopReason, "parent_abort");
+			assert.equal((await service.snapshot()).active?.goal?.spentUsd, before.spentUsd);
+		} finally {
+			await writeFile(gate, "");
+			await data.close();
+		}
+	});
+}
 
 test("Truncated and intercepted child turns cannot claim a previous result", { timeout: 30000 }, async () => {
 	const data = await setup();

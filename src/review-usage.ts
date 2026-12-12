@@ -11,6 +11,8 @@ export interface ReviewBudget {
 	/** Live reservation hooks, never persisted with the report. */
 	observed?: (total: number) => void;
 	refresh?: () => Promise<void>;
+	/** Automatic reviews may outlive the delegated turn that scheduled them. */
+	canDispatch?: () => boolean;
 }
 
 function count(n: unknown): number {
