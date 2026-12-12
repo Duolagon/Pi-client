@@ -4,6 +4,10 @@ import { StringDecoder } from "node:string_decoder";
 import type { Command, DesktopEvent } from "./shared.ts";
 import type { RpcExtensionUIResponse, RpcResponse } from "@earendil-works/pi-coding-agent";
 
+export class PiTransportError extends Error {
+	override name = "PiTransportError";
+}
+
 /** Own the child lifecycle and forward extension dialogs, which RpcClient does not expose. */
 export class AgentProcess {
 	private child: ChildProcessWithoutNullStreams;
@@ -105,7 +109,7 @@ export class AgentProcess {
 				command.type === "bash"
 					? undefined
 					: setTimeout(
-							() => fail(new Error(`Pi 请求超时：${command.type}`)),
+							() => fail(new PiTransportError(`Pi 请求超时：${command.type}`)),
 							command.type === "compact" ? 180000 : 45000,
 						);
 			this.pending.set(id, {
@@ -114,7 +118,9 @@ export class AgentProcess {
 			});
 			signal?.addEventListener("abort", onAbort, { once: true });
 			// A rejected write belongs to this request. Stream/process errors still fail all requests.
-			void this.write({ ...command, id }, signal).catch(fail);
+			void this.write({ ...command, id }, signal).catch(error => fail(new PiTransportError(
+				error instanceof Error ? error.message : String(error), { cause: error },
+			)));
 		});
 	}
 
@@ -156,7 +162,7 @@ export class AgentProcess {
 	}
 
 	private fail(error: Error): void {
-		this.failure ??= error;
-		for (const request of this.pending.values()) request.reject(error);
+		this.failure ??= new PiTransportError(error.message, { cause: error });
+		for (const request of this.pending.values()) request.reject(this.failure);
 	}
 }

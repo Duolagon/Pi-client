@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { DesktopToolInfo } from "./tool-control-types.ts";
 import type { Message, RpcSessionState, SessionStats } from "./shared.ts";
+import { cacheHitPercent } from "./provider-metrics.ts";
 
 export interface ContextMemorySource {
 	id: string;
@@ -34,7 +35,7 @@ export interface ContextBreakdown {
 	cacheWriteTokens: number;
 	inputTokens: number;
 	outputTokens: number;
-	cacheHitPercent: number;
+	cacheHitPercent?: number;
 	cost: number;
 	activeToolsCount: number;
 	deferredToolNames: string[];
@@ -243,9 +244,6 @@ export async function buildContextReport(params: {
 	const cacheReadTokens = stats?.tokens.cacheRead ?? 0;
 	const cacheWriteTokens = stats?.tokens.cacheWrite ?? 0;
 	const outputTokens = stats?.tokens.output ?? 0;
-	const cacheHitPercent = cacheReadTokens + inputTokens > 0
-		? Math.round((cacheReadTokens / (cacheReadTokens + inputTokens)) * 100)
-		: 0;
 
 	const tips: string[] = [];
 	if (percent !== null && percent >= 75) tips.push("上下文占用已达 75%，可以用 /compact 手动压缩早期对话。");
@@ -274,7 +272,7 @@ export async function buildContextReport(params: {
 		cacheWriteTokens,
 		inputTokens,
 		outputTokens,
-		cacheHitPercent,
+		cacheHitPercent: cacheHitPercent(stats?.tokens),
 		cost: stats?.cost ?? 0,
 		activeToolsCount: activeTools.length,
 		deferredToolNames: tools.filter((tool) => tool.enabled && tool.deferred).map((tool) => tool.name),

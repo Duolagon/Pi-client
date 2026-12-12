@@ -1,4 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
+import { existsSync } from "node:fs";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -7,7 +8,7 @@ import type { ExtensionAPI, ExtensionContext, ToolDefinition, ToolInfo } from "@
 import { knownExternalProviders } from "./external-registry.ts";
 import {
 	agentIsolationValues, asModelToolResult, batchedToolNames, deferredSpecialistTools, delegatingToolNames, desktopModelToolNames, validateControlRequest,
-	kaggleComputerUseActions, validateDesktopToolInput, validateToolOverrides,
+	kaggleComputerUseActions, NOTIFICATION_ACK, validateDesktopToolInput, validateToolOverrides,
 	type DesktopModelToolName, type DesktopToolInfo, type NotificationUsage, type ToolCallBatch, type ToolControlRequest,
 	type ToolControlResponse, type ToolOverrides,
 } from "./tool-control-types.ts";
@@ -17,6 +18,7 @@ import { cronToolNames } from "./cron-types.ts";
 import { teamMessageTypes, teamToolNames } from "./team-types.ts";
 import { formatAgentListing, parseAgentListing } from "./agent-listing.ts";
 import { TASK_NOTIFICATION_TYPE, formatTaskProgressSummary } from "./delegation-format.ts";
+import { BACKGROUND_USAGE_PREFIX } from "./model-usage.ts";
 import { postLoopbackJson, postLoopbackNdjson } from "./loopback-request.ts";
 import { visiblePromptText } from "./file-references.ts";
 import { statusQueryContext } from "./status-query-context.ts";
@@ -27,7 +29,6 @@ import { loadRuntimePermissionPolicy } from "./permission-policy.ts";
 import { MAX_AGENT_SCOPE_PATHS, MAX_AGENT_SCOPE_PATH_LENGTH, scopedReadToolNames } from "./agent-read-scope.ts";
 import type { TaskProgress } from "./task-types.ts";
 
-const NOTIFICATION_ACK = "desktop_notification_ack";
 const NOTIFICATION_WAKE = "desktop_task_notification_wake";
 /** Name of the structured system prompt section that lists agent types (see Pi's section names). */
 export const AGENT_LISTING_SECTION = "agent_types";
@@ -705,20 +706,47 @@ export default function toolControl(pi: ExtensionAPI): void {
 	}
 	// Results queued as `nextTurn` in this process; Pi consumes them when the next run starts.
 	const queuedNotifications = new Map<string, NotificationUsage | undefined>();
-	/**
-	 * Mark a result delivered, then count the child's run into this session's statistics
-	 * (Pi's getSessionStats sums "usage" entries). Acknowledging first means a crash in
-	 * between loses the count instead of counting a replayed result twice.
-	 */
-	const acknowledge = (key: string, usage: NotificationUsage | undefined, ctx: unknown) => {
+	// A process may exit after the usage entry is durable but before the delivery
+	// marker is written. Match the full task:turn key on replay, including long IDs.
+	const hasUsage = (key: string, ctx: ExtensionContext) => ctx.sessionManager.getEntries().some(entry =>
+		entry.type === "usage" && entry.kind === "subagent" && entry.note === BACKGROUND_USAGE_PREFIX + key);
+	const acknowledge = (key: string, usage: NotificationUsage | undefined, ctx: ExtensionContext) => {
+		if (usage && !hasUsage(key, ctx)) pi.appendUsage({ kind: "subagent", ...usage, note: BACKGROUND_USAGE_PREFIX + key });
 		pi.appendEntry(NOTIFICATION_ACK, { key });
-		if (usage) recordUsage(ctx, usage, key);
 	};
 	pi.on("session_start", async () => { await apply(); });
+	if (host) {
+		// Wait for the desktop's atomic handoff before Pi drains its native queue.
+		// No extra IPC on normal turns when there is nothing to deliver.
+		const marker = join(directory, "composer-pending");
+		const deliver = async (allowFollowUp: boolean, ctx: ExtensionContext) => {
+			if (!existsSync(marker) || ctx.signal?.aborted || ctx.hasPendingMessages()) return;
+			try {
+				const response = await postLoopbackJson(host.url, "/queue-boundary", host.token, { allowFollowUp }, ctx.signal);
+				if (response.status !== 200) throw new Error("Queue handoff failed");
+			} catch {
+				if (!ctx.signal?.aborted) ctx.ui.notify("指令交付未确认，请核对会话和排队列表。", "warning");
+			}
+		};
+		pi.on("turn_end", async (event, ctx) => {
+			if (event.outcome === "completed")
+				await deliver(!event.continue && !event.toolResults.length, ctx);
+		});
+		pi.on("agent_before_settle", async (event, ctx) => {
+			if (event.outcome === "completed" && !event.continue) await deliver(true, ctx);
+		});
+	}
 	pi.on("before_agent_start", async (event, ctx) => {
-		// This run takes every queued result; acknowledge them so a later replay is a duplicate.
-		for (const [key, usage] of queuedNotifications) acknowledge(key, usage, ctx);
-		queuedNotifications.clear();
+		// Pi continues a run even if this hook throws. Retain failed writes for the
+		// next run, while allowing each other result to settle independently.
+		let failed = false;
+		for (const [key, usage] of queuedNotifications) {
+			try {
+				acknowledge(key, usage, ctx);
+				queuedNotifications.delete(key);
+			} catch { failed = true; }
+		}
+		if (failed) ctx.ui.notify("未能保存部分后台任务回执，将在下轮重试。", "warning");
 		// The new user message is not yet in the session branch at this boundary.
 		unlockedSpecialistTools.clear();
 		if (event?.messageType === "user") autoUnlockFromPrompt(visiblePromptText(event.prompt));
@@ -784,21 +812,32 @@ export default function toolControl(pi: ExtensionAPI): void {
 					const key = request.key;
 					if (key) {
 						// Exactly-once across host crashes: a key acknowledged in this session was delivered.
-						const delivered = (ctx.sessionManager?.getEntries() ?? []).some((entry) =>
+						const entries = ctx.sessionManager?.getEntries() ?? [];
+						const delivered = entries.some((entry) =>
 							entry.type === "custom" && entry.customType === NOTIFICATION_ACK &&
 							(entry.data as { key?: unknown } | undefined)?.key === key);
-						if (delivered) {
+						// After a failed nextTurn write, Pi can still have consumed and saved the
+						// message. Repair its receipt without injecting the same result again.
+						const saved = !delivered && customType === TASK_NOTIFICATION_TYPE && entries.some(entry => {
+							if (entry.type !== "custom_message" || entry.customType !== TASK_NOTIFICATION_TYPE) return false;
+							const details = entry.details as { task_id?: string; turn?: number } | undefined;
+							return details?.task_id === request.details.task_id && details?.turn === request.details.turn &&
+								key === `${details?.task_id}:${details?.turn}`;
+						});
+						if (delivered || saved) {
+							if (saved) acknowledge(key, request.usage, ctx);
 							await respond({ requestId, ok: true, tools: [], delivery: "duplicate" });
 							return;
 						}
 					}
 					const message = { customType, content: request.content, display, details: request.details };
 					if (request.deliverAs === "nextTurn") {
+						const usageRecorded = key && request.usage && hasUsage(key, ctx);
 						if (!key || !queuedNotifications.has(key)) {
-							if (key) queuedNotifications.set(key, request.usage);
 							pi.sendMessage(message, { deliverAs: "nextTurn", triggerTurn: false });
+							if (key) queuedNotifications.set(key, request.usage);
 						}
-						await respond({ requestId, ok: true, tools: [], delivery: "queued" });
+						await respond({ requestId, ok: true, tools: [], delivery: "queued", ...(usageRecorded ? { usageRecorded: true } : {}) });
 						return;
 					}
 					// Mid-run, Pi would only hold a follow-up in memory, and an aborted or failed run
@@ -838,20 +877,6 @@ export default function toolControl(pi: ExtensionAPI): void {
 			}
 		},
 	});
-}
-
-/**
- * Append a background child's usage to this (parent) session. The extension API exposes a
- * read-only session view; the pinned Pi's session manager has `appendUsage`, the same entry
- * Pi records for cache warming. Without it the result is still delivered, only not counted.
- */
-function recordUsage(ctx: unknown, usage: NotificationUsage, key: string): void {
-	const manager = (ctx as { sessionManager?: { appendUsage?: unknown } } | undefined)?.sessionManager;
-	if (typeof manager?.appendUsage !== "function") return;
-	try {
-		(manager.appendUsage as (kind: string, provider: string, model: string, usage: unknown, note?: string) => unknown)
-			.call(manager, "subagent", usage.provider, usage.model, { ...usage.usage, cost: { ...usage.usage.cost } }, `background agent ${key.slice(0, 240)}`);
-	} catch {}
 }
 
 const BACKGROUND_BASH_NOTE = " In the parent conversation, use run_in_background=true for long-running commands such as dev servers, watchers, and long builds. The call returns a shell_id immediately. BashOutput reads new output, KillShell stops the shell, and completion sends one notice. Background timeouts are in seconds and default to 24 hours.";

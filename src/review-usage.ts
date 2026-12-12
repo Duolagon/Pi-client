@@ -41,6 +41,22 @@ export interface ReviewCharge {
 	at: number;
 	model: string;
 	usage: ReviewUsage;
+	blindCharge?: GrailVerdict["blindCharge"];
+}
+
+const fields = ["input", "output", "cacheRead", "cacheWrite", "cost", "messages"] as const;
+
+/** Older reports only have an aggregate. Discard invalid splits, never the aggregate. */
+function blindPortion(item: Report | ReviewCharge) {
+	const part = "blindCharge" in item ? item.blindCharge : undefined;
+	if (!part?.usage || typeof part.model !== "string" || !part.model || !item.usage) return;
+	const usage = {} as ReviewUsage;
+	for (const key of fields) {
+		const n = part.usage[key];
+		if (!Number.isFinite(n) || n < 0 || n > count(item.usage[key])) return;
+		usage[key] = n;
+	}
+	if (usage.messages) return { model: part.model, usage };
 }
 
 type Report = GrailVerdict | WerewolfReview;
@@ -70,8 +86,10 @@ export class ReviewLedger {
 		const cost = count(usage?.cost) || ("costUsd" in item ? count(item.costUsd) : 0);
 		const messages = count(usage?.messages);
 		if (!cost && !messages) return;
+		const blindCharge = blindPortion(item);
 		this.charges.set(item.id, {
 			id: item.id, at, model: typeof model === "string" && model ? model : "unknown/unknown",
+			...(blindCharge && { blindCharge }),
 			usage: { input: count(usage?.input), output: count(usage?.output),
 				cacheRead: count(usage?.cacheRead), cacheWrite: count(usage?.cacheWrite), cost, messages },
 		});
@@ -89,9 +107,17 @@ export class ReviewLedger {
 	}
 
 	records(source: Source): ReviewRecord[] {
-		return [...this.charges.values()].map(({ id, at, model, usage: { messages, ...usage } }) => ({
-			...usage, key: `review:${source}:${id}`, source, day: localDay(at), model, samples: messages,
-		}));
+		return [...this.charges.values()].flatMap(({ id, at, model, usage, blindCharge }) => {
+			const record = (key: string, name: string, { messages, ...values }: ReviewUsage): ReviewRecord => ({
+				...values, key: `review:${source}:${key}`, source, day: localDay(at), model: name, samples: messages,
+			});
+			if (!blindCharge) return [record(id, model, usage)];
+			const records = [record(`${id}:blind`, blindCharge.model, blindCharge.usage)];
+			const remaining = { ...usage };
+			for (const key of fields) remaining[key] -= blindCharge.usage[key];
+			if (remaining.messages || remaining.cost) records.push(record(id, model, remaining));
+			return records;
+		});
 	}
 }
 

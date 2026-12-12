@@ -120,8 +120,9 @@ export type ToolControlRequest =
  * it again after the run settles.
  */
 export type NotificationDisposition = "sent" | "queued" | "duplicate" | "deferred";
+export const NOTIFICATION_ACK = "desktop_notification_ack";
 export type ToolControlResponse =
-	| { requestId: string; ok: true; tools: DesktopToolInfo[]; delivery?: NotificationDisposition; compaction?: { provider: string; model: string; reserveTokens: number } }
+	| { requestId: string; ok: true; tools: DesktopToolInfo[]; delivery?: NotificationDisposition; usageRecorded?: true; compaction?: { provider: string; model: string; reserveTokens: number } }
 	| { requestId: string; ok: false; error: string };
 export const NOTIFICATION_KEY_PATTERN = /^[A-Za-z0-9._-]{1,240}:[1-9][0-9]{0,6}$/;
 

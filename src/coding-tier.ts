@@ -7,6 +7,7 @@ export const CODING_TIER_SECTION = "coding_tier";
 export interface CodingTierRuntimeConfig {
 	prompt: string;
 	controller?: MultiAgentSettings["controller"];
+	routes?: import("./agent-types.ts").ModelRouting;
 }
 
 /**

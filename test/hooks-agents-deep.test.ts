@@ -203,14 +203,24 @@ test("permission-extension enforces PreToolUse updatedInput recheck, PermissionR
 		delete process.env.PI_DESKTOP_CONNECTION_TEST;
 		delete process.env.PI_DESKTOP_CHILD;
 
-		const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown>>();
-		permissions({
-			registerTool() {},
-			registerProvider() {},
-			on(name: string, fn: (event: unknown, ctx: unknown) => Promise<unknown>) {
-				handlers.set(name, fn);
-			},
-		} as unknown as ExtensionAPI);
+		function registerPermissions() {
+			type Handler = (event: unknown, ctx: unknown) => unknown;
+			const handlers = new Map<string, Handler>();
+			permissions({
+				registerTool() {},
+				registerProvider() {},
+				on(name: string, fn: Handler) {
+					// Pi dispatches lifecycle events to all registered listeners in order.
+					const previous = handlers.get(name);
+					handlers.set(name, previous ? async (event, ctx) => {
+						const result = await previous(event, ctx);
+						return (await fn(event, ctx)) ?? result;
+					} : fn);
+				},
+			} as unknown as ExtensionAPI);
+			return handlers;
+		}
+		const handlers = registerPermissions();
 
 		// 1. updatedInput mutating into a denied .env path MUST be blocked on re-evaluation
 		const toolCall = handlers.get("tool_call")!;
@@ -270,14 +280,7 @@ test("permission-extension enforces PreToolUse updatedInput recheck, PermissionR
 
 		// 7. PI_DESKTOP_MAX_TURNS terminates tool calls after turn limit
 		process.env.PI_DESKTOP_MAX_TURNS = "1";
-		const limitedHandlers = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown>>();
-		permissions({
-			registerTool() {},
-			registerProvider() {},
-			on(name: string, fn: (event: unknown, ctx: unknown) => Promise<unknown>) {
-				limitedHandlers.set(name, fn);
-			},
-		} as unknown as ExtensionAPI);
+		const limitedHandlers = registerPermissions();
 		await limitedHandlers.get("before_agent_start")!({}, {});
 		await limitedHandlers.get("turn_start")!({}, {});
 		const turn1Tool = await limitedHandlers.get("tool_call")!(

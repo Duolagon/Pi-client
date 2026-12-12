@@ -124,7 +124,8 @@ test("path globs distinguish single-segment wildcards from recursive patterns", 
 test("Pi native @, file URL and filename fallback normalization cannot hide external targets", async () => {
 	const f = await fixture();
 	try {
-		for (const path of ["@../outside/secret.txt", pathToFileURL(join(f.outside, "secret.txt")).href]) {
+		await symlink(f.root, join(f.project, "@.."));
+		for (const path of ["../outside/secret.txt", "@../outside/secret.txt", pathToFileURL(join(f.outside, "secret.txt")).href]) {
 			assert.equal((await evaluatePermission(f.policy(), { toolName: "read", input: { path } })).action, "ask");
 			const denied = f.policy({ mode: "auto", rules: [f.rule({ tool: "write", action: "deny", path: join(f.outside, "**") })] });
 			assert.equal((await evaluatePermission(denied, { toolName: "write", input: { path } })).action, "deny");

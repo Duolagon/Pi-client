@@ -1,23 +1,17 @@
 import type { StreamFn } from "@earendil-works/pi-agent-core";
 import {
 	compact, generateBranchSummary, SettingsManager,
-	type ExtensionAPI, type ExtensionContext, type SessionBeforeCompactEvent, type SessionManager,
+	type ExtensionAPI, type ExtensionContext, type SessionBeforeCompactEvent,
 } from "@earendil-works/pi-coding-agent";
 import type { SpendingGuard } from "./model-spending.ts";
 import { BRANCH_USAGE, SUMMARY_USAGE } from "./model-usage.ts";
 
 class SummaryStop extends Error {}
 
-/**
- * Pi 1.5.2 hands extensions its SessionManager typed as a read-only view.
- * Use the native appendUsage method only, so SDK stats, the active budget
- * and the on-disk transcript all see the same receipts. Refuse to spend
- * when an engine upgrade no longer exposes this capability.
- */
-function summaryRequests(ctx: ExtensionContext, guard: SpendingGuard, signal: AbortSignal, kind: typeof SUMMARY_USAGE | typeof BRANCH_USAGE) {
-	const manager = ctx.sessionManager as Partial<Pick<SessionManager, "appendUsage">>;
-	const append = manager.appendUsage?.bind(manager);
-	if (!append) throw new SummaryStop("当前引擎无法记录摘要用量，已暂停生成摘要。");
+function summaryRequests(pi: ExtensionAPI, ctx: ExtensionContext, guard: SpendingGuard, signal: AbortSignal, kind: typeof SUMMARY_USAGE | typeof BRANCH_USAGE) {
+	const manager = ctx.sessionManager;
+	if (typeof pi.appendUsage !== "function" || typeof manager.getLeafEntry !== "function")
+		throw new SummaryStop("当前引擎无法记录摘要用量，已暂停生成摘要。");
 	const model = ctx.model;
 	if (!model) throw new SummaryStop("请先选择用于生成摘要的模型。");
 	const settings = SettingsManager.create(ctx.cwd, process.env.PI_CODING_AGENT_DIR, { projectTrusted: ctx.isProjectTrusted() });
@@ -42,7 +36,14 @@ function summaryRequests(ctx: ExtensionContext, guard: SpendingGuard, signal: Ab
 		const usage = message.usage;
 		if (usage && (usage.input || usage.output || usage.cacheRead || usage.cacheWrite || usage.cost?.total)) {
 			try {
-				const entry = append(kind, message.provider, message.responseModel ?? message.model, usage);
+				// appendUsage is synchronous but returns void. Use the actual native ID for
+				// both the permit receipt and entry_appended, whichever arrives first.
+				const previous = manager.getLeafId();
+				const modelId = message.responseModel ?? message.model;
+				pi.appendUsage({ kind, provider: message.provider, model: modelId, usage });
+				const entry = manager.getLeafEntry();
+				if (entry?.type !== "usage" || entry.id === previous || entry.kind !== kind ||
+					entry.provider !== message.provider || entry.model !== modelId) throw new SummaryStop();
 				if (usage.cost?.total) await guard.recordSummary?.(entry.id, usage.cost.total);
 			} catch {
 				throw new SummaryStop("摘要用量未能保存，已停止后续请求。请检查会话目录。");
@@ -88,7 +89,7 @@ export function registerSummaryRequests(
 		if (ephemeral) return { cancel: true };
 		try {
 			if (!await allowCompaction(event)) return { cancel: true };
-			const { model, thinkingLevel, streamFn, retry } = summaryRequests(ctx, guard, event.signal, SUMMARY_USAGE);
+			const { model, thinkingLevel, streamFn, retry } = summaryRequests(pi, ctx, guard, event.signal, SUMMARY_USAGE);
 			restoreFileLists(event);
 			const result = await compact(event.preparation, model, undefined, undefined, event.customInstructions,
 				event.signal, thinkingLevel, streamFn, undefined, retry);
@@ -103,7 +104,7 @@ export function registerSummaryRequests(
 		if (!preparation.userWantsSummary || !preparation.entriesToSummarize.length) return;
 		if (ephemeral) return { cancel: true };
 		try {
-			const { settings, ...request } = summaryRequests(ctx, guard, signal, BRANCH_USAGE);
+			const { settings, ...request } = summaryRequests(pi, ctx, guard, signal, BRANCH_USAGE);
 			const result = await generateBranchSummary(preparation.entriesToSummarize, {
 				...request,
 				reserveTokens: settings.getBranchSummarySettings().reserveTokens,

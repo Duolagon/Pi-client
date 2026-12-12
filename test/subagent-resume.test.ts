@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { DesktopService, type ServiceOptions } from "../src/backend.ts";
+import { sessionUsage } from "../src/session-usage.ts";
 import type { CronService } from "../src/cron-service.ts";
 import type { CronJobRecord } from "../src/cron-types.ts";
 import type { DesktopTask, Message, Snapshot } from "../src/shared.ts";
@@ -203,6 +204,7 @@ test("the root budget retains silent child turns across restart and counts a rep
 				(!notifyParent || t.notifiedTurn === turn), `metered turn ${turn} finished`);
 			const expected = 5 - 0.25 * (turn - 1);
 			await until(remaining, amount => amount === expected, `remaining root budget ${expected}`);
+			assert.equal(sessionUsage(await current.snapshot()).cost, 5 - expected);
 			// At turn 2 the stored task still has the legacy shape (no earlier silent cost).
 			// At turn 3 it has both a prior total and current stats.
 			if (turn === 2 || turn === 3) {
@@ -210,9 +212,32 @@ test("the root budget retains silent child turns across restart and counts a rep
 				current = new DesktopService({ ...data.options, initialProject: undefined });
 				await current.initialize();
 				assert.equal(await remaining(), expected);
+				assert.equal(sessionUsage(await current.snapshot()).cost, 5 - expected);
 			}
 		}
 		assert.deepEqual(notifications(await current.snapshot(), task.id).map(n => n.turn), [4]);
+		// The fixture meters each response to this prompt: two parent replies and one child.
+		await say(current, "PARENT_SEND memo fg CHILD_RECALL_METERED", "PARENT_SENT");
+		await until(remaining, amount => amount === 3.25, "foreground tool result transferred");
+		const latest = await current.snapshot();
+		assert.equal(latest.stats?.cost, 1, "parent replies plus background turn 4 and foreground turn 6");
+		assert.equal(latest.pendingTaskUsage?.cost, 0.75, "only turns 2, 3 and 5 remain silent");
+		assert.equal(sessionUsage(latest).cost, 1.75);
+		// Simulate a crash after the native tool result was durable but before
+		// the host saved the matching acknowledgement.
+		await current.close();
+		const file = join(data.fixture.dataDir, "desktop.json");
+		const stored = JSON.parse(await readFile(file, "utf8"));
+		const stale = stored.tasks.find((item: DesktopTask) => item.id === task.id);
+		assert.equal(stale.notifiedTurn, 6);
+		stale.notifiedTurn = 4;
+		stale.pendingUsageCallId = stale.turnCalls.at(-1);
+		await writeFile(file, JSON.stringify(stored));
+		current = new DesktopService({ ...data.options, initialProject: undefined });
+		await current.initialize();
+		assert.equal((await child(current, "memo")).notifiedTurn, 6);
+		assert.equal(sessionUsage(await current.snapshot()).cost, 1.75);
+		assert.equal(await remaining(), 3.25);
 	} finally { await current.close(); await data.fixture.cleanup(); }
 });
 

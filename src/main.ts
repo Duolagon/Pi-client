@@ -333,9 +333,11 @@ function command(value: unknown): Command {
 		case "set_auto_retry":
 			if (typeof record.enabled !== "boolean") throw new Error("选项无效。");
 			break;
+		case "abort_retry":
+			if (record.waitId !== undefined) string(record.waitId, "重试标识", 64);
+			break;
 		case "abort":
 		case "abort_bash":
-		case "abort_retry":
 		case "clear_queue":
 		case "get_state":
 		case "get_messages":
@@ -451,7 +453,8 @@ function installHandlers() {
 	});
 	handle("pi:goal:stop", (id) => service.stopGoal(string(id, "会话 ID", 200)));
 	handle("pi:command", (input, id) => service.command(command(input), id === undefined ? undefined : string(id, "会话 ID", 200)));
-	handle("pi:send-prompt", (id, input, streamingBehavior) => {
+	handle("pi:prompt-status", (id, requestId) => service.promptStatus(string(id, "会话 ID", 200), string(requestId, "请求 ID", 80)));
+	handle("pi:send-prompt", (id, input, streamingBehavior, requestId) => {
 		const draft = object(input);
 		if (streamingBehavior !== undefined && streamingBehavior !== "steer" && streamingBehavior !== "followUp")
 			throw new Error("排队模式无效。");
@@ -471,9 +474,19 @@ function installHandlers() {
 			}
 			return { name, text: string(attachment.text, "附件内容", 1024 * 1024) };
 		});
-		return service.sendComposerPrompt(string(id, "会话 ID", 200), { text: string(draft.text, "消息", maximumPromptLength), attachments }, streamingBehavior);
+		return service.sendComposerPrompt(string(id, "会话 ID", 200), { text: string(draft.text, "消息", maximumPromptLength), attachments }, streamingBehavior,
+			requestId === undefined ? undefined : string(requestId, "请求 ID", 80));
 	});
 	handle("pi:queue-action", (id, action) => {
+		if (typeof action === "object" && action) {
+			const request = object(action);
+			const itemId = string(request.id, "指令 ID", 80);
+			const owner = string(id, "会话 ID", 200);
+			if (request.action === "edit") return service.actOnQueue(owner, { id: itemId, action: "edit", text: string(request.text, "消息", maximumPromptLength) });
+			if (request.action === "withdraw" || request.action === "up" || request.action === "down")
+				return service.actOnQueue(owner, { id: itemId, action: request.action });
+			throw new Error("队列操作无效。");
+		}
 		if (action !== "withdraw" && action !== "send") throw new Error("队列操作无效。");
 		return service.actOnQueue(string(id, "会话 ID", 200), action);
 	});
@@ -579,6 +592,7 @@ function installHandlers() {
 		)
 			throw new Error("前台子 Agent 等待时长格式错误。");
 		if (settings.modelRouting !== undefined) parseModelRoutingUpdate(settings.modelRouting);
+		if (settings.autoRoute !== undefined && typeof settings.autoRoute !== "boolean") throw new Error("智能路由开关格式错误。");
 		if (settings.multiAgent !== undefined && settings.multiAgent !== null) parseMultiAgentSettings(settings.multiAgent);
 		if (settings.fallbackModel !== undefined) parseFallbackModelUpdate(settings.fallbackModel);
 		if (settings.proxy !== undefined) string(settings.proxy, "代理地址", 2048);

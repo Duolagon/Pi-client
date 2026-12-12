@@ -434,6 +434,19 @@ test("a failed fork into a new worktree removes the worktree after SubagentStart
 	}
 });
 
+test("silent task counters persist independently of an optional token display", () => {
+	const counters = { input: 32, output: 8, cacheRead: 0, cacheWrite: 0, total: 40 };
+	const { tasks, dropped } = sanitizeStoredTasks([
+		child("first", "/project", { turn: 3, priorSilentCostUsd: 0.25, priorSilentTokens: counters, pendingUsageCallId: "send-call" }),
+		child("second", "/project", { turn: 2, priorSilentCostUsd: 0.15, priorSilentTokens: { ...counters, total: -1 } }),
+	], new Set(["parent", "first", "second"]), {});
+	assert.equal(dropped.length, 0);
+	assert.deepEqual(tasks[0].priorSilentTokens, counters);
+	assert.equal(tasks[0].pendingUsageCallId, "send-call");
+	assert.equal(tasks[1].priorSilentTokens, undefined);
+	assert.equal(tasks[1].priorSilentCostUsd, 0.15);
+});
+
 test("outbox fields are validated and legacy finished records count as already delivered", () => {
 	const conversations = new Set(["parent", "legacy-done", "legacy-running", "pending", "delivered", "bad-turn", "bad-notified", "bad-suppressed", "future-notified"]);
 	const project = "/project";

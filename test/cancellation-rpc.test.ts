@@ -6,12 +6,13 @@ import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { DesktopService } from "../src/backend.ts";
+import { DesktopService, type ServiceOptions } from "../src/backend.ts";
+import { sessionUsage } from "../src/session-usage.ts";
 import { buildSubagentPanelState } from "../src/renderer/subagent-panel-state.ts";
 import { createCoreFixture } from "./fixtures/core-fixture.ts";
 
 /** Count requests at the HTTP boundary. A parent notification is a separate run. */
-async function setup(t: TestContext, budget?: { maxCostUsd: number; writePromptTokens: number }) {
+async function setup(t: TestContext, budget?: { maxCostUsd: number; writePromptTokens: number; foreground?: boolean }) {
 	const fixture = await createCoreFixture();
 	let calls = 0;
 	let parentCalls = 0;
@@ -23,7 +24,11 @@ async function setup(t: TestContext, budget?: { maxCostUsd: number; writePromptT
 		const child = JSON.stringify(user ?? "").includes("local-cancel-probe") && !body.includes("<task-notification");
 		if (child) calls++;
 		else parentCalls++;
-		const step = !child ? undefined : calls === 1 ? ["read", { path: "seed.txt" }]
+		const delegate = budget?.foreground && parentCalls === 1 ? ["Agent", {
+			prompt: "local-cancel-probe", description: "Foreground probe", subagent_type: "general-purpose",
+			isolation: "worktree", run_in_background: false,
+		}] : undefined;
+		const step = !child ? delegate : calls === 1 ? ["read", { path: "seed.txt" }]
 			: calls === 2 ? ["write", { path: "unexpected.txt", content: "synthetic" }] : undefined;
 		const delta = step ? { tool_calls: [{ index: 0, id: "local-" + calls, type: "function",
 			function: { name: step[0], arguments: JSON.stringify(step[1]) } }] } : { content: "finished" };
@@ -57,13 +62,21 @@ async function setup(t: TestContext, budget?: { maxCostUsd: number; writePromptT
 	await git("init", "-q");
 	await git("add", "--", "seed.txt");
 	await git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "Fixture");
-	const service = host = new DesktopService({
+	const options: ServiceOptions = {
 		dataDir: fixture.dataDir, initialProject: fixture.project, executable: process.execPath, entry: fixture.entry,
 		permissionExtension: resolve(import.meta.dirname, "../src/permission-extension.ts"),
+		...(budget?.foreground ? { toolControlExtension: resolve(import.meta.dirname, "../src/tool-control-extension.ts") } : {}),
 		env: { ...fixture.env, HOME: fixture.root },
 		providerBaseUrls: { deepseek: origin }, balanceOrigin: origin,
 		encrypt: value => Buffer.from(value).toString("base64"), decrypt: value => Buffer.from(value, "base64").toString(),
-	});
+	};
+	const service = host = new DesktopService(options);
+	const restart = async () => {
+		await host!.close();
+		host = new DesktopService({ ...options, initialProject: undefined });
+		await host.initialize();
+		return host;
+	};
 	await service.initialize();
 	const { active } = await service.saveSettings({
 		permission: "ask", theme: "light", provider: "deepseek", apiKey: "fixture-only", maxCostUsd: budget?.maxCostUsd,
@@ -72,17 +85,114 @@ async function setup(t: TestContext, budget?: { maxCostUsd: number; writePromptT
 	await service.setWerewolfEnabled(active.id, false);
 	const approval = Promise.withResolvers<void>();
 	const unsubscribe = service.subscribe(({ conversationId, event }) => {
+		if (budget?.foreground && conversationId === active.id && event.type === "extension_ui_request" && event.method === "confirm")
+			void service.respond({ type: "extension_ui_response", id: event.id, confirmed: true }, conversationId);
 		if (conversationId !== active.id && event.type === "extension_ui_request" && event.method === "confirm") {
 			unsubscribe();
 			approval.resolve();
 		}
 	});
+	if (budget?.foreground) {
+		await service.command({ type: "prompt", message: "Start a foreground agent." }, active.id);
+		await approval.promise;
+		const [task] = await service.listTasks();
+		return { service, task, parent: active.id, calls: () => calls, parentCalls: () => parentCalls, approval: approval.promise, restart };
+	}
 	const task = await service.startTask({ message: "local-cancel-probe", isolation: "worktree" }, {
 		parentConversationId: active.id, parentToolCallId: "local-call", subagentType: "general-purpose",
 		delegationDepth: 1, readOnly: false, runInBackground: true,
 	});
-	return { service, task, parent: active.id, calls: () => calls, parentCalls: () => parentCalls, approval: approval.promise };
+	return { service, task, parent: active.id, calls: () => calls, parentCalls: () => parentCalls, approval: approval.promise, restart };
 }
+
+for (const stop of ["parent", "child"] as const) {
+	test("foreground approval keeps a single charge through stop and restart: " + stop, { timeout: 30000 }, async t => {
+		const { service, task, parent, calls, parentCalls, restart } = await setup(t, {
+			maxCostUsd: 0.01, writePromptTokens: 40_000, foreground: true,
+		});
+		assert.equal(task.status, "waiting_for_input");
+		assert.equal(task.runInBackground, false);
+		const before = await service.snapshot();
+		const spent = (await service.usageStats()).totals.cost;
+		assert.ok(spent > 0.01);
+		assert.equal(before.pendingTaskUsage?.cost, task.stats?.cost);
+		assert.equal(before.pendingTaskUsage?.tokens.total, 40_025);
+		assert.equal(sessionUsage(before).cost, spent);
+		assert.equal(sessionUsage(before).tokens.total, 40_043);
+		if (stop === "parent") await service.command({ type: "abort" }, parent);
+		else await service.cancelTask(task.id);
+		// Cancelling just the child leaves the parent waiting for its native tool result.
+		for (let n = 0; n < 200; n++) {
+			const [latest] = await service.listTasks();
+			if (latest.status === "cancelled" && !(await service.snapshot()).state?.isStreaming) break;
+			await delay(25);
+		}
+		const [cancelled] = await service.listTasks();
+		assert.equal(cancelled.stopReason, stop === "parent" ? "parent_abort" : "user_stop");
+		const check = async (current: DesktopService) => {
+			const after = await current.snapshot();
+			assert.equal(after.pendingTaskUsage?.cost, stop === "parent" ? task.stats?.cost : undefined);
+			assert.equal(after.stats?.cost, stop === "parent" ? before.stats?.cost : spent);
+			assert.equal(sessionUsage(after).cost, spent);
+			assert.equal(sessionUsage(after).tokens.total, 40_043);
+			await assert.rejects(current.askBtw("side after stop", parent), /费用额度/);
+			assert.equal(calls(), 2);
+			assert.equal(parentCalls(), 1, "the guard must prevent another HTTP call");
+		};
+		await check(service);
+		const reopened = await restart();
+		await check(reopened);
+		const reply = await reopened.command({ type: "prompt", message: "main after restart" }, parent);
+		assert.equal((reply as { disposition: string }).disposition, "handled");
+		assert.equal(parentCalls(), 1);
+	});
+}
+
+test("restarting during a foreground approval retains usage after a silent resume", { timeout: 30000 }, async t => {
+	const { service, task, parent, parentCalls, restart } = await setup(t, {
+		maxCostUsd: 0.01, writePromptTokens: 40_000, foreground: true,
+	});
+	const before = sessionUsage(await service.snapshot());
+	const reopened = await restart();
+	assert.equal(sessionUsage(await reopened.snapshot()).cost, before.cost);
+	await assert.rejects(reopened.askBtw("side after interruption", parent), /费用额度/);
+	assert.equal(parentCalls(), 1);
+	await reopened.saveSettings({ permission: "ask", theme: "light", provider: "deepseek", maxCostUsd: 0.1 });
+	await reopened.sendToTask({ taskId: task.id, message: "continue local-cancel-probe", notifyParent: false });
+	for (let n = 0; n < 300; n++) {
+		if ((await reopened.listTasks())[0].status === "completed") break;
+		await delay(25);
+	}
+	const [resumed] = await reopened.listTasks();
+	assert.equal(resumed.status, "completed");
+	assert.equal(resumed.turn, 2);
+	assert.equal(resumed.priorSilentCostUsd, task.stats?.cost);
+	assert.deepEqual(resumed.priorSilentTokens, task.stats?.tokens);
+	const again = await restart();
+	const restored = sessionUsage(await again.snapshot());
+	assert.ok(Math.abs(restored.cost - before.cost - resumed.stats!.cost) < 1e-12);
+	assert.equal(restored.tokens.total, before.tokens.total + resumed.stats!.tokens.total);
+	assert.equal(parentCalls(), 1, "a silent turn must not wake the stopped parent");
+});
+
+test("a foreground tool handoff just below the cap lets the parent finish without a double deduction", { timeout: 30000 }, async t => {
+	const { service, task, parentCalls } = await setup(t, {
+		maxCostUsd: 0.01, writePromptTokens: 30_000, foreground: true,
+	});
+	const before = await service.snapshot();
+	assert.ok(before.pendingTaskUsage!.cost > 0.008 && sessionUsage(before).cost < 0.01);
+	const settled = Promise.withResolvers<void>();
+	service.subscribe(({ conversationId, event }) => {
+		if (conversationId === before.active!.id && event.type === "agent_settled") settled.resolve();
+	});
+	await service.cancelTask(task.id);
+	await settled.promise;
+	const after = await service.snapshot();
+	assert.equal(parentCalls(), 2, "the parent should receive the delivered result and complete its response");
+	assert.equal(after.pendingTaskUsage, undefined);
+	assert.ok(sessionUsage(after).cost > sessionUsage(before).cost && sessionUsage(after).cost < 0.01);
+	assert.equal(sessionUsage(after).tokens.total, 30_061);
+});
 
 for (const path of ["side", "main", "below"] as const) {
 	test("pending approval charges child receipts to the parent budget: " + path, { timeout: 30000 }, async t => {
@@ -92,8 +202,10 @@ for (const path of ["side", "main", "below"] as const) {
 		});
 		await approval;
 		assert.equal(calls(), 2);
-		assert.equal((await service.snapshot()).childApprovals?.length, 1);
+		const snapshot = await service.snapshot();
+		assert.equal(snapshot.childApprovals?.length, 1);
 		const spent = (await service.usageStats()).totals.cost;
+		assert.equal(sessionUsage(snapshot).cost, spent);
 		assert.ok(spent > 0.008, "the receipt exceeds the initial child reservation");
 		assert.equal(spent > maxCostUsd, path !== "below");
 		const pending = (await service.listTasks()).find(item => item.id === task.id);
@@ -132,6 +244,9 @@ test("pending approval accounts for summary and cache receipts once per native e
 	};
 	const runtime = host.runtimes.get(task.conversationId)!;
 	const direct = runtime.progress.cost;
+	const waiting = await service.snapshot();
+	assert.ok(waiting.reservedCostUsd && waiting.reservedCostUsd > 0);
+	assert.equal(sessionUsage(waiting).cost, direct, "an unused reservation is not a bill");
 	const append = (id: string, total: number) => host.onEvent(runtime, {
 		type: "entry_appended", entry: { id, type: "usage", usage: { cost: { total } } },
 	});
@@ -140,6 +255,7 @@ test("pending approval accounts for summary and cache receipts once per native e
 	append("summary", 0.006);
 	assert.ok(Math.abs(runtime.progress.cost - direct - 0.006) < 1e-12);
 	append("cache", 0.004);
+	assert.equal((await service.snapshot()).reservedCostUsd, undefined, "measured receipts have replaced the hold");
 	const stop = await host.sessionPermit(runtime, { at: "request", spent: direct, anticipated: 0 });
 	assert.equal(stop?.customType, "desktop_max_cost", "a lagging caller snapshot cannot bypass its own receipt");
 	await assert.rejects(service.askBtw("side after cache receipt", parent), /费用额度/);

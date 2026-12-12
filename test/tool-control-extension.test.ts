@@ -30,11 +30,10 @@ async function fixture(extra: Record<string, string> = {}) {
 	const all: ToolInfo[] = [tool("read"), tool("bash"), tool("edit"), tool("write"), tool("grep"), tool("mcp__docs__read", "codemode", "builtin:mcp"), tool("custom", "deferred", "/extensions/custom.ts")];
 	let active = ["read", "bash", "edit", "write"];
 	const sent: unknown[] = [];
-	const entries: Array<{ type: string; customType: string; data: unknown }> = [];
+	const entries: Array<{ type: string; customType?: string; data?: unknown; kind?: string; note?: string }> = [];
 	const session = { idle: true };
 	const usages: unknown[][] = [];
-	// The pinned Pi's session manager; usage entries are what getSessionStats sums.
-	const sessionManager = { getEntries: () => entries, appendUsage: (...args: unknown[]) => { usages.push(args); } };
+	const sessionManager = { getEntries: () => entries };
 	Object.assign(process.env, env);
 	try {
 		toolControl({
@@ -48,6 +47,10 @@ async function fixture(extra: Record<string, string> = {}) {
 			getAllTools() { return all; }, getActiveTools() { return active; }, setActiveTools(names: string[]) { active = names; },
 			sendMessage(message: unknown, options: unknown) { sent.push({ message, options }); },
 			appendEntry(customType: string, data: unknown) { entries.push({ type: "custom", customType, data }); },
+			appendUsage({ kind, provider, model, usage, note }: Parameters<ExtensionAPI["appendUsage"]>[0]) {
+				usages.push([kind, provider, model, usage, note]);
+				entries.push({ type: "usage", kind, note });
+			},
 		} as unknown as ExtensionAPI);
 	} finally {
 		for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
@@ -197,6 +200,10 @@ test("a delivered background result counts the child's usage into the parent ses
 			usage: { provider: "fixture", model: "child-model", usage } };
 		assert.ok((await item.request("notify", notice)).ok);
 		assert.deepEqual(item.usages, [["subagent", "fixture", "child-model", usage, "background agent child:1"]]);
+		assert.deepEqual(item.entries.map(entry => entry.type), ["usage", "custom"]);
+		item.entries.pop(); // Crash between appending the receipt and acknowledging delivery.
+		assert.equal((await item.request("notify", notice)).delivery, "sent");
+		assert.equal(item.usages.length, 1);
 		assert.ok((await item.request("notify", notice)).ok, "a replay is a duplicate");
 		assert.equal(item.usages.length, 1);
 		// A queued result is counted when the run that takes it starts, not when it is queued.
@@ -206,6 +213,12 @@ test("a delivered background result counts the child's usage into the parent ses
 		await item.handlers.get("before_agent_start")!({}, { sessionManager: item.sessionManager });
 		assert.equal(item.usages.length, 2);
 		assert.equal(item.usages[1][4], "background agent child:2");
+		// The process exited after writing the usage but before saving the message or ACK.
+		item.entries.pop();
+		const replay = await item.request("notify", queued);
+		assert.ok(replay.ok && replay.delivery === "queued" && replay.usageRecorded);
+		await item.handlers.get("before_agent_start")!({}, { sessionManager: item.sessionManager });
+		assert.equal(item.usages.length, 2, "a pending message with a persisted receipt must not charge twice");
 		// Usage is validated like any other host input.
 		for (const invalid of [
 			{ ...notice, key: "child:3", usage: { provider: "fixture", model: "m", usage: { ...usage, totalTokens: -1 } } },

@@ -17,9 +17,11 @@ import type { ConnectionMode, ConnectionProtocol, Provider } from "./shared.ts";
 import { connectionDefaults, connectionMode } from "./model-connections.ts";
 import { providerModels } from "./provider-presets.ts";
 import { registerSpendingGuard } from "./model-spending.ts";
+import { registerProviderMetrics } from "./provider-metrics.ts";
+import { createTurnRouter } from "./turn-router.ts";
 import { registerSummaryRequests } from "./summary-requests.ts";
 export { sessionCost } from "./model-usage.ts";
-import { evaluatePermission, loadRuntimePermissionPolicy, observedWorkspaceReadPath, redactSearchOutput } from "./permission-policy.ts";
+import { evaluatePermission, loadRuntimePermissionPolicy, observedWorkspaceReadPath, preserveLiteralToolPath, redactSearchOutput } from "./permission-policy.ts";
 import { piWorkerReadTools, piWorkerWriteTools, type RuntimePermissionPolicy } from "./permission-types.ts";
 import { isStatusOnlyRequest } from "./remote-operation.ts";
 import { formatWebSearchResults, injectDeepSeekBuiltinSearch, isDeepSeekModel, searchWithDeepSeekApi } from "./web-search.ts";
@@ -409,6 +411,7 @@ function verificationExit(value: unknown): value is number {
 const verificationWrites = new Set(["edit", "write", "NotebookEdit"]);
 
 export default function permissions(pi: ExtensionAPI) {
+	const turnRouter = createTurnRouter(pi);
 	// This JSON is supplied by the desktop host, separate from the user's Pi files.
 	const connections = JSON.parse(secretEnv("PI_DESKTOP_CONNECTIONS") ?? "{}") as Partial<Record<Provider, Connection>>;
 	const connectionTest = process.env.PI_DESKTOP_CONNECTION_TEST === "1";
@@ -639,14 +642,15 @@ export default function permissions(pi: ExtensionAPI) {
 				},
 			});
 			pi.on("before_provider_request", async (event, ctx) => {
-				if (!isDeepSeekModel(ctx.model as { provider?: string; id?: string; baseUrl?: string } | undefined)) return undefined;
+				const model = turnRouter.physical(ctx.model);
+				if (!isDeepSeekModel(model)) return undefined;
 				try {
 					const policy = await loadRuntimePermissionPolicy();
 					if (policy.disabledTools.includes("WebSearch")) return undefined;
 				} catch {
 					// If policy file isn't readable, proceed cleanly.
 				}
-				return injectDeepSeekBuiltinSearch(event.payload, ctx.model?.api);
+				return injectDeepSeekBuiltinSearch(event.payload, model?.api);
 			});
 		}
 		pi.registerTool({
@@ -1035,7 +1039,9 @@ export default function permissions(pi: ExtensionAPI) {
 		ephemeral: testingConnection,
 		connectionTest,
 		target: provider => connections[provider as Provider]?.balance,
+		physicalModel: turnRouter.physical,
 	});
+	if (!testingConnection) registerProviderMetrics(pi);
 	const supportsEscalation = !testingConnection && !isChild;
 	const escalationFile = supportsEscalation ? process.env.PI_DESKTOP_ESCALATION_FILE : undefined;
 	const escalations = supportsEscalation ? escalationModels(process.env.PI_DESKTOP_ESCALATION_MODEL) : [];
@@ -1075,16 +1081,21 @@ export default function permissions(pi: ExtensionAPI) {
 				ctx.abort();
 			}
 		}
-	});
+	}, supportsEscalation ? (routes, prompt, images, ctx) =>
+		turnRouter.activate(routes, prompt, images, ctx, switchTemporarily) : undefined);
 	if (fallback || escalationFile || escalations.length || codingTierFile) {
 		pi.on("agent_settled", async (_event, ctx) => {
 			const prior = temporaryModel;
 			temporaryModel = undefined;
-			if (!prior || !sameModel(ctx.model, prior.target)) return;
+			if (!prior || !sameModel(ctx.model, prior.target)) {
+				turnRouter.clear();
+				return;
+			}
 			const origin = ctx.modelRegistry.find(prior.origin.provider, prior.origin.id);
 			if (origin && (sameModel(ctx.model, origin) || await pi.setModel(origin).catch(() => false))) {
 				if (prior.thinking !== undefined) pi.setThinkingLevel(prior.thinking);
 				if (prior.target.provider === CODEX_CONTROLLER && origin.provider !== CODEX_CONTROLLER) pi.unregisterProvider(CODEX_CONTROLLER);
+				turnRouter.clear();
 			}
 		});
 	}
@@ -1112,7 +1123,7 @@ export default function permissions(pi: ExtensionAPI) {
 		const tryEscalation = async (ctx: ExtensionContext) => {
 			if (escalatedThisRun || !editedThisRun || consecutiveVerifyFailures < 2 ||
 				(maxTurns > 0 && turnCount >= maxTurns) || ctx.signal?.aborted) return;
-			const current = ctx.model;
+			const current = turnRouter.physical(ctx.model);
 			if (!current) return;
 			const configured = escalationFile ? escalationModels(await readFile(escalationFile, "utf8").catch(() => "")) : escalations;
 			if (ctx.signal?.aborted) return;
@@ -1198,7 +1209,7 @@ export default function permissions(pi: ExtensionAPI) {
 			if (maxTurns > 0 && turnCount >= maxTurns) return;
 			const reason = fallbackReason(lastError);
 			if (!reason) return;
-			const current = ctx.model;
+			const current = turnRouter.physical(ctx.model);
 			if (!current || (current.provider === fallback.provider && current.id === fallback.id)) return;
 			const recent = event.context.contextMessages.slice(-4) as Array<{ role?: string; customType?: string }>;
 			if (recent.some((m) => m.role === "custom" && (m.customType === "desktop_max_cost" || m.customType === "desktop_min_balance")))
@@ -1372,6 +1383,14 @@ export default function permissions(pi: ExtensionAPI) {
 				if (latestRules) return latestRules;
 			}
 			if (ctx?.signal?.aborted) return { block: true, reason: "任务已取消。" };
+			// A Codemode script can dispatch billed models.* calls after a long approval.
+			// Pi exposes one boundary per script and one aggregate model receipt at its end.
+			if (event.toolName === "codemode") {
+				const stop = await spending(ctx, "request");
+				if (stop) return { block: true, reason: stop.content };
+			}
+			// Apply after PreToolUse / PermissionRequest have supplied their final inputs.
+			preserveLiteralToolPath(event.toolName, event.input as Record<string, unknown>);
 			const sandboxProfile = process.env.PI_DESKTOP_SANDBOX_PROFILE;
 			if (sandboxProfile && event.toolName === "bash" && typeof (event.input as { command?: unknown })?.command === "string") {
 				const bashInput = event.input as { command: string };
@@ -1511,6 +1530,7 @@ export function registerCodingTier(
 	pi: Pick<ExtensionAPI, "on">,
 	file: string | undefined,
 	applyController?: (controller: NonNullable<CodingTierRuntimeConfig["controller"]>, ctx: ExtensionContext) => Promise<void>,
+	applyRouter?: (routes: NonNullable<CodingTierRuntimeConfig["routes"]>, prompt: string, images: boolean, ctx: ExtensionContext) => Promise<void>,
 ): void {
 	if (!file) return;
 	pi.on("before_agent_start", async (event, ctx) => {
@@ -1524,6 +1544,8 @@ export function registerCodingTier(
 			else delete sections[CODING_TIER_SECTION];
 		}
 		if (config?.controller) await applyController?.(config.controller, ctx);
+		else if (config?.routes && event.messageType === "user")
+			await applyRouter?.(config.routes, event.prompt, Boolean(event.images?.length), ctx);
 	});
 }
 export function registerOutputStyle(pi: Pick<ExtensionAPI, "on">, file: string | undefined): void {

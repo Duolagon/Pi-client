@@ -97,12 +97,15 @@ export interface DesktopTask {
 	statsAtTurnStart?: TaskStatsBaseline;
 	/** Run number of this task; the first run is 1. A notification is keyed by (id, turn). */
 	turn: number;
-	/** Turn whose background result has been delivered to the parent session. */
+	/** Turn whose usage has been delivered by the foreground tool result or background notification. */
 	notifiedTurn?: number;
+	/** The foreground Agent or SendMessage call that still owes the parent this turn's usage. */
+	pendingUsageCallId?: string;
 	/** Earlier background turns still awaiting delivery to their parent. */
 	undelivered?: PendingTaskTurn[];
-	/** Total cost of earlier background turns whose usage was never sent to the parent. */
+	/** Earlier turns that will never report usage to the parent, including aborted foreground calls. */
 	priorSilentCostUsd?: number;
+	priorSilentTokens?: TaskRunStats["tokens"];
 	/**
 	 * The parent must not be notified about this turn: the parent model stopped the child
 	 * itself (`model_stop`) or the user stopped the parent (`parent_abort`).

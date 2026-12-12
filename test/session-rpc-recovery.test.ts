@@ -42,6 +42,10 @@ function fixture() {
 			conversations: [{ id: "chat", project: "fixture", sessionFile: "fixture.jsonl", sessionLeafId: "active-leaf" }],
 		},
 		runtimes: new Map([["chat", runtime]]),
+		costReservations: new Map([
+			["active-review", { owner: "chat", amount: 0.05 }],
+			["other-review", { owner: "other", amount: 0.25 }],
+		]),
 		projectAvailable: async () => true,
 		projectTrustState: async () => ({}),
 		auxiliaryCosts: async () => ({ btw: 0, commit: 0 }),
@@ -112,6 +116,7 @@ test("partial snapshot RPC failures preserve the transcript, replay cursor and a
 		assert.equal(partial.engineStatus, "ready");
 		assert.equal(partial.engineError, undefined);
 		assert.equal(partial.snapshotWarning, "metadata");
+		assert.equal(partial.reservedCostUsd, 0.05, "only this conversation's live hold survives partial metadata");
 		assert.equal(partial.eventSequence, 11);
 		assert.equal(partial.state?.isStreaming, true);
 		assert.equal(transcript(partial.messages, partial.liveTranscript).messages.length, 2);

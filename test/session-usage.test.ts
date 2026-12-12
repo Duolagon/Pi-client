@@ -29,6 +29,21 @@ test("native receipts are combined with distinct side, review and delegated ledg
 	assert.deepEqual(usage.tokens, { input: 60, output: 30, cacheRead: 24, cacheWrite: 6, total: 120 });
 });
 
+test("a child receipt transfers to native stats without retaining a stale auxiliary balance", () => {
+	const active = { id: "current" };
+	const root = { cost: 0.00352, tokens: sumTokens({ input: 100, output: 5 }) };
+	const child = { cost: 0.008591, tokens: sumTokens({ input: 250, output: 20 }) };
+	const event = { conversationId: active.id, costs: { btw: 0, commit: 0, delegated: 0.01, tokens: sumTokens({ input: 10 }) } };
+	const waiting = sessionUsage({ active, stats: root, pendingTaskUsage: child }, event);
+	const delivered = sessionUsage({ active, stats: { cost: root.cost + child.cost, tokens: sumTokens(root.tokens, child.tokens) } }, event);
+	assert.equal(waiting.cost, delivered.cost);
+	assert.equal(sessionDollars(waiting.cost), "$0.0221");
+	assert.equal(waiting.tokens.total, 385);
+	assert.deepEqual(waiting.tokens, delivered.tokens);
+	assert.deepEqual(waiting.pendingTaskUsage, child);
+	assert.equal(delivered.pendingTaskUsage, undefined);
+});
+
 test("token lifetime counters survive archive expiry without inflating daily totals", () => {
 	const usage = { input: 100, output: 1, cacheRead: 5, cacheWrite: 4, messages: 1, cost: 0.01 };
 	const ledger = new ReviewLedger([], {});

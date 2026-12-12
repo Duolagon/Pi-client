@@ -153,7 +153,9 @@ export class ToolOutputBudget {
 			await writeFile(join(directory, `${id}.txt`), data, { flag: "wx", mode: 0o600 });
 			await prune(directory, id).catch(() => {});
 			return { id, conversationId: this.conversationId, bytes: data.length,
-				partial: spill?.partial ?? (nativeSpill || bytes.length > maximumOutputBytes || Boolean((details as { truncation?: { truncated?: boolean } } | undefined)?.truncation?.truncated)) };
+				partial: spill?.partial ?? (nativeSpill || bytes.length > maximumOutputBytes ||
+					Boolean((details as { fullOutputError?: unknown } | undefined)?.fullOutputError) ||
+					Boolean((details as { truncation?: { truncated?: boolean } } | undefined)?.truncation?.truncated)) };
 		});
 		this.writes = stored.catch(() => {});
 		const reference = await stored.catch(() => undefined);

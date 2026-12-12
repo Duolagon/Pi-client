@@ -11,6 +11,7 @@ interface GuardOptions {
 	connectionTest: boolean;
 	ephemeral: boolean;
 	target(provider: string): unknown;
+	physicalModel?(model: ExtensionContext["model"]): ExtensionContext["model"];
 }
 
 export interface SpendingGuard {
@@ -65,7 +66,7 @@ export function registerSpendingGuard(pi: ExtensionAPI, options: GuardOptions): 
 	const pending = new Map<string, Promise<string | undefined>>();
 	let preflight: { provider: string; at: number; notice?: string } | undefined;
 	const checkBalance = async (ctx: ExtensionContext, at: Boundary) => {
-		const model = ctx.model;
+		const model = options.physicalModel?.(ctx.model) ?? ctx.model;
 		if (!hasFloor || !model?.provider.startsWith("desktop-")) return;
 		const provider = model.provider.slice(8);
 		const target = validBalanceTarget(options.target(provider));
@@ -101,16 +102,16 @@ export function registerSpendingGuard(pi: ExtensionAPI, options: GuardOptions): 
 	const check: SpendingGuard = async (ctx, at, anticipated = 0) => {
 		try {
 			const spent = hasCap ? sessionCost(ctx.sessionManager.getEntries()) : 0;
-			const cost = await checkCost(spent, anticipated);
-			if (cost) {
-				// Reaching a shared limit and completing a goal can coincide. Let the host
-				// classify the final receipt without making a new balance or model request.
-				if (permit && at === "settle") {
-					const stop = await permit({ at, spent, anticipated });
-					if (stop?.customType === "desktop_goal_cost" || stop?.customType === "desktop_cancelled") return stop;
-				}
-				return { customType: "desktop_max_cost", content: cost };
+			let cost = await checkCost(spent, anticipated);
+			if (cost && permit && at === "settle") {
+				// Let the host classify the final receipt. A foreground tool result can
+				// reach native stats just before the host publishes the updated cap.
+				const stop = await permit({ at, spent, anticipated });
+				if (stop?.customType === "desktop_goal_cost" || stop?.customType === "desktop_cancelled") return stop;
+				// Both checks must pass, including the original limit file after the handoff.
+				if (!stop && costFile && !options.child && !options.ephemeral) cost = await checkCost(spent, anticipated);
 			}
+			if (cost) return { customType: "desktop_max_cost", content: cost };
 			const balance = await checkBalance(ctx, at);
 			if (balance) return { customType: "desktop_min_balance", content: balance };
 			// Never reuse permission to spend. A previous balance lookup can be shared,

@@ -34,6 +34,7 @@ export interface HookBridgeRequest {
 
 export interface ToolHostServerOptions {
 	handle: (request: DesktopToolInvocation, context: ToolHostContext) => Promise<unknown>;
+	handleQueue?: (conversationId: string, token: string, allowFollowUp: boolean, signal: AbortSignal) => Promise<void>;
 	handleController?: (body: {model: string; effort?: string; transcript: string}, conversationId: string, signal: AbortSignal) => Promise<unknown>;
 	handleHook?: (request: HookBridgeRequest, context: ToolHostContext) => Promise<unknown>;
 	handlePlanExit?: (
@@ -119,7 +120,7 @@ export class ToolHostServer {
 		if (this.closed) return reply(503, { ok: false, error: "Tool host is closed" });
 		if (request.headers.origin !== undefined || request.headers.host !== new URL(this.baseUrl!).host)
 			return reply(403, { ok: false, error: "Browser requests are not allowed" });
-		if (request.method !== "POST" || (request.url !== "/invoke" && request.url !== "/hook" && request.url !== "/plan-exit" && request.url !== "/multi-controller" && request.url !== "/permit"))
+		if (request.method !== "POST" || (request.url !== "/invoke" && request.url !== "/hook" && request.url !== "/plan-exit" && request.url !== "/multi-controller" && request.url !== "/permit" && request.url !== "/queue-boundary"))
 			return reply(404, { ok: false, error: "Not found" });
 		if (request.headers["content-type"]?.split(";")[0].trim() !== "application/json")
 			return reply(415, { ok: false, error: "Expected application/json" });
@@ -165,6 +166,13 @@ export class ToolHostServer {
 				if (!check) return reply(400, { ok: false, error: "Invalid spending check" });
 				const stop = await permit(check);
 				if (!controller.signal.aborted) reply(200, { ok: true, stop: stop ?? null });
+				return;
+			}
+			if (request.url === "/queue-boundary") {
+				const allow = (parsedBody as { allowFollowUp?: unknown } | null)?.allowFollowUp;
+				if (typeof allow !== "boolean" || !this.options.handleQueue) return reply(400, { ok: false, error: "Invalid queue boundary" });
+				await this.options.handleQueue(conversationId, known, allow, controller.signal);
+				if (!controller.signal.aborted) reply(200, { ok: true });
 				return;
 			}
 			if (request.url === "/multi-controller") {

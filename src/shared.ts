@@ -316,6 +316,8 @@ export interface Settings {
 	 * definition name none. A missing role, or a model the parent cannot reach, inherits.
 	 */
 	modelRouting?: ModelRouting;
+	/** Route supported prompts and review stages via configured role models. Opt-in only. */
+	autoRoute?: boolean;
 	/** Controller and executor models for the multi tier. */
 	multiAgent?: MultiAgentSettings;
 	multiProfiles?: import("./multi-profiles.ts").MultiLibrary;
@@ -577,6 +579,8 @@ export interface GrailStepResults {
 export type ReviewUsage = Omit<UsageBucket, "key" | "tokens">;
 export interface GrailVerdict {
 	usage?: ReviewUsage;
+	/** Subset of usage already billed to a distinct blind solver. */
+	blindCharge?: { model: string; usage: ReviewUsage };
 	id: string;
 	conversationId: string;
 	/** Index of the wish in this conversation (0 = first); unchanged by re-judging. */
@@ -722,7 +726,18 @@ export interface TurnWorkState {
 	runningShells: number;
 }
 
+export interface RetryWait {
+	id: string;
+	attempt: number;
+	maxAttempts: number;
+	until: number;
+	reason: string;
+}
+
 export interface Snapshot {
+	retryWait?: RetryWait;
+	/** Newest first. Kept in memory for this conversation's current Pi runtime only. */
+	recentRequests?: import("./provider-metrics.ts").ProviderMetrics[];
 	activity?: Record<string, SessionActivity>;
 	activitySequence?: number;
 	bashBusy?: boolean;
@@ -741,6 +756,10 @@ export interface Snapshot {
 	settings: Settings;
 	messages: Message[];
 	stats?: SessionStats;
+	/** Measured child usage not yet included in this same snapshot's native stats. Never includes reservations. */
+	pendingTaskUsage?: Pick<SessionStats, "cost" | "tokens">;
+	/** Outstanding holds after accounting for measured child receipts. Never add to spending. */
+	reservedCostUsd?: number;
 	/** Usages outside the native message history. */
 	auxiliaryCosts?: AuxiliaryCosts;
 	engineStatus: "ready" | "starting" | "error";
@@ -760,6 +779,7 @@ export interface Snapshot {
 	childApprovals?: ChildApprovalRequest[];
 }
 export type DesktopEvent = {
+	retryWait?: RetryWait;
 	conversationId: string;
 	/** Monotonic within this desktop host; used to replay events crossing a snapshot. */
 	sequence?: number;
@@ -772,10 +792,18 @@ export type DesktopEvent = {
 		| { type: "desktop_error"; message: string }
 		| { type: "extension_error"; extensionPath: string; event: string; error: string };
 };
-export type Command = RpcCommand;
+export type Command = RpcCommand | { type: "abort_retry"; waitId: string };
 export type DesktopPromptResult = { disposition: "started" | "handled" | "queued" | "forked_skill" };
 export type QueueActionResult = { drafts: ComposerDraft[]; error?: string };
-export type QueuedPromptGroups = { steering: string[]; followUp: string[] };
+export type QueueLane = "steering" | "followUp";
+export type QueueItemAction = { id: string; action: "withdraw" | "up" | "down" } | { id: string; action: "edit"; text: string };
+export type QueueAction = "send" | "withdraw" | QueueItemAction;
+export type QueuedPrompt = { id: string; text: string; files: string[]; paused?: boolean };
+export type QueuedPromptGroups = Record<QueueLane, string[]> & {
+	/** Entries without a handle are already owned by Pi and cannot be individually changed. */
+	items?: Record<QueueLane, (QueuedPrompt | null)[]>;
+};
+export type PromptStatus = DesktopPromptResult["disposition"] | "unknown" | "absent";
 export type DesktopMenuAction =
 	| "settings"
 	| "doctor"
@@ -877,8 +905,9 @@ export interface DesktopAPI {
 	/** Removes the conversation from the list and moves its Pi session file to Trash when unreferenced. */
 	removeConversation(id: string): Promise<Snapshot>;
 	command(command: Command, conversationId?: string): Promise<unknown>;
-	sendPrompt(id: string, draft: ComposerDraft, streamingBehavior?: "steer" | "followUp"): Promise<DesktopPromptResult>;
-	actOnQueue(id: string, action: "withdraw" | "send"): Promise<QueueActionResult>;
+	sendPrompt(id: string, draft: ComposerDraft, streamingBehavior?: "steer" | "followUp", requestId?: string): Promise<DesktopPromptResult>;
+	promptStatus(id: string, requestId: string): Promise<PromptStatus>;
+	actOnQueue(id: string, action: QueueAction): Promise<QueueActionResult>;
 	respond(response: RpcExtensionUIResponse, conversationId?: string): Promise<void>;
 	files(path: string): Promise<FileEntry[]>;
 	searchFiles(conversationId: string, query: string, preferredDirectory?: string): Promise<FileEntry[]>;
@@ -945,6 +974,7 @@ export interface DesktopAPI {
 		cronEnabled?: boolean;
 		agentTeams?: boolean;
 		modelRouting?: ModelRouting;
+		autoRoute?: boolean;
 		/** null clears the multi tier configuration. */
 		multiAgent?: MultiAgentSettings | null;
 		proxy?: string;

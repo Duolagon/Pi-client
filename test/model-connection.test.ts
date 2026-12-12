@@ -159,6 +159,37 @@ test(
 	},
 );
 
+test("DeepSeek sends updated rules in place on Flash and at the start on V4 Pro", { timeout: 45000 }, async () => {
+	const endpoint = await createModelEndpoint();
+	const { fixture, service } = await setup({ providerBaseUrls: { deepseek: endpoint.baseUrl } });
+	try {
+		await writeFile(join(fixture.agentDir, "extensions", "test-rule.js"), `
+			export default function (pi) {
+				let turn = 0;
+				pi.on("before_agent_start", event => {
+					event.systemPromptOptions.sections.test_rule = "RULE_REVISION_" + (++turn);
+				});
+			}
+		`);
+		await service.saveSettings({ permission: "ask", theme: "light", provider: "deepseek", apiKey: "test-only" });
+		for (const modelId of ["deepseek-flash", "deepseek-v4-pro"]) {
+			await service.newConversation();
+			await service.command({ type: "set_model", provider: "desktop-deepseek", modelId });
+			await prompt(service);
+			await prompt(service);
+			const messages = endpoint.requests.at(-1)?.body.messages as { role: string; content: unknown }[];
+			const firstUser = messages.findIndex(m => m.role === "user");
+			const update = messages.findIndex(m => m.role === "system" && JSON.stringify(m.content).includes("RULE_REVISION_2"));
+			assert.ok(firstUser > 0 && update >= 0, modelId);
+			assert.equal(update > firstUser, modelId === "deepseek-flash", modelId);
+		}
+	} finally {
+		await service.close();
+		await endpoint.close();
+		await fixture.cleanup();
+	}
+});
+
 async function prompt(service: DesktopService) {
 	let complete: () => void = () => {};
 	let fail: (error: Error) => void = () => {};
@@ -281,12 +312,12 @@ test(
 				}),
 			);
 			await service.saveSettings({ permission: "read", theme: "light", agentDir: fixture.agentDir });
-			await service.command({ type: "set_model", provider: "openai", modelId: "o3-mini" });
+			await service.command({ type: "set_model", provider: "openai", modelId: "o3" });
 			const native = (await service.snapshot()).state?.model;
 			assert.ok(native);
 			assert.equal(native.api, "openai-responses");
 			assert.equal(native.reasoning, true);
-			assert.deepEqual(native.input, ["text"]);
+			assert.deepEqual(native.input, ["text", "image"]);
 			assert.equal(native.contextWindow, 200000);
 			assert.equal(native.maxTokens, 100000);
 			assert.equal(endpoint.requests.length, 0);

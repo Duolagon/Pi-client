@@ -4,7 +4,7 @@
  * result (absolute, existing, inside a known project or worktree).
  */
 export function resolveEditorPath(project: string | undefined, path: string): string | undefined {
-	const value = path.trim().replace(/^@/, "");
+	const value = path.trim();
 	if (!value || value.includes("\0") || value.startsWith("~")) return undefined;
 	let joined: string;
 	if (value.startsWith("/")) joined = value;

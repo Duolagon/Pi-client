@@ -257,6 +257,10 @@ export function validateTask(value: unknown, conversationIds: ReadonlySet<string
 	} else task.turn = integer(input.turn, "turn", 1, MAX_TASK_TURN);
 	if (input.notifiedTurn !== undefined && task.notifiedTurn === undefined)
 		task.notifiedTurn = integer(input.notifiedTurn, "notifiedTurn", 1, task.turn);
+	if (input.pendingUsageCallId !== undefined) {
+		if (!task.parentConversationId) fail("pendingUsageCallId");
+		task.pendingUsageCallId = text(input.pendingUsageCallId, "pendingUsageCallId", 300);
+	}
 	if (input.undelivered !== undefined) {
 		if (!task.parentConversationId || !Array.isArray(input.undelivered) || input.undelivered.length > MAX_UNDELIVERED_TASK_TURNS)
 			fail("undelivered");
@@ -277,6 +281,10 @@ export function validateTask(value: unknown, conversationIds: ReadonlySet<string
 	if (input.priorSilentCostUsd !== undefined) {
 		if (!task.parentConversationId) fail("priorSilentCostUsd");
 		task.priorSilentCostUsd = finite(input.priorSilentCostUsd, "priorSilentCostUsd");
+	}
+	if (task.parentConversationId && input.priorSilentTokens !== undefined) {
+		try { task.priorSilentTokens = tokens(input.priorSilentTokens, "priorSilentTokens"); }
+		catch { /* A damaged display counter must not discard priorSilentCostUsd. */ }
 	}
 	// A resumed run's message becomes a user message of the child; a malformed one is dropped
 	// (the run then has nothing to send and fails visibly) instead of being repaired.

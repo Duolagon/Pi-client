@@ -1,6 +1,13 @@
 /** Native Pi usage entries shared by the extension and desktop statistics. */
 export const SUMMARY_USAGE = "desktop_summary";
 export const BRANCH_USAGE = "desktop_branch_summary";
+export const BACKGROUND_USAGE_PREFIX = "background agent ";
+
+/** Pi 1.10 Codemode's own usage covers models.* only. Other tools, notably
+ * Agent, may carry a rollup already charged to the delegated session. */
+export function hasDirectToolUsage(message: { role?: unknown; toolName?: unknown }): boolean {
+	return message.role === "toolResult" && message.toolName === "codemode";
+}
 
 /** Session spend in USD from the entries Pi records, including subagent usage entries. */
 export function sessionCost(entries: readonly unknown[]): number {

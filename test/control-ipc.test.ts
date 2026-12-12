@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -174,6 +174,23 @@ test("root directory listing survives mode switches and recovers from read(EISDI
 	const results = (await transcript()).filter((message) => message.role === "toolResult");
 	assert.deepEqual(results.map((result) => [result.toolName, result.isError]), [["read", true], ["ls", false]]);
 	assert.deepEqual(await data.service.listTasks(), []);
+});
+
+test("native file calls keep a literal @ directory distinct from its unprefixed sibling", { timeout: 25000 }, async t => {
+	const data = await setup();
+	t.after(data.cleanup);
+	const sibling = join(data.fixture.project, "types");
+	await mkdir(sibling);
+	await writeFile(join(sibling, "global.d.ts"), "keep this");
+	await data.invoke("pi:permissions:set-mode", data.id, "auto");
+	await data.service.command({ type: "prompt", message: "literal-at-path-probe" }, data.id);
+	await waitFor(async () => (await data.service.snapshot()).messages.some(m =>
+		m.role === "assistant" && JSON.stringify(m.content).includes("PATH_PROBE_DONE")), "literal file path");
+	const results = (await data.service.snapshot()).messages.filter(m => m.role === "toolResult");
+	assert.deepEqual(results.map(m => [m.toolName, m.isError]), [["write", false], ["edit", false], ["read", false]]);
+	assert.match(JSON.stringify(results[2].content), /second/);
+	assert.equal(await readFile(join(data.fixture.project, "@types", "global.d.ts"), "utf8"), "second");
+	assert.equal(await readFile(join(sibling, "global.d.ts"), "utf8"), "keep this");
 });
 
 test("control IPC rejects malformed objects, scopes, booleans, selectors, payloads and wait limits", { timeout: 45000 }, async (t) => {

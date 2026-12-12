@@ -210,7 +210,8 @@ test("nested Git project tests selected changes against frozen siblings and reje
 		const snapshot = await service.initialize();
 		assert.equal(snapshot.engineStatus, "ready", snapshot.engineError);
 		await service.setProjectTrust({ project: snapshot.active!.project, decision: "trusted" });
-		await service.saveSettings({ permission: "auto", grailModel: { provider: "grail-test", id: "grail-judge-1" } });
+		await service.saveSettings({ permission: "auto", theme: "light", grailModel: { provider: "grail-test", id: "grail-judge-1" },
+			autoRoute: true, modelRouting: { plan: { provider: "grail-test", id: "grail-blind" } } });
 		const conversationId = snapshot.active!.id;
 		const started = Date.now();
 		await service.command({ type: "prompt", message: "Define add using both operands." }, conversationId);
@@ -250,6 +251,14 @@ test("nested Git project tests selected changes against frozen siblings and reje
 		};
 		const result = await judge();
 		assert.equal(result.grade, "grail", JSON.stringify(result.reasons) + (result.steps.objective?.runs[0]?.output ?? ""));
+		assert.equal(result.blindCharge?.model, "grail-test/grail-blind");
+		assert.ok(result.blindCharge!.usage.cost > 0 && result.blindCharge!.usage.cost < result.costUsd);
+		assert.equal(result.model?.id, "grail-judge-1");
+		const stages = (await readFile(log, "utf8")).trim().split("\n").map(row => JSON.parse(row)).filter(row => row.step !== "other");
+		assert.deepEqual(stages.map(row => [row.step, row.model]), [["blind", "grail-blind"], ["comparison", "grail-judge-1"]]);
+		const stats = await service.usageStats();
+		assert.equal(stats.reviewCosts?.grail, result.costUsd);
+		assert.equal(stats.models.find(item => item.key === "grail-test/grail-blind")?.cost, result.blindCharge!.usage.cost);
 		assert.deepEqual(result.requirement, ["Define add using both operands.", "Preserve the sum for negative operands."]);
 		assert.deepEqual(result.steps.objective?.runs.map(({ name }) => name), ["test", "check", "lint"]);
 		assert.equal(result.evidence?.source.project, "packages/app");

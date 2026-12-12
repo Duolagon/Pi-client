@@ -120,6 +120,7 @@ test("editor URLs encode paths and validate input", () => {
 
 test("resolveEditorPath joins project-relative paths in the renderer", () => {
 	assert.equal(resolveEditorPath("/p/proj", "src/a.ts"), "/p/proj/src/a.ts");
+	assert.equal(resolveEditorPath("/p/proj", "@types/global.d.ts"), "/p/proj/@types/global.d.ts");
 	assert.equal(resolveEditorPath("/p/proj/", "./src/../b.ts"), "/p/proj/b.ts");
 	assert.equal(resolveEditorPath("/p/proj", "/abs/c.ts"), "/abs/c.ts");
 	assert.equal(resolveEditorPath(undefined, "src/a.ts"), undefined);

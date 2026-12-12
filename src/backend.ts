@@ -9,8 +9,9 @@ import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 import { editProfile, loadLibrary, multiResources, taskRoute, ACCESS_LABELS, workerRatingKey, validateProfileResources, type MultiCatalog, type MultiResource, type ModelAccess, type ProfileAction } from "./multi-profiles.ts";
 import { discoverMultiSources, recentModelAccess } from "./multi-discovery.ts";
 import { draftPrompt, mergeDrafts, type ComposerDraft, type Prompt } from "./composer-draft.ts";
-import { QueuedPrompts, type NativeQueue } from "./queued-prompts.ts";
-import type { DesktopPromptResult, FileReferenceAvailability, QueueActionResult, QueuedPromptGroups, SessionContentSearchResult } from "./shared.ts";
+import { QueuedPrompts, type HeldPrompt, type NativeQueue } from "./queued-prompts.ts";
+import { PromptReceipts } from "./prompt-receipts.ts";
+import type { DesktopPromptResult, FileReferenceAvailability, QueueAction, QueueActionResult, QueuedPromptGroups, SessionContentSearchResult } from "./shared.ts";
 import { searchWorkspaceFiles } from "./workspace-file-search.ts";
 import { isDesktopWorkspaceContext, isReferenceablePath, visiblePromptText } from "./file-references.ts";
 import { createDraftPullRequest, readPullRequest, readPullRequestComments, setPullRequestAutoMerge, type DraftPullRequest } from "./review-service.ts";
@@ -164,14 +165,16 @@ import { MAX_SUMMARY_FILES, summarizeCheckpoint } from "./external-changes.ts";
 import { DEFAULT_OUTPUT_STYLE, discoverOutputStyles, findOutputStyle, outputStylePromptSection, validOutputStyleName } from "./output-styles.ts";
 import { EDITOR_CHOICES, type EditorChoice } from "./editor-open.ts";
 import { UsageStatsCollector, localDay } from "./usage-stats.ts";
+import { BACKGROUND_USAGE_PREFIX, hasDirectToolUsage } from "./model-usage.ts";
+import { parseProviderMetrics, PROVIDER_METRICS_KEY, type ProviderMetrics } from "./provider-metrics.ts";
 import { addReviewUsage, auxiliaryFile, readAuxiliaryLedger, readReviewUsage, ReviewLedger, type AuxiliarySource, type ReviewBudget, type ReviewCharge } from "./review-usage.ts";
-import { sumTokens } from "./session-usage.ts";
+import { latestTokens, sumTokens } from "./session-usage.ts";
 import type { AuxiliaryCosts } from "./shared.ts";
 import { ToolSettingsStore } from "./tool-settings.ts";
 import { evaluatePermission, validatePermissionRule } from "./permission-policy.ts";
 import type { PermissionRule, RuntimePermissionPolicy } from "./permission-types.ts";
 import type { ToolToggleInput, ControlEvent, PermissionSettings, PermissionCheckInput } from "./control-types.ts";
-import { delegatingToolNames, type DesktopToolInfo } from "./tool-control-types.ts";
+import { delegatingToolNames, NOTIFICATION_ACK, type DesktopToolInfo } from "./tool-control-types.ts";
 import { cancelledStop, canSpend, goalStop, sessionStop, type PermitCheck, type SpendingStop } from "./request-authorization.ts";
 import { ToolHostServer } from "./tool-host-server.ts";
 import { ModelDelegation, runToolUsage } from "./model-delegation.ts";
@@ -179,7 +182,7 @@ import { finalAssistantText, type DelegationMetadata, type ResumeOptions } from 
 import { AgentRegistry } from "./agent-definitions.ts";
 import { buildAgentListing } from "./agent-listing.ts";
 import type { AgentDefinition, AgentModelAlias, AgentPermissionMode, AgentRemoveInput, AgentSaveInput, ModelRouting, ModelRoutingRole } from "./agent-types.ts";
-import { FALLBACK_MESSAGE_TYPE, parseFallbackModelUpdate, parseModelRoutingUpdate, sanitizeFallbackModel, sanitizeModelRouting, temporaryModelNotice } from "./model-routing.ts";
+import { FALLBACK_MESSAGE_TYPE, ROUTER_MODEL, ROUTER_PROVIDER, parseFallbackModelUpdate, parseModelRoutingUpdate, reviewRoutes, sanitizeFallbackModel, sanitizeModelRouting, temporaryModelNotice } from "./model-routing.ts";
 import { McpRegistry } from "./mcp-registry.ts";
 import type { McpRemoveInput, McpSaveInput, McpServerInfo } from "./mcp-types.ts";
 import { HooksService, type HookRunContext } from "./hooks-service.ts";
@@ -311,6 +314,7 @@ interface GrailRecord {
 interface GrailRun {
 	id: string;
 	budget: ReviewBudget;
+	blindCharge?: GrailVerdict["blindCharge"];
 	releaseCost?: () => Promise<void>;
 	model?: string;
 	controller: AbortController;
@@ -329,6 +333,9 @@ interface SessionRuntime {
 	liveTranscript: LiveTranscript;
 	eventSequence: number;
 	transcriptRevision: number;
+	recentRequests?: ProviderMetrics[];
+	retryWait?: Snapshot["retryWait"];
+	retryCancelled?: boolean;
 	agent?: AgentProcess;
 	state?: RpcSessionState;
 	/** Last physical entry already observed by saveSessionLeaf, for lightweight live cursor reads. */
@@ -347,6 +354,8 @@ interface SessionRuntime {
 	checkpointId?: string;
 	checkpointStarting?: Promise<void>;
 	costLimitFile?: string;
+	/** A child receipt moved from task accounting to this runtime's native stats. */
+	taskReceiptRevision?: number;
 	revokePermit?: () => void;
 	goalReceipts?: { id: string; entries: Set<string> };
 	releaseCostReservation?: () => Promise<void>;
@@ -390,6 +399,8 @@ interface SessionRuntime {
 	 * delivered once the parent's next run starts and are re-queued after a restart.
 	 */
 	queuedNotifications?: Map<string, OutboxItem>;
+	/** Native usage is already in the parent, but its notification is still awaiting acknowledgement. */
+	backgroundReceipts?: Set<string>;
 	/** Resolved once the next run has taken the queued results. */
 	queueConsumers?: Set<() => void>;
 	/** Last event or user attention; an idle finished child is reaped after CHILD_RUNTIME_IDLE_MS. */
@@ -417,6 +428,19 @@ function currentTaskProgress(runtime: SessionRuntime | undefined, task: DesktopT
 }
 function currentTaskCost(runtime: SessionRuntime | undefined, task: DesktopTask) {
 	return Math.max(finiteCount(currentTaskProgress(runtime, task)?.cost), finiteCount(task.stats?.cost));
+}
+/** A finished foreground run can still be waiting for its native tool result.
+ * Older archives tracked background deliveries only. Preserve their settled
+ * foreground charges except where the parent was stopped before delivery. */
+function hasPendingTaskUsage(task: DesktopTask): boolean {
+	return Boolean(task.parentConversationId && task.notifiedTurn !== (task.turn ?? 1) && (
+		isActiveTask(task.status) || task.runInBackground || task.pendingUsageCallId ||
+		task.stopReason === "parent_abort" || task.status === "interrupted"
+	));
+}
+function matchesForegroundReceipt(task: DesktopTask, message: { toolCallId: string; details?: unknown; usage?: unknown }) {
+	return Boolean(message.usage && task.pendingUsageCallId && task.pendingUsageCallId === message.toolCallId &&
+		task.id === (message.details as { task_id?: string } | undefined)?.task_id);
 }
 function snapshotTaskProgress(runtime: SessionRuntime, task: DesktopTask, progress: NonNullable<SessionRuntime["progress"]>) {
 	progress.lastPersistAt = Date.now();
@@ -552,6 +576,7 @@ export class DesktopService {
 	/** Keep the active slot occupied until the native run and its accounting have stopped. */
 	private taskCancellations = new Map<string, Promise<DesktopTask>>();
 	private commands = new Set<Promise<unknown>>();
+	private promptReceipts = new Map<string, PromptReceipts>();
 	/** SessionEnd hooks still running; close() waits for them up to the hook timeout cap. */
 	private sessionEndHooks = new Set<Promise<unknown>>();
 	private operation: Promise<void> = Promise.resolve();
@@ -643,6 +668,7 @@ export class DesktopService {
 			isEnabled: () => this.store.settings.agentTeams === true,
 		});
 		this.toolHost = new ToolHostServer({
+			handleQueue: (id, token, followUp, signal) => this.queueBoundary(id, token, followUp, signal),
 			handle: async (request, context) => {
 				const decision = await evaluatePermission(this.permissionPolicy(context.conversationId), { toolName: request.tool, input: request.input });
 				if (decision.action === "deny") throw new Error(decision.reason);
@@ -1084,6 +1110,8 @@ export class DesktopService {
 			this.chargeTaskEntry(runtime, task, check.spent, check.entryId);
 			return;
 		}
+		// Pi may ask an agent_before_settle fallback to continue after abort_retry.
+		if (runtime.retryCancelled) return cancelledStop;
 		const cancelled = () => this.cancellingRun(runtime) || this.runtimes.get(id) !== runtime ||
 			task?.status === "cancelled" || task?.status === "interrupted";
 		if (cancelled()) return cancelledStop;
@@ -1140,6 +1168,38 @@ export class DesktopService {
 		};
 	}
 
+	/** Share the same measured receipts between display and admission. The latter
+	 * also deducts the unused portion of each in-flight reservation. */
+	private pendingTaskUsage(owner: string, exclude?: string) {
+		const reservations = new Map<string, number>();
+		for (const [id, reservation] of this.costReservations)
+			if (id !== exclude && reservation.owner === owner) reservations.set(id, reservation.amount);
+		const children = this.delegatedConversations(owner);
+		let cost = 0;
+		let tokens = sumTokens();
+		for (const task of this.store.tasks) {
+			if (!task.parentConversationId || !children.has(task.conversationId)) continue;
+			const posted = this.runtimes.get(task.parentConversationId)?.backgroundReceipts;
+			cost += finiteCount(task.priorSilentCostUsd);
+			tokens = sumTokens(tokens, task.priorSilentTokens);
+			for (const previous of task.undelivered ?? []) {
+				if (posted?.has(`${task.id}:${previous.turn}`)) continue;
+				cost += finiteCount(previous.stats?.cost);
+				tokens = sumTokens(tokens, previous.stats?.tokens);
+			}
+			// A caller checks its current run separately, never its earlier turns.
+			if (task.id === exclude || !hasPendingTaskUsage(task) || posted?.has(`${task.id}:${task.turn}`)) continue;
+			const runtime = this.runtimes.get(task.conversationId);
+			const observed = currentTaskCost(runtime, task);
+			cost += observed;
+			tokens = sumTokens(tokens, latestTokens(task.stats?.tokens, currentTaskProgress(runtime, task)?.tokens));
+			if (reservations.has(task.id)) reservations.set(task.id, Math.max(0, reservations.get(task.id)! - observed));
+		}
+		let reserved = 0;
+		for (const amount of reservations.values()) reserved += amount;
+		return { cost, tokens, reserved };
+	}
+
 	/** The root's Pi session already includes usage from subagents that reported back. */
 	private async rootCostLimit(owner: string, exclude?: string): Promise<number> {
 		const cap = this.store.settings.maxCostUsd ?? 0;
@@ -1147,22 +1207,7 @@ export class DesktopService {
 		const { cost: independent } = await this.independentUsage(owner, true);
 		// Each worker occupies one share. Its receipts replace the reservation as
 		// soon as they exceed it, even before the next progress flush or approval.
-		const held = new Map<string, number>();
-		for (const [id, reservation] of this.costReservations)
-			if (id !== exclude && reservation.owner === owner) held.set(id, reservation.amount);
-		let undelivered = 0;
-		for (const task of this.store.tasks) {
-			if (!task.parentConversationId || this.rootConversationId(task.conversationId, false) !== owner) continue;
-			undelivered += task.priorSilentCostUsd ?? 0;
-			for (const previous of task.undelivered ?? []) undelivered += finiteCount(previous.stats?.cost);
-			// A caller checks its current run separately, never its earlier turns.
-			if (task.id === exclude || task.notifiedTurn === task.turn) continue;
-			if (!isActiveTask(task.status) && !task.runInBackground && !held.has(task.id)) continue;
-			const observed = currentTaskCost(this.runtimes.get(task.conversationId), task);
-			held.set(task.id, Math.max(held.get(task.id) ?? 0, observed));
-		}
-		let reserved = 0;
-		for (const amount of held.values()) reserved += amount;
+		const { cost: undelivered, reserved } = this.pendingTaskUsage(owner, exclude);
 		return Math.max(0, cap - independent - reserved - undelivered - this.external.measuredCostUsd(owner));
 	}
 
@@ -1171,13 +1216,25 @@ export class DesktopService {
 		if (file) await this.atomicFile(file, String(await this.rootCostLimit(owner)));
 	}
 
+	private noteTaskReceipt(runtime: SessionRuntime): Promise<void> {
+		runtime.taskReceiptRevision = (runtime.taskReceiptRevision ?? 0) + 1;
+		if (!this.store.settings.maxCostUsd) return Promise.resolve();
+		return this.serializeCost(() => this.refreshRootCostLimit(this.rootConversationId(runtime.conversationId, false)));
+	}
+
 	private async availableModelCost(owner: string, exclude?: string): Promise<number> {
 		const root = this.runtimes.get(owner) ?? await this.ensureRuntime(this.conversation(owner));
-		const stats = await this.requireAgent(root).request<SessionStats>({ type: "get_session_stats" });
-		if (!Number.isFinite(stats.cost)) throw new Error("无法读取会话费用，已停止本次请求。");
-		const remaining = await this.rootCostLimit(owner, exclude) - finiteCount(stats.cost);
-		if (remaining <= 1e-12) throw new Error("会话的费用额度已用完或被运行中的任务预留。");
-		return remaining;
+		for (let attempt = 0; attempt < 3; attempt++) {
+			const revision = root.taskReceiptRevision;
+			const stats = await this.requireAgent(root).request<SessionStats>({ type: "get_session_stats" });
+			if (!Number.isFinite(stats.cost)) throw new Error("无法读取会话费用，已停止本次请求。");
+			const remaining = await this.rootCostLimit(owner, exclude) - finiteCount(stats.cost);
+			// A delivery between the two reads must not free money for a new request.
+			if (revision !== root.taskReceiptRevision) continue;
+			if (remaining <= 1e-12) throw new Error("会话的费用额度已用完或被运行中的任务预留。");
+			return remaining;
+		}
+		throw new Error("会话费用正在更新，请重试。");
 	}
 
 	private reserveModelCost(parent: string, taskId: string, independent = false): Promise<{ maxBudgetUsd: number; release(): Promise<void> } | undefined> {
@@ -1650,6 +1707,7 @@ export class DesktopService {
 			const config: CodingTierRuntimeConfig = {
 				prompt: codingTierPromptSection(tier, tier === "ultracode" && standing !== tier, multi),
 				controller: multi?.settings?.controller,
+				routes: tier === "standard" && this.store.settings.autoRoute ? this.store.settings.modelRouting : undefined,
 			};
 			await this.atomicJson(file, config);
 		});
@@ -2626,6 +2684,7 @@ export class DesktopService {
 	removeConversation(id: string): Promise<Snapshot> {
 		return this.serialize(async () => {
 			const conversation = this.conversation(id);
+			if (this.promptReceipts.get(id)?.busy) throw new Error("指令正在提交，请稍后再移除会话。");
 			if (this.store.conversations.some((item) => item.parentConversationId === id))
 				throw new Error("此会话还有子 Agent 会话，暂不能移除。");
 			if (this.store.tasks.some((task) => task.conversationId === id || task.parentConversationId === id))
@@ -2648,6 +2707,9 @@ export class DesktopService {
 			if (runtime) await this.stopRuntime(runtime);
 			await this.terminals.closeConversation(id);
 			await this.werewolf.remove(id, path => this.trashSessionFile(path));
+			await this.receipts(id).remove();
+			this.promptReceipts.delete(id);
+			await rm(this.queueFile(id), { force: true });
 			this.viewing.delete(id);
 			this.store.conversations = this.store.conversations.filter((item) => item.id !== id);
 			const pending = [...this.auxiliaryRuns.values()].filter(run => run.conversationId === id);
@@ -4206,18 +4268,101 @@ export class DesktopService {
 		return result;
 	}
 
-	async sendComposerPrompt(conversationId: string, draft: ComposerDraft, streamingBehavior?: Prompt["streamingBehavior"]): Promise<DesktopPromptResult> {
-		return await this.command({ ...draftPrompt(draft), streamingBehavior }, conversationId, undefined, draft) as DesktopPromptResult;
+	private receipts(id: string) {
+		let receipts = this.promptReceipts.get(id);
+		if (!receipts) this.promptReceipts.set(id, receipts = new PromptReceipts(this.options.dataDir, id));
+		return receipts;
 	}
 
-	async actOnQueue(conversationId: string, action: "withdraw" | "send"): Promise<QueueActionResult> {
+	async promptStatus(id: string, requestId: string) {
+		return this.receipts(this.conversation(id).id).status(requestId);
+	}
+
+	async sendComposerPrompt(conversationId: string, draft: ComposerDraft, streamingBehavior?: Prompt["streamingBehavior"], requestId: string = randomUUID()): Promise<DesktopPromptResult> {
+		await this.operation;
+		if (this.closed) throw new Error("桌面服务已关闭。");
+		const command = { ...draftPrompt(draft), streamingBehavior };
+		return await this.trackCommand(this.receipts(this.conversation(conversationId).id).submit(requestId, draft, streamingBehavior,
+			async () => await this.executeCommand(command, conversationId, undefined, draft) as DesktopPromptResult)) as DesktopPromptResult;
+	}
+
+	private queueFile(id: string) {
+		return join(this.options.dataDir, "composer-queue-" + createHash("sha256").update(id).digest("hex") + ".json");
+	}
+
+	private async openQueue(runtime: SessionRuntime, directory: string) {
+		const conversationId = runtime.conversationId;
+		const file = this.queueFile(conversationId);
+		const marker = join(directory, "composer-pending");
+		const content = await readFile(file, "utf8").catch(error => {
+			if (error.code === "ENOENT") return "[]";
+			throw error;
+		});
+		const saved = JSON.parse(content) as HeldPrompt[];
+		if (!Array.isArray(saved)) throw new Error("排队记录损坏。");
+		for (const item of saved) {
+			if (!item || !["steering", "followUp"].includes(item.lane) || typeof item.id !== "string" ||
+				typeof item.draft?.text !== "string" || !Array.isArray(item.draft.attachments)) throw new Error("排队记录损坏。");
+			draftPrompt(item.draft);
+		}
+		const queue = new QueuedPrompts({
+			save: async items => {
+				if (items.some(item => !item.paused)) await this.atomicFile(marker, "1");
+				else await rm(marker, { force: true });
+				if (items.length) await this.atomicJson(file, items);
+				else await rm(file, { force: true });
+			},
+			changed: () => {
+				if (this.runtimes.get(conversationId) !== runtime) return;
+				if (runtime.state) runtime.state.pendingMessageCount = queue.count;
+				const groups = queue.groups();
+				this.emit({ conversationId, event: { type: "queue_update", steering: groups.steering, followUp: groups.followUp }, queuedPromptGroups: groups });
+			},
+		}, saved);
+		runtime.userQueue = queue;
+	}
+
+	private async withSubmitHook(active: Conversation, command: Prompt) {
+		const hook = await this.hooks.run("UserPromptSubmit", {
+			project: active.project,
+			projectTrusted: this.isProjectTrusted(active.project),
+			conversationId: active.id,
+			permissionMode: this.hookPermissionMode(active.id),
+			prompt: command.message,
+			env: this.options.env,
+		});
+		if (hook.blocked) throw new Error(hook.reason ?? "UserPromptSubmit Hook 阻止了发送。");
+		return hook.additionalContext && !command.message.includes(hook.additionalContext)
+			? { ...command, message: `${command.message}\n\n[Hook Context]\n${hook.additionalContext}` }
+			: command;
+	}
+
+	private async queueBoundary(id: string, token: string, allowFollowUp: boolean, signal: AbortSignal) {
+		const runtime = this.runtimes.get(id);
+		if (!runtime || runtime.controls?.hostToken !== token || !runtime.busy || this.cancellingRun(runtime)) return;
+		await runtime.userQueue?.deliver(allowFollowUp, async ({ lane, draft }) => {
+			const prepared = await this.withSubmitHook(this.conversation(id), draftPrompt(draft));
+			signal.throwIfAborted();
+			if (this.runtimes.get(id) !== runtime || this.cancellingRun(runtime) || !runtime.busy)
+				throw new Error("本轮已停止。");
+			const message = draft.attachments.length && runtime.navigation
+				? tagComposerPrompt(prepared.message, draft, runtime.navigation.token) : prepared.message;
+			const result = await this.requireAgent(runtime).request<DesktopPromptResult>({
+				type: lane === "steering" ? "steer" : "follow_up", message, images: prepared.images,
+			});
+			if (result.disposition !== "queued") throw new Error("引擎未将指令加入队列。");
+		});
+	}
+
+	async actOnQueue(conversationId: string, action: QueueAction): Promise<QueueActionResult> {
 		await this.operation;
 		const runtime = this.runtimes.get(this.conversation(conversationId).id);
 		if (!runtime) return { drafts: [] };
 		const agent = this.requireAgent(runtime);
 		const queue = runtime.userQueue ??= new QueuedPrompts();
+		if (typeof action === "object") return { drafts: await queue.change(action) };
 		const runId = runtime.workingTurn?.id;
-		const drafts = await queue.take(() => agent.request<NativeQueue>({ type: "clear_queue" }));
+		const drafts = await queue.take(() => agent.request<NativeQueue>({ type: "clear_queue" }), action === "send");
 		if (action === "withdraw" || !drafts.length) return { drafts };
 		try {
 			const draft = mergeDrafts(drafts);
@@ -4359,6 +4504,12 @@ export class DesktopService {
 			"set_auto_retry",
 		]);
 		if (!allowed.has(command.type) && command.type !== "bash") throw new Error("此命令请通过桌面会话操作执行。");
+		if (command.type === "abort_retry") {
+			// A delayed click must never affect a later attempt or a different turn.
+			if ("waitId" in command && (runtime.retryWait?.id !== command.waitId || Date.now() >= runtime.retryWait.until))
+				throw new Error("这次重试等待已经结束。");
+			return agent.request({ type: "abort_retry" });
+		}
 		if (["set_model", "set_thinking_level", "compact"].includes(command.type)) this.assertRuntimeIdle(runtime);
 		if (command.type === "bash") {
 			const request = { toolName: "bash", input: { command: command.command } };
@@ -4408,6 +4559,11 @@ export class DesktopService {
 			if (runtime.workingTurn?.active && runtime.workingTurn.stopRequested) throw new Error("本轮正在停止，请稍后重新发送。");
 			const alreadyRunning = runtime.busy || Boolean(runtime.state?.isStreaming);
 			if (goal && alreadyRunning) throw new Error("会话已启动其他任务，本轮目标未发送。");
+			if (alreadyRunning && runtime.controls && runtime.userQueue && draft && command.streamingBehavior &&
+				!command.message.startsWith("/") && !runtime.state?.isCompacting) {
+				await runtime.userQueue.hold(command.streamingBehavior === "followUp" ? "followUp" : "steering", draft);
+				return { disposition: "queued" };
+			}
 			if (!alreadyRunning) {
 				this.assertPathAvailable(active.project, active.id);
 				if (runtime.bashBusy) throw new Error("请先停止当前终端命令。");
@@ -4417,19 +4573,7 @@ export class DesktopService {
 				if (runtime.state) runtime.state.isStreaming = true;
 			}
 			try {
-				const hook = await this.hooks.run("UserPromptSubmit", {
-					project: active.project,
-					projectTrusted: this.isProjectTrusted(active.project),
-					conversationId: active.id,
-					permissionMode: this.hookPermissionMode(active.id),
-					prompt: command.message,
-					env: this.options.env,
-				});
-				if (hook.blocked) throw new Error(hook.reason ?? "UserPromptSubmit Hook 阻止了发送。");
-				const promptToSend =
-					hook.additionalContext && !command.message.includes(hook.additionalContext)
-						? { ...command, message: `${command.message}\n\n[Hook Context]\n${hook.additionalContext}` }
-						: command;
+				const promptToSend = await this.withSubmitHook(active, command);
 				if (!alreadyRunning && runtime.codingTierFile) {
 					const selected = this.configuredTier(active.id);
 					// The keyword can override the standing tier only at the start of a new run.
@@ -4511,7 +4655,11 @@ export class DesktopService {
 			if (task) task.model = { provider: command.provider, id: command.modelId };
 			await this.persist();
 		}
-		if (command.type === "get_state") return safeState(result as RpcSessionState);
+		if (command.type === "get_state") {
+			const state = safeState(result as RpcSessionState, runtime.state);
+			if (runtime.userQueue) state.pendingMessageCount = runtime.userQueue.count;
+			return state;
+		}
 		if (command.type === "set_model") return runtime.state?.model;
 		if (command.type === "get_available_models") return { models: runtime.models };
 		if (command.type === "get_commands")
@@ -4969,6 +5117,7 @@ export class DesktopService {
 		cronEnabled?: boolean;
 		agentTeams?: boolean;
 		modelRouting?: ModelRouting;
+		autoRoute?: boolean;
 		multiAgent?: MultiAgentSettings | null;
 		proxy?: string;
 		noProxy?: string;
@@ -5058,6 +5207,10 @@ export class DesktopService {
 				const routing = parseModelRoutingUpdate(settings.modelRouting);
 				if (Object.keys(routing).length) next.settings.modelRouting = routing;
 				else delete next.settings.modelRouting;
+			}
+			if (settings.autoRoute !== undefined) {
+				if (typeof settings.autoRoute !== "boolean") throw new Error("智能路由开关格式错误。");
+				next.settings.autoRoute = settings.autoRoute;
 			}
 			if (settings.maxCostUsd !== undefined) {
 				const value = settings.maxCostUsd;
@@ -5265,6 +5418,10 @@ export class DesktopService {
 			if (styleChanged && !needsRestart)
 				for (const runtime of this.runtimes.values()) await this.writeOutputStyle(runtime).catch(() => {});
 			if (settings.multiAgent !== undefined && !needsRestart) await this.refreshMultiTierFiles();
+			if (!needsRestart && (settings.modelRouting !== undefined || settings.autoRoute !== undefined)) {
+				for (const runtime of this.runtimes.values())
+					if (runtime.codingTierFile && !runtime.stopping) await this.writeCodingTier(runtime);
+			}
 			if (needsRestart) {
 				for (const runtime of [...this.runtimes.values()]) await this.stopRuntime(runtime);
 				const active = this.active();
@@ -5547,9 +5704,7 @@ export class DesktopService {
 		if (!checkpoint.changes.length && !checkpoint.excludedFiles && !evidence.runs.length && !evidence.writes.length &&
 			!requirements.at(-1)?.includes("【复测 ") && (isAcknowledgement(replyText) || isRefusalNotice(replyText, messages))) return;
 		const receipts: WerewolfReceipt[] = evidence.runs.map(({ id, command, exitCode }) => ({ id, command, exitCode }));
-		const routed = this.store.settings.modelRouting?.review;
-		const model = routed && runtime.models.some((item) => item.provider === routed.provider && item.id === routed.id)
-			? routed : runtime.state?.model;
+		const { werewolf: model } = reviewRoutes(this.store.settings, runtime.models, runtime.state?.model);
 		const trusted = this.isProjectTrusted(conversation.project);
 		const replyAnchor = { entryId: reply.id, timestamp: reply.message.timestamp, checkpointId: checkpoint.id };
 		let releaseCost: (() => Promise<void>) | undefined;
@@ -5862,6 +6017,7 @@ export class DesktopService {
 			// Queue the accounting-only update behind the aborted write before notifying the UI.
 			const charge = completed ?? (run.budget.usage && {
 				id: run.id, at: Date.now(), model: run.model ?? "unknown/unknown", usage: run.budget.usage,
+				blindCharge: run.blindCharge,
 			});
 			if (charge && (charge.usage || completed?.costUsd)) {
 				await this.updateGrail(conversation.id, (_record, ledger) => ledger.add(charge))
@@ -5908,7 +6064,7 @@ export class DesktopService {
 		const record = await this.readGrail(conversation.id);
 		const { wish, since, checkpoint, reason } = await this.grailWish(conversation, record);
 		const runtime = this.runtimes.get(conversation.id);
-		const model = settings.grailModel ?? runtime?.state?.model ?? settings.defaultModel;
+		const { blind, comparison: model } = reviewRoutes(settings, runtime?.models ?? [], runtime?.state?.model ?? settings.defaultModel);
 		if (model) run.model = `${model.provider}/${model.id}`;
 		let requirement: string[] = [];
 		const steps: GrailStepResults = {};
@@ -5927,6 +6083,7 @@ export class DesktopService {
 			files,
 			model: model ? { provider: model.provider, id: model.id } : undefined,
 			costUsd: budget.spent,
+			...(run.blindCharge && { blindCharge: run.blindCharge }),
 			...(budget.usage && { usage: { ...budget.usage } }),
 		});
 		step("diff");
@@ -5982,7 +6139,7 @@ export class DesktopService {
 		steps.distortion = { hits: [...scanDistortions(lines, deleted), ...scanTestIntegrity(lines, diff.files)] };
 		if (steps.distortion.hits.some((hit) => !hit.review)) return finish();
 
-		if (!model?.provider || !model.id) {
+		if (!model?.provider || !model.id || !blind?.provider || !blind.id) {
 			steps.blind = { status: "unavailable", reason: "没有可用的评审模型。" };
 			return finish();
 		}
@@ -5993,11 +6150,14 @@ export class DesktopService {
 			await this.git.materializeBefore(conversation.project, checkpoint.id, before, signal);
 			signal.throwIfAborted();
 			run.releaseCost = await this.reserveReviewCost(conversation.id, budget);
-			steps.blind = await this.grailStage(conversation.id, run, before, model, buildBlindPrompt(requirement), parseBlindSolution);
+			steps.blind = await this.grailStage(conversation.id, run, before, blind, buildBlindPrompt(requirement), parseBlindSolution);
 		} catch (error) {
 			if (signal.aborted) throw error;
 			steps.blind = { status: "unavailable", reason: error instanceof Error ? error.message : String(error) };
 		} finally {
+			// One budget across both requests. Snapshot the first stage even on a cancellation.
+			if (budget.usage && (blind.id !== model.id || blind.provider !== model.provider))
+				run.blindCharge = { model: `${blind.provider}/${blind.id}`, usage: { ...budget.usage } };
 			await rm(before, { recursive: true, force: true });
 		}
 		if (steps.blind.status !== "ok") return finish();
@@ -6879,6 +7039,9 @@ export class DesktopService {
 				...(params.display !== undefined ? { display: params.display } : {}),
 				...(params.usage ? { usage: params.usage } : {}),
 			});
+			// A previous process could have persisted the usage but not the acknowledgement.
+			if (params.key && params.usage && data.usageRecorded === true && data.delivery === "queued")
+				this.recordBackgroundReceipt(runtime, params.key);
 			return data.delivery as NotificationDisposition | undefined;
 		};
 		return params.triggerTurn && params.deliverAs === "followUp"
@@ -7003,13 +7166,17 @@ export class DesktopService {
 		const runtime = await this.ensureRuntime(conversation).catch(() => undefined);
 		if (!runtime) return "unavailable";
 		if (runtime.busy || runtime.state?.isStreaming || runtime.stopping) return "deferred";
-		const prior = task ? { turn: task.turn, stats: task.stats, baseline: task.statsAtTurnStart, silentCost: task.priorSilentCostUsd } : undefined;
+		const prior = task ? {
+			turn: task.turn, stats: task.stats, baseline: task.statsAtTurnStart, pendingCall: task.pendingUsageCallId,
+			silentCost: task.priorSilentCostUsd, silentTokens: task.priorSilentTokens,
+		} : undefined;
 		let disposition: NotificationDisposition | "unavailable" = "unavailable";
 		try {
 			if (task) {
-				const silentCost = this.silentCostThroughTurn(task);
+				const silent = this.silentUsageThroughTurn(task);
 				await this.prepareTaskUsage(runtime, task);
-				task.priorSilentCostUsd = silentCost;
+				Object.assign(task, silent);
+				delete task.pendingUsageCallId;
 				task.turn = (task.turn ?? 1) + 1;
 			}
 			disposition = await this.deliverToConversation(conversationId, { ...params, idleOnly: true });
@@ -7020,6 +7187,8 @@ export class DesktopService {
 				task.stats = prior.stats;
 				task.statsAtTurnStart = prior.baseline;
 				task.priorSilentCostUsd = prior.silentCost;
+				task.priorSilentTokens = prior.silentTokens;
+				task.pendingUsageCallId = prior.pendingCall;
 				await this.releaseRuntimeCost(runtime);
 			}
 		}
@@ -7195,6 +7364,7 @@ export class DesktopService {
 				...(input.omitClaudeMd ? { omitClaudeMd: true } : {}),
 				...(input.mcpServers ? { mcpServers: input.mcpServers } : {}),
 				...delegation,
+				...(delegation && !delegation.runInBackground ? { pendingUsageCallId: delegation.parentToolCallId } : {}),
 				// Manual tasks lack a parent policy. Keep the launch restriction even after switching sessions.
 				...(!delegation && restricted ? { readOnly: true } : {}),
 				...(input.structuredOutputSchema !== undefined ? { structuredOutputSchema: input.structuredOutputSchema } : {}),
@@ -7402,22 +7572,61 @@ export class DesktopService {
 		else this.notificationCounts.delete(owner);
 		for (const listener of this.taskListeners) listener({ type: "task_notifications", conversationId: owner, pending });
 	}
-	private async markNotified(item: OutboxItem): Promise<void> {
+	private recordBackgroundReceipt(runtime: SessionRuntime, key: string): void {
+		if (runtime.backgroundReceipts?.has(key)) return;
+		if (!this.outbox(runtime.conversationId).some(item => item.key === key && item.usage)) return;
+		(runtime.backgroundReceipts ??= new Set()).add(key);
+		void this.noteTaskReceipt(runtime).catch(error =>
+			this.diagnostic("warn", "task.usage.receipt", runtime.conversationId, String(error)));
+	}
+	private async markNotified(runtime: SessionRuntime, item: OutboxItem): Promise<void> {
 		this.notifyAttempts.delete(item.key);
 		if (item.source === "external") {
 			await this.external.markNotified(item.taskId, item.turn);
 			return;
 		}
-		const task = this.store.tasks.find((entry) => entry.id === item.taskId);
+		await this.markPiUsageDelivered(item.taskId, item.turn);
+		runtime.backgroundReceipts?.delete(item.key);
+	}
+	private async markPiUsageDelivered(taskId: string, turn: number): Promise<void> {
+		const task = this.store.tasks.find((entry) => entry.id === taskId);
 		if (!task) return;
-		if (task.turn === item.turn) task.notifiedTurn = item.turn;
-		else if (task.undelivered?.some((prior) => prior.turn === item.turn)) {
-			task.undelivered = task.undelivered.filter((prior) => prior.turn !== item.turn);
+		if (task.turn === turn) {
+			task.notifiedTurn = turn;
+			delete task.pendingUsageCallId;
+		} else if (task.undelivered?.some((prior) => prior.turn === turn)) {
+			task.undelivered = task.undelivered.filter((prior) => prior.turn !== turn);
 			if (!task.undelivered.length) delete task.undelivered;
 		} else return;
 		this.publishTaskChange(task);
-		await this.persist();
-		if (this.store.settings.maxCostUsd) await this.serializeCost(() => this.refreshRootCostLimit(this.rootConversationId(task.conversationId, false)));
+		// Enqueue the revised allowance before the parent can ask to settle this
+		// turn. Persisting first lets its native result race a stale cap file.
+		const parent = task.parentConversationId && this.runtimes.get(task.parentConversationId);
+		const refresh = parent && !parent.backgroundReceipts?.has(`${taskId}:${turn}`) ? this.noteTaskReceipt(parent) : undefined;
+		await Promise.all([this.persist(), refresh]);
+	}
+	/** A crash may persist Pi's tool result before desktop.json records its delivery.
+	 * Only inspect sessions with an ambiguous foreground handoff, not legacy runs. */
+	private async recoverForegroundReceipts(runtime: SessionRuntime): Promise<void> {
+		const pending = this.store.tasks.filter(task => task.parentConversationId === runtime.conversationId &&
+			task.pendingUsageCallId && task.stats && !task.runInBackground && !isActiveTask(task.status) &&
+			task.stopReason !== "parent_abort" && task.status !== "interrupted");
+		if (!pending.length) return;
+		const { entries } = await this.requireAgent(runtime).request<SessionEntriesResult>({ type: "get_entries" });
+		let changed = false;
+		for (const task of pending) {
+			if (!entries.some(entry => entry.type === "message" && entry.message.role === "toolResult" &&
+				matchesForegroundReceipt(task, entry.message))) continue;
+			task.notifiedTurn = task.turn;
+			delete task.pendingUsageCallId;
+			this.publishTaskChange(task);
+			changed = true;
+		}
+		if (changed) {
+			// Startup can already be inside a serialized cost check.
+			await this.refreshRootCostLimit(this.rootConversationId(runtime.conversationId, false));
+			await this.persist();
+		}
 	}
 	/**
 	 * Deliver a parent's pending background results through its Pi extension.
@@ -7457,6 +7666,8 @@ export class DesktopService {
 			try {
 				const hold = mode === "startup" || item.intermediate || await this.holdGoalResult(runtime, item);
 				const deliverAs: NotificationDelivery = hold ? "nextTurn" : "followUp";
+				// A run may take the message before the control response returns.
+				if (hold) queued.set(item.key, item);
 				const delivery = await this.deliverOnRuntime(runtime, {
 					customType: TASK_NOTIFICATION_TYPE,
 					key: item.key,
@@ -7466,17 +7677,19 @@ export class DesktopService {
 					triggerTurn: deliverAs === "followUp",
 					...(item.usage ? { usage: item.usage } : {}),
 				});
+				if (hold && !queued.has(item.key)) continue; // The extension already acknowledged it via RPC.
+				if (delivery !== "queued") queued.delete(item.key);
 				if (delivery === "queued") {
-					queued.set(item.key, item);
 					this.notifyAttempts.delete(item.key);
 				} else if (delivery === "deferred") {
 					this.deferredNotificationOwners.add(owner);
 					this.notifyAttempts.delete(item.key);
 				} else {
 					if (delivery === "sent") started = true;
-					await this.markNotified(item);
+					await this.markNotified(runtime, item);
 				}
 			} catch {
+				queued.delete(item.key);
 				if (this.closed || runtime.stopping || this.runtimes.get(owner) !== runtime) return;
 				this.notifyAttempts.set(item.key, (this.notifyAttempts.get(item.key) ?? 0) + 1);
 				failed = Math.max(failed, this.notifyAttempts.get(item.key)!);
@@ -7509,16 +7722,17 @@ export class DesktopService {
 		}
 		this.emitNotificationCount(owner);
 	}
-	/** A queued `nextTurn` result is part of the run that just started. */
-	private consumeQueuedNotifications(runtime: SessionRuntime): void {
-		const queued = runtime.queuedNotifications;
-		if (!queued?.size) return;
-		const items = [...queued.values()];
-		queued.clear();
-		void Promise.all(items.map((item) => this.markNotified(item)))
-			.catch(() => {})
+	/** Only a persisted per-result acknowledgement transfers ownership. Pi can
+	 * still start a run when a before_agent_start hook failed to write a receipt. */
+	private acknowledgeQueuedNotification(runtime: SessionRuntime, key: string): void {
+		const item = runtime.queuedNotifications?.get(key);
+		if (!item) return;
+		runtime.queuedNotifications!.delete(key);
+		void this.markNotified(runtime, item)
+			.catch(error => this.diagnostic("warn", "task.notification.ack", runtime.conversationId, String(error)))
 			.finally(() => {
-				for (const consumer of [...(runtime.queueConsumers ?? [])]) consumer();
+				if (!runtime.queuedNotifications?.size)
+					for (const consumer of [...(runtime.queueConsumers ?? [])]) consumer();
 				this.emitNotificationCount(runtime.conversationId);
 			});
 	}
@@ -7528,6 +7742,7 @@ export class DesktopService {
 		if (!task || task.runInBackground) return;
 		if (userInitiated) this.userBackgroundedTasks.add(task.id);
 		task.runInBackground = true;
+		delete task.pendingUsageCallId;
 		this.publishTaskChange(task);
 		this.waiters.notify(task.id);
 		this.wakeSlotWaiters();
@@ -7562,11 +7777,13 @@ export class DesktopService {
 		return this.heldNotificationCount(this.conversation(conversationId).id);
 	}
 
-	/** Roll the completed silent turn into the budget exactly when its turn number advances. */
-	private silentCostThroughTurn(task: DesktopTask): number | undefined {
-		if (!task.parentConversationId || !task.runInBackground || !task.notifySuppressed || task.notifiedTurn === task.turn)
-			return task.priorSilentCostUsd;
-		return (task.priorSilentCostUsd ?? 0) + finiteCount(task.stats?.cost);
+	/** Only turns without a future outbox delivery move into the lifetime counters. */
+	private silentUsageThroughTurn(task: DesktopTask) {
+		if (!hasPendingTaskUsage(task) || (task.runInBackground && !task.notifySuppressed)) return {};
+		return {
+			priorSilentCostUsd: (task.priorSilentCostUsd ?? 0) + finiteCount(task.stats?.cost),
+			priorSilentTokens: sumTokens(task.priorSilentTokens, task.stats?.tokens),
+		};
 	}
 
 	/**
@@ -7657,7 +7874,7 @@ export class DesktopService {
 				const { turn, status, updatedAt, result, stats, error, stopReason } = task;
 				(task.undelivered ??= []).push({ turn, status, updatedAt, result, stats, error, stopReason });
 			}
-			task.priorSilentCostUsd = this.silentCostThroughTurn(task);
+			Object.assign(task, this.silentUsageThroughTurn(task));
 			task.turn = (task.turn ?? 1) + 1;
 			goal?.bind(task.id, task.turn);
 			task.pendingMessage = text;
@@ -7669,6 +7886,8 @@ export class DesktopService {
 				// The model chooses whether it waits; a user's message never blocks the parent,
 				// and reaches the parent only when the user asked for it.
 				task.runInBackground = fromModel ? options.background ?? true : true;
+				if (!task.runInBackground && options.toolCallId) task.pendingUsageCallId = options.toolCallId;
+				else delete task.pendingUsageCallId;
 				if ((fromModel || options.notifyParent) && !task.workflowId) delete task.notifySuppressed;
 				else task.notifySuppressed = true;
 			}
@@ -8518,7 +8737,7 @@ export class DesktopService {
 		}
 		const model = runtime.state?.model ? { provider: runtime.state.model.provider, id: runtime.state.model.id } : task.model;
 		const now = statTokens(stats.tokens);
-		const delta = (key: keyof typeof now) => Math.max(0, now[key] - baseline.tokens[key]);
+		const delta = (key: keyof typeof now) => Math.max(finiteCount(progress?.tokens[key]), now[key] - baseline.tokens[key]);
 		task.stats = {
 			tokens: { input: delta("input"), output: delta("output"), cacheRead: delta("cacheRead"), cacheWrite: delta("cacheWrite"), total: delta("total") },
 			cost: Math.max(finiteCount(progress?.cost), finiteCount(stats.cost) - baseline.cost),
@@ -8952,6 +9171,7 @@ export class DesktopService {
 				env.PI_DESKTOP_TOOLS_BASELINE_FILE = join(this.options.dataDir, `tool-baseline-${conversation.id}.json`);
 				env.PI_DESKTOP_HOST_URL = host.url;
 				env.PI_DESKTOP_HOST_TOKEN = host.token;
+				await this.openQueue(runtime, runtime.controls.directory);
 			}
 			await this.writeRuntimeControls(runtime);
 			const navigationExtension =
@@ -9075,6 +9295,8 @@ export class DesktopService {
 					await this.syncState(runtime);
 				}
 			}
+			if (sessionFile) await this.recoverForegroundReceipts(runtime).catch(error =>
+				this.diagnostic("warn", "task.usage.recovery", conversation.id, String(error)));
 			// Results that finished while this parent was not running wait for its next turn
 			// (or the user's "立即交付"); starting the runtime never starts a run for them.
 			if (runtime.controls && this.outbox(conversation.id).length) await this.flushNotifications(conversation.id, "startup");
@@ -9259,6 +9481,11 @@ export class DesktopService {
 
 	private onEvent(runtime: SessionRuntime, event: DesktopEvent["event"]): void {
 		const conversationId = runtime.conversationId;
+		if (event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === PROVIDER_METRICS_KEY) {
+			const sample = parseProviderMetrics(event.statusText);
+			if (sample) runtime.recentRequests = [sample, ...(runtime.recentRequests ?? [])].slice(0, 8);
+			return;
+		}
 		// A dialog can arrive after the cancellation snapshot was drained. It must
 		// never reach the parent, an approval hook or the renderer in that window.
 		if (event.type === "extension_ui_request" && ["confirm", "select", "input", "editor"].includes(event.method) &&
@@ -9275,7 +9502,8 @@ export class DesktopService {
 			const queue = runtime.userQueue ??= new QueuedPrompts();
 			queue.update(event);
 			queuedPromptGroups = queue.groups();
-			if (runtime.state) runtime.state.pendingMessageCount = event.steering.length + event.followUp.length;
+			if (runtime.state) runtime.state.pendingMessageCount = queue.count;
+			event = { ...event, steering: queuedPromptGroups.steering, followUp: queuedPromptGroups.followUp };
 		}
 		if (event.type === "message_end" && event.message.role === "user" && runtime.checkpointUserAnchor)
 			runtime.checkpointUserAnchor.observedPrompt = true;
@@ -9293,7 +9521,26 @@ export class DesktopService {
 		)
 			runtime.transcriptRevision++;
 		// Keep the failed attempt for diagnostics, but settle this turn with the retry outcome.
-		if (event.type === "auto_retry_end" && event.success) runtime.lastError = undefined;
+		if (event.type === "auto_retry_start") {
+			runtime.retryWait = {
+				id: randomUUID(), attempt: event.attempt, maxAttempts: event.maxAttempts,
+				until: Date.now() + event.delayMs, reason: (event.errorMessage ?? "").slice(0, 300),
+			};
+		} else if (event.type === "auto_retry_end" || event.type === "agent_start" ||
+			event.type === "agent_settled" || event.type === "desktop_error") {
+			delete runtime.retryWait;
+		}
+		if (event.type === "auto_retry_end") {
+			if (event.success) runtime.lastError = undefined;
+			else if (event.finalError === "Retry cancelled") {
+				runtime.retryCancelled = true;
+				runtime.lastError = undefined;
+			}
+		}
+		if (runtime.retryCancelled && (event.type === "agent_settled" || event.type === "desktop_error")) {
+			if (event.type === "agent_settled") event = { ...event, aborted: true };
+			delete runtime.retryCancelled;
+		}
 		const modelNotice = temporaryModelNotice(event);
 		if (modelNotice) {
 			if (event.type === "entry_appended") runtime.transcriptRevision++;
@@ -9341,7 +9588,9 @@ export class DesktopService {
 				runtime.workingTurn = { id: randomUUID(), active: true };
 			if (task) runtime.workingTurn.taskReply = "";
 			runtime.stopHookRanThisTurn = false;
-			this.consumeQueuedNotifications(runtime);
+			// A failed write remains queued, but the user need not wait for a timeout.
+			if (runtime.queuedNotifications?.size)
+				for (const consumer of [...(runtime.queueConsumers ?? [])]) consumer();
 			if (runtime.state) runtime.state.isStreaming = true;
 			if (this.cancellingRun(runtime) || (task && (task.status === "cancelled" || task.status === "interrupted"))) {
 				if (runtime.agent) void this.abortRun(runtime, runtime.agent).catch(() => {});
@@ -9398,8 +9647,15 @@ export class DesktopService {
 		}
 		if (runningTurn?.active && runningTurn.goal && event.type === "extension_ui_request" && event.method === "notify")
 			runningTurn.goal.notice = event.message;
+		if (event.type === "entry_appended" && event.entry.type === "custom" && event.entry.customType === NOTIFICATION_ACK) {
+			const key = (event.entry.data as { key?: unknown } | undefined)?.key;
+			if (typeof key === "string") this.acknowledgeQueuedNotification(runtime, key);
+		}
+		// A background delivery rolls up receipts already charged by the child.
 		if (event.type === "entry_appended" && event.entry.type === "usage") {
-			this.chargeGoal(runtime, event.entry.usage.cost?.total, event.entry.id);
+			if (event.entry.kind === "subagent" && event.entry.note?.startsWith(BACKGROUND_USAGE_PREFIX))
+				this.recordBackgroundReceipt(runtime, event.entry.note.slice(BACKGROUND_USAGE_PREFIX.length));
+			else this.chargeGoal(runtime, event.entry.usage.cost?.total, event.entry.id);
 			this.chargeTaskEntry(runtime, task, event.entry.usage.cost?.total, event.entry.id);
 		}
 		if (event.type === "message_end" && event.message.role === "assistant") {
@@ -9407,6 +9663,20 @@ export class DesktopService {
 			runtime.outputTruncated = event.message.stopReason === "length";
 			if (event.message.stopReason === "error")
 				runtime.lastError = event.message.errorMessage ?? "模型请求失败。";
+		}
+		if (event.type === "message_end" && event.message.role === "toolResult" && event.message.usage) {
+			// A foreground child is not paid by the parent until Pi actually receives
+			// the result. A cancelled tool without usage must leave the charge pending.
+			const message = event.message;
+			if (hasDirectToolUsage(message))
+				this.chargeGoal(runtime, message.usage?.cost?.total, `tool:${message.toolCallId}:${message.timestamp}`);
+			const child = this.store.tasks.find(item => item.parentConversationId === conversationId &&
+				matchesForegroundReceipt(item, message));
+			if (child) void this.markPiUsageDelivered(child.id, child.turn).catch(error =>
+				this.diagnostic("warn", "task.usage.delivery", conversationId, String(error)));
+		}
+		// Nested foreground usage becomes part of the intermediate task's own Pi totals.
+		if (event.type === "message_end" && (event.message.role === "assistant" || event.message.role === "toolResult")) {
 			if (task && ["running", "waiting_for_input"].includes(task.status) && event.message.usage) {
 				if (!currentTaskProgress(runtime, task)) this.initTaskProgress(runtime, task);
 				const p = runtime.progress!;
@@ -9458,7 +9728,8 @@ export class DesktopService {
 			const conversation = this.conversation(conversationId);
 			if (conversation && event.name) conversation.title = event.name;
 		}
-		this.emit({ conversationId, event, sequence, ...(queuedPromptGroups ? { queuedPromptGroups } : {}) });
+		this.emit({ conversationId, event, sequence, ...(event.type === "auto_retry_start" ? { retryWait: runtime.retryWait } : {}),
+			...(queuedPromptGroups ? { queuedPromptGroups } : {}) });
 	}
 
 	private emit(event: DesktopEvent): void {
@@ -9478,7 +9749,8 @@ export class DesktopService {
 		if (!agent) return;
 		const state = await agent.request<RpcSessionState>({ type: "get_state" });
 		if (agent !== runtime.agent) return;
-		runtime.state = safeState(state);
+		runtime.state = safeState(state, runtime.state);
+		if (runtime.userQueue) runtime.state.pendingMessageCount = runtime.userQueue.count;
 		const sessionFile = runtime.state.sessionFile;
 		const conv = this.conversation(runtime.conversationId);
 		conv.sessionFile = sessionFile
@@ -9503,6 +9775,7 @@ export class DesktopService {
 		const runtime = conversationId ? this.runtimes.get(conversationId) : undefined;
 		let messages: Message[] = [];
 		let stats: SessionStats | undefined;
+		let pendingTaskUsage: ReturnType<DesktopService["pendingTaskUsage"]> | undefined;
 		let thinkingLevels: ThinkingLevel[] = [];
 		let commands: SlashCommand[] = [];
 		let liveTranscript: LiveTranscript | undefined;
@@ -9522,12 +9795,20 @@ export class DesktopService {
 			};
 			// Optional metadata must not hold an approval behind the normal 45-second RPC timeout.
 			const metadataDeadline = AbortSignal.timeout(4000);
-			const [usage, levels, slash] = await Promise.all([
-				agent.request<SessionStats>({ type: "get_session_stats" }, metadataDeadline).catch(partial),
+			const readUsage = async () => {
+				for (let attempt = 0; attempt < 3; attempt++) {
+					const revision = runtime.taskReceiptRevision;
+					stats = await agent.request<SessionStats>({ type: "get_session_stats" }, metadataDeadline).catch(partial);
+					if (!stats || revision === runtime.taskReceiptRevision) break;
+				}
+				// Capture both sides before awaiting other metadata, a transcript or a disk read.
+				pendingTaskUsage = this.pendingTaskUsage(runtime.conversationId);
+			};
+			const [, levels, slash] = await Promise.all([
+				readUsage(),
 				agent.request<{ levels: ThinkingLevel[] }>({ type: "get_available_thinking_levels" }, metadataDeadline).catch(partial),
 				agent.request<{ commands: SlashCommand[] }>({ type: "get_commands" }, metadataDeadline).catch(partial),
 			]);
-			stats = usage;
 			thinkingLevels = levels?.levels ?? [];
 			commands = slash?.commands.filter((item) => item.name !== runtime.navigation?.command && item.name !== runtime.controls?.command) ?? [];
 			const readMessages = async () => {
@@ -9555,7 +9836,8 @@ export class DesktopService {
 				}
 				liveTranscript = runtime.liveTranscript;
 				eventSequence = runtime.eventSequence;
-				if (state) runtime.state = safeState(state);
+				if (state) runtime.state = safeState(state, runtime.state);
+				if (runtime.state && runtime.userQueue) runtime.state.pendingMessageCount = runtime.userQueue.count;
 				if (transcript && !missingMessages) messages = transcript.messages;
 				else missingMessages = true;
 				break;
@@ -9602,9 +9884,12 @@ export class DesktopService {
 			return { ...conv, kind: "subagent", parentConversationId: conv.parentConversationId ?? parentId };
 		};
 		const conversations = this.store.conversations.map(annotateConversation);
+		if (!pendingTaskUsage && conversationId) pendingTaskUsage = this.pendingTaskUsage(conversationId);
 		return {
 			eventSequence,
 			activitySequence: this.eventSequence,
+			recentRequests: runtime?.recentRequests,
+			retryWait: runtime?.retryWait,
 			activity: Object.fromEntries([...this.runtimes.values()].flatMap<[string, "approval" | "running"]>((item) =>
 				item.pendingUI.size ? [[item.conversationId, "approval" as const]]
 					: item.busy || item.bashBusy || item.state?.isCompacting ? [[item.conversationId, "running" as const]] : [],
@@ -9629,6 +9914,9 @@ export class DesktopService {
 			},
 			messages,
 			stats,
+			...(pendingTaskUsage && (pendingTaskUsage.cost || pendingTaskUsage.tokens.total)
+				? { pendingTaskUsage: { cost: pendingTaskUsage.cost, tokens: pendingTaskUsage.tokens } } : {}),
+			...(pendingTaskUsage?.reserved ? { reservedCostUsd: pendingTaskUsage.reserved } : {}),
 			auxiliaryCosts: conversationId ? await this.auxiliaryCosts(conversationId).catch(error => {
 				this.diagnostic("warn", "auxiliary.read.failed", conversationId, String(error));
 				partialSnapshot = true;
@@ -9908,6 +10196,7 @@ function validateStore(input: unknown, promptDir?: string): { state: StoredState
 			cronEnabled: typeof value.settings.cronEnabled === "boolean" ? value.settings.cronEnabled : undefined,
 			agentTeams: typeof value.settings.agentTeams === "boolean" ? value.settings.agentTeams : undefined,
 			modelRouting: sanitizeModelRouting(value.settings.modelRouting),
+			autoRoute: value.settings.autoRoute === true ? true : undefined,
 			multiAgent: sanitizeMultiAgentSettings(value.settings.multiAgent),
 			multiProfiles: value.settings.multiProfiles ? loadLibrary(value.settings.multiProfiles) : undefined,
 			maxCostUsd:
@@ -9982,8 +10271,12 @@ function summarizeToolActivity(toolName: string, args: unknown): string | undefi
 	return pick(["path", "description", "query", "command", "task_id"]);
 }
 
-function safeState(state: RpcSessionState): RpcSessionState {
+function safeState(state: RpcSessionState, previous?: RpcSessionState): RpcSessionState {
 	if (!state.model) return state;
+	// The temporary router exists in the foreground worker only. Keep the user's
+	// selection for children, /btw, independent reviews, and the model picker.
+	if (state.model.provider === ROUTER_PROVIDER && state.model.id === ROUTER_MODEL && previous?.model)
+		return { ...state, model: previous.model, thinkingLevel: previous.thinkingLevel };
 	const { id, name, provider, api, reasoning, input, contextWindow, maxTokens, cost } = state.model;
 	// Pi uses an empty endpoint for its unconfigured placeholder model on first launch.
 	const url = URL.canParse(state.model.baseUrl) ? new URL(state.model.baseUrl) : undefined;

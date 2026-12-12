@@ -60,6 +60,15 @@ export default function desktopTestProvider(pi) {
 				// Never finishes on its own: every response asks for another tool call, so only a
 				// host-enforced turn limit can end the run.
 				response = fauxAssistantMessage(fauxToolCall("read", { path: "seed.txt" }), { stopReason: "toolUse" });
+			} else if (text === "literal-at-path-probe") {
+				const path = "@types/global.d.ts";
+				const steps = [
+					fauxToolCall("write", { path, content: "first" }),
+					fauxToolCall("edit", { path, edits: [{ oldText: "first", newText: "second" }] }),
+					fauxToolCall("read", { path }),
+				];
+				response = steps[results.length] ? fauxAssistantMessage(steps[results.length], { stopReason: "toolUse" })
+					: fauxAssistantMessage("PATH_PROBE_DONE");
 			} else if (text === "directory-recovery-probe") {
 				if (results.length === 0) {
 					response = fauxAssistantMessage(fauxToolCall("read", { path: "." }), { stopReason: "toolUse" });
@@ -72,7 +81,7 @@ export default function desktopTestProvider(pi) {
 					const listing = results[1].content.map((block) => block.text ?? "").join("\n");
 					response = fauxAssistantMessage(!results[1].isError && listing.includes("seed.txt") ? "DIRECTORY_RECOVERY_OK" : "DIRECTORY_RECOVERY_FAILED");
 				}
-			} else if (text.includes("read-write-bash")) {
+			} else if (text.includes("read-write-bash") || text === "设计一个方案 route-tools") {
 				const steps = [
 					fauxToolCall("read", { path: "seed.txt" }),
 					fauxToolCall("write", { path: "generated.txt", content: "written by real Pi tool\n" }),

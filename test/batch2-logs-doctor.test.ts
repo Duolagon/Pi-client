@@ -131,7 +131,8 @@ test("doctor() returns fast local checks without secrets", { timeout: 60000 }, a
 		}
 		const byId = Object.fromEntries(report.checks.map((check) => [check.id, check]));
 		assert.equal(byId["data-dir"].status, "ok");
-		assert.match(byId.runtime.detail, /Pi 1\.5\.2/);
+		const manifest = JSON.parse(await readFile(resolve(here, "../package.json"), "utf8"));
+		assert.ok(byId.runtime.detail.startsWith(`Pi ${manifest.dependencies["@earendil-works/pi-coding-agent"]} · `));
 		assert.match(byId.runtime.detail, /Node /);
 		assert.match(byId.logs.detail, /logs/);
 		// The fixture project is not trusted yet.

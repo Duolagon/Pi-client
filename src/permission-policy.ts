@@ -302,10 +302,15 @@ export async function canonicalPermissionPath(path: string, project: string): Pr
 	}
 }
 
-/** Keep target normalization in step with the pinned Pi 1.5.2 native file tools. */
+/** Pi 1.10 strips a leading @ before resolving a native tool path. Escape it
+ * at the execution boundary; approval, rules and memory all use the literal path. */
+export function preserveLiteralToolPath(tool: string, input: Record<string, unknown>): void {
+	if (pathTools.has(tool) && tool !== "NotebookEdit" && typeof input.path === "string" && input.path.startsWith("@"))
+		input.path = "./" + input.path;
+}
+
 function nativeToolPath(input: string): string {
 	let path = input.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ");
-	if (path.startsWith("@")) path = path.slice(1);
 	if (process.platform === "win32" && path.startsWith("/") && !path.startsWith("//") && !path.includes("\\")) {
 		const drive = /^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/(.*))?$/i.exec(path);
 		if (drive) path = `${drive[1].toUpperCase()}:\\${drive[2]?.replaceAll("/", "\\") ?? ""}`;
@@ -649,7 +654,7 @@ export async function evaluatePermission(
 		: {};
 	// LSP returns file contents (hover types, symbols), so it must pass the same checks as reading that path.
 	if (call.toolName === "LSP" && !policy.readScope && typeof input.filePath === "string" && input.filePath) {
-		// The language service opens resolve(project, filePath) verbatim, without read's "@", "~" or file:// rewriting.
+		// The language service opens resolve(project, filePath) verbatim, without read's "~" or file:// rewriting.
 		// Hand read an absolute path so both check the same file; refuse spellings read would still rewrite.
 		if (/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/u.test(input.filePath))
 			return { action: "deny", reason: "LSP 文件路径包含特殊空白字符，无法安全核对读取权限。" };

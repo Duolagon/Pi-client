@@ -24,10 +24,17 @@ async function setup(t: TestContext, cap: number) {
 	}));
 	type Handler = (event: unknown, ctx: unknown) => Promise<{ cancel?: boolean; summary?: { summary: string; usage?: unknown } } | undefined>;
 	const handlers = new Map<string, Handler>();
-	const api = { on: (name: string, fn: Handler) => handlers.set(name, fn) } as unknown as ExtensionAPI;
-	const spending = registerSpendingGuard(api, { child: false, connectionTest: false, ephemeral: false, target: () => undefined });
-	registerSummaryRequests(api, spending, false, async () => true);
 	const manager = SessionManager.inMemory(fixture.project);
+	const api = {
+		on: (name: string, fn: Handler) => handlers.set(name, fn),
+		appendUsage: (({ kind, provider, model, usage, note }) => {
+			manager.appendUsage(kind, provider, model, usage, note);
+		}) satisfies ExtensionAPI["appendUsage"],
+	} as unknown as ExtensionAPI;
+	const spending = registerSpendingGuard(api, { child: false, connectionTest: false, ephemeral: false, target: () => undefined });
+	const receipts: string[] = [];
+	spending.recordSummary = async id => { receipts.push(id); };
+	registerSummaryRequests(api, spending, false, async () => true);
 	const warnings: string[] = [];
 	let calls = 0;
 	const ctx = {
@@ -54,7 +61,7 @@ async function setup(t: TestContext, cap: number) {
 		},
 	};
 	const summarize = () => handlers.get("session_before_tree")!(event, ctx);
-	return { ctx, manager, summarize, warnings, calls: () => calls };
+	return { ctx, api, manager, summarize, warnings, receipts, calls: () => calls };
 }
 
 test("the next branch summary attempt sees the first failed request's cost", async t => {
@@ -66,22 +73,36 @@ test("the next branch summary attempt sees the first failed request's cost", asy
 });
 
 test("a retried branch summary keeps individual usage records without an aggregate", async t => {
-	const { calls, manager, summarize } = await setup(t, 0.03);
+	const { calls, manager, summarize, receipts } = await setup(t, 0.03);
 	const result = await summarize();
 	assert.match(result?.summary?.summary ?? "", /Successful summary/);
 	assert.equal(result?.summary?.usage, undefined);
 	assert.equal(calls(), 2);
 	assert.equal(sessionCost(manager.getEntries()), 0.02);
+	assert.deepEqual(receipts, manager.getEntries().map(entry => entry.id));
 	const records = manager.getEntries().map(entry => usageRecordFromLine(JSON.stringify(entry)));
 	assert.deepEqual(records.map(record => [record?.input, record?.cost, record?.samples]), [[10, 0.01, 0], [10, 0.01, 0]]);
 });
 
 test("missing receipt support cancels a summary even if the warning cannot be delivered", async t => {
-	const { ctx, calls, summarize } = await setup(t, 1);
-	Object.defineProperty(ctx.sessionManager, "appendUsage", { value: undefined });
+	const { api, ctx, calls, summarize } = await setup(t, 1);
+	Object.defineProperty(api, "appendUsage", { value: undefined });
 	ctx.ui.notify = () => { throw new Error("disconnected"); };
 	assert.deepEqual(await summarize(), { cancel: true });
 	assert.equal(calls(), 0);
+});
+
+test("a missing native receipt after append never reuses the previous leaf", async t => {
+	const { api, calls, summarize, warnings, receipts } = await setup(t, 1);
+	const native = api.appendUsage;
+	api.appendUsage = record => {
+		native(record);
+		api.appendUsage = () => {};
+	};
+	assert.deepEqual(await summarize(), { cancel: true });
+	assert.equal(calls(), 2);
+	assert.equal(receipts.length, 1);
+	assert.match(warnings[0], /未能保存/);
 });
 
 test("receipt storage errors cancel before the retry can spend again", async t => {

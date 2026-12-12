@@ -1,6 +1,6 @@
 # 上游归属与许可声明
 
-Pi Desktop 是集成 Pi 编码引擎的独立桌面客户端。Pi 上游项目为 [earendil-works/pi](https://github.com/earendil-works/pi)，本版本使用 `@earendil-works/pi-coding-agent@1.5.2` 和 `@earendil-works/pi-ai@1.5.2`。依赖及升级记录见 [UPSTREAM.md](UPSTREAM.md)。
+Pi Desktop 是集成 Pi 编码引擎的独立桌面客户端。Pi 上游项目为 [earendil-works/pi](https://github.com/earendil-works/pi)，本版本使用 `@earendil-works/pi-coding-agent@1.10.0` 和 `@earendil-works/pi-ai@1.10.0`。依赖及升级记录见 [UPSTREAM.md](UPSTREAM.md)。
 
 以下保留 Pi 上游的 MIT 版权及许可声明。其他依赖的版权及许可分别以其发布包内的文件为准；此声明不将所有第三方依赖统一许可为 MIT。
 
@@ -9,6 +9,10 @@ Pi Desktop 是集成 Pi 编码引擎的独立桌面客户端。Pi 上游项目�
 客户端使用 `@anthropic-ai/claude-agent-sdk@0.3.325` 的 JavaScript core 接口驱动用户配置的本机 Claude Code CLI，不附带 SDK 可选的原生 Claude 二进制。发布包在 `runtime/licenses/claude-agent-sdk-LICENSE.md` 保留该依赖的许可声明：
 
 © Anthropic PBC. All rights reserved. Use is subject to the Legal Agreements outlined here: https://code.claude.com/docs/en/legal-and-compliance.
+
+## TanStack Virtual
+
+长会话使用 `@tanstack/react-virtual` 和 `@tanstack/virtual-core`。两份 MIT 许可与版权声明随应用保存在 `runtime/licenses/tanstack-react-virtual-LICENSE` 和 `runtime/licenses/tanstack-virtual-core-LICENSE`。
 
 ## Pi upstream — MIT License
 

@@ -29,7 +29,7 @@ export type SessionUsage = ReturnType<typeof sessionUsage>;
 /** Native stats include delivered child usage. The other ledgers contain independent requests only.
  * An older snapshot can arrive after a side request settles. Merge lifetime counters, never add both. */
 export function sessionUsage(
-	snapshot: Pick<Snapshot, "active" | "stats" | "auxiliaryCosts"> | undefined | null,
+	snapshot: Pick<Snapshot, "active" | "stats" | "pendingTaskUsage" | "auxiliaryCosts"> | undefined | null,
 	event?: AuxiliaryEvent,
 	judgement?: GrailState | null,
 	review?: WerewolfState | null,
@@ -47,9 +47,11 @@ export function sessionUsage(
 		werewolf: wolf?.spentUsd ?? 0,
 		pending: Boolean(grail?.running || wolf?.reviews.some(item => item.status === "pending")),
 	};
-	const cost = (snapshot?.stats?.cost ?? 0) + reviewCosts.grail + reviewCosts.werewolf + btw + commit + delegated;
-	const tokens = sumTokens(snapshot?.stats?.tokens, latestTokens(saved?.tokens, live?.tokens), grail?.tokens, wolf?.tokens);
-	return { cost, tokens, btw, commit, delegated, reviewCosts };
+	// Pending spend decreases as Pi receives tool results. Only pair it with the matching native snapshot.
+	const pendingTaskUsage = snapshot?.pendingTaskUsage;
+	const cost = (snapshot?.stats?.cost ?? 0) + (pendingTaskUsage?.cost ?? 0) + reviewCosts.grail + reviewCosts.werewolf + btw + commit + delegated;
+	const tokens = sumTokens(snapshot?.stats?.tokens, pendingTaskUsage?.tokens, latestTokens(saved?.tokens, live?.tokens), grail?.tokens, wolf?.tokens);
+	return { cost, tokens, btw, commit, delegated, pendingTaskUsage, reviewCosts };
 }
 
 export function sessionDollars(cost: number) {

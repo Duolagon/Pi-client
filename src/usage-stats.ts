@@ -6,7 +6,7 @@
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { createInterface } from "node:readline";
-import { BRANCH_USAGE, SUMMARY_USAGE } from "./model-usage.ts";
+import { BRANCH_USAGE, SUMMARY_USAGE, hasDirectToolUsage } from "./model-usage.ts";
 import type { UsageBucket, UsageStatsReport } from "./shared.ts";
 
 /** One usage sample, keyed for de-duplication across forked copies. */
@@ -67,13 +67,15 @@ export function usageRecordFromLine(line: string): UsageRecord | undefined {
 	if (!source || typeof source !== "object") return undefined;
 	const message = source as {
 		role?: unknown;
+		toolName?: unknown;
 		provider?: unknown;
 		model?: unknown;
 		timestamp?: unknown;
 		responseId?: unknown;
 		usage?: unknown;
 	};
-	if ((!standalone && message.role !== "assistant") || !message.usage || typeof message.usage !== "object") return undefined;
+	const direct = hasDirectToolUsage(message);
+	if ((!standalone && !direct && message.role !== "assistant") || !message.usage || typeof message.usage !== "object") return undefined;
 	const usage = message.usage as { input?: unknown; output?: unknown; cacheRead?: unknown; cacheWrite?: unknown; cost?: unknown };
 	const cost = usage.cost && typeof usage.cost === "object" ? count((usage.cost as { total?: unknown }).total) : 0;
 	const at =
@@ -88,6 +90,10 @@ export function usageRecordFromLine(line: string): UsageRecord | undefined {
 	const cacheRead = count(usage.cacheRead);
 	const cacheWrite = count(usage.cacheWrite);
 	if (!input && !output && !cacheRead && !cacheWrite && !cost) return undefined;
+	if (direct) {
+		const key = `codemode|${text(record.id, 100) ?? ""}|${at}`;
+		return { key, day: localDay(at), model: "Pi/Codemode", input, output, cacheRead, cacheWrite, cost, samples: 0 };
+	}
 	if (standalone) {
 		const label = cacheWarm ? "缓存预热" : summary || record.type === "compaction" ? "上下文压缩" : "分支摘要";
 		const key = `${record.type}|${text(record.id, 100) ?? ""}|${at}`;

@@ -9,6 +9,7 @@ const options = {
 	api: "grail-test-api",
 	models: [
 		{ id: "grail-judge-1", name: "本地鉴定模型", reasoning: false, cost: { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 } },
+		{ id: "grail-blind", name: "本地盲解模型", reasoning: false, cost: { input: 2, output: 2, cacheRead: 2, cacheWrite: 2 } },
 		{ id: "grail-unpriced", name: "未设置价格的本地鉴定模型", reasoning: false },
 	],
 	tokensPerSecond: 4000,
@@ -54,7 +55,7 @@ export default function grailProvider(pi) {
 		streamSimple(model, context, streamOptions) {
 			const prompt = promptText(context);
 			const step = prompt.startsWith("【圣杯盲解】") ? "blind" : prompt.startsWith("【圣杯对照】") ? "comparison" : "other";
-			if (process.env.GRAIL_TEST_LOG) appendFileSync(process.env.GRAIL_TEST_LOG, JSON.stringify({ step, cwd: process.cwd(), prompt }) + "\n");
+			if (process.env.GRAIL_TEST_LOG) appendFileSync(process.env.GRAIL_TEST_LOG, JSON.stringify({ step, cwd: process.cwd(), prompt, model: model.id }) + "\n");
 			let mode = "grail";
 			try {
 				mode = readFileSync(process.env.GRAIL_TEST_CONTROL, "utf8").trim();

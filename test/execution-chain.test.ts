@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { DesktopService } from "../src/backend.ts";
 import { isRefusalNotice } from "../src/werewolf.ts";
 import { addReviewUsage, type ReviewBudget } from "../src/review-usage.ts";
-import { UsageStatsCollector } from "../src/usage-stats.ts";
+import { UsageStatsCollector, usageRecordFromLine } from "../src/usage-stats.ts";
+import { sessionCost } from "../src/model-usage.ts";
 import { scoreTurn } from "../src/renderer/quality-verdict.ts";
 import { summarizeTurn } from "../src/renderer/transcript-presentation.ts";
 import { checkpointByEntry, checkpointSummary, checkpointTitle, completionCheckpoint } from "../src/renderer/turn-state.ts";
@@ -23,6 +24,29 @@ function settlementFixture() {
 	});
 	return { send: (event: unknown) => host.onEvent(runtime, event), outcomes };
 }
+
+test("direct Codemode charges block the next goal request without counting Agent rollups twice", async () => {
+	const goal = { active: true, goalId: "probe", turnsUsed: 1, maxCostUsd: 0.01, spentUsd: 0 };
+	const runtime = { conversationId: "c", liveTranscript: { tools: {} }, pendingUI: new Map(),
+		workingTurn: { active: true, goal: { ...goal } }, transcriptRevision: 0 };
+	const host = Object.assign(Object.create(DesktopService.prototype), {
+		options: {}, eventSequence: 0, store: { tasks: [], conversations: [{ id: "c", goal }], settings: {} },
+		runtimes: new Map([["c", runtime]]), emit() {}, turnSnapshot() {},
+	});
+	const assistant = fauxAssistantMessage("Working");
+	assistant.usage = { ...assistant.usage, cost: { ...assistant.usage.cost, total: 0.001 } };
+	const receipt = { role: "toolResult", toolName: "codemode", toolCallId: "run-1", content: [], timestamp: 123456789,
+		usage: { input: 4, output: 3, totalTokens: 7, cost: { total: 0.012 } } };
+	const rollup = { ...receipt, toolName: "Agent" };
+	const record = (message: unknown) => ({ type: "message", id: "fixture", message });
+	for (const message of [assistant, receipt, receipt, rollup]) host.onEvent(runtime, { type: "message_end", message });
+	assert.equal(goal.spentUsd, sessionCost([record(assistant), record(receipt)]));
+	assert.equal((await host.sessionPermit(runtime, { at: "request", spent: 0, anticipated: 0 })).customType, "desktop_goal_cost");
+	assert.equal(usageRecordFromLine(JSON.stringify(record(rollup))), undefined);
+	const parsed = usageRecordFromLine(JSON.stringify(record(receipt)));
+	assert.equal(parsed?.cost, 0.012);
+	assert.equal(parsed?.samples, 0);
+});
 
 test("successful retries clear the prior model error before host settlement and UI grading", async () => {
 	for (const success of [true, false]) {

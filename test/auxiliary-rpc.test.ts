@@ -15,11 +15,15 @@ async function setup(t: TestContext, promptTokens = 11, options: {
 	balance?: (checks: number) => string;
 	waitForBalance?: (checks: number) => Promise<void>;
 	readFirst?: boolean;
+	retryFirst?: boolean;
+	agentRetry?: boolean;
 	finalText?: string;
 } = {}) {
 	const fixture = await createCoreFixture();
 	await writeFile(resolve(fixture.agentDir, "settings.json"), JSON.stringify({
-		defaultProvider: "desktop-test", defaultModel: "desktop-test-1", retry: { enabled: false },
+		defaultProvider: "desktop-test", defaultModel: "desktop-test-1",
+		retry: options.agentRetry ? { enabled: true, baseDelayMs: 10000, maxRetries: 2, provider: { maxRetries: 0 } }
+			: { enabled: false, ...(options.retryFirst ? { provider: { maxRetries: 1 } } : {}) },
 		compaction: { enabled: !!options.auto, keepRecentTokens: 1, ...(options.auto ? { reserveTokens: 999700 } : {}) },
 	}));
 	const requests: { messages: unknown[]; max_tokens?: number; max_completion_tokens?: number; tools?: unknown[] }[] = [];
@@ -37,6 +41,16 @@ async function setup(t: TestContext, promptTokens = 11, options: {
 		let body = "";
 		for await (const chunk of request) body += String(chunk);
 		requests.push(JSON.parse(body));
+		if (options.agentRetry && requests.length === 1) {
+			response.writeHead(503, { "content-type": "application/json" });
+			response.end(JSON.stringify({ error: { message: "503 Service Unavailable", type: "server_error" } }));
+			return;
+		}
+		if (options.retryFirst && requests.length === 1) {
+			response.writeHead(429, { "content-type": "application/json", "retry-after": "0.1", "x-private": "hidden-header" });
+			response.end(JSON.stringify({ error: { message: "rate limited", type: "rate_limit_error" } }));
+			return;
+		}
 		if (body.includes("TEST_PAUSE")) {
 			pending.resolve();
 			return;
@@ -216,6 +230,70 @@ async function prompt(service: DesktopService, id: string, message: string) {
 		off();
 	}
 }
+
+test("a retry countdown survives refresh, rejects stale clicks and cancels just this wait", { timeout: 30000 }, async t => {
+	const { service, id, requests } = await setup(t, 11, { agentRetry: true });
+	const started = Promise.withResolvers<string>();
+	const off = service.subscribe(({ conversationId, event, retryWait }) => {
+		if (conversationId === id && event.type === "auto_retry_start" && retryWait) started.resolve(retryWait.id);
+	});
+	try {
+		const run = prompt(service, id, "simulate a transient server error");
+		const waitId = await Promise.race([started.promise, run.then(() => { throw new Error("retry did not start"); })]);
+		const snapshot = await service.snapshot();
+		assert.equal(snapshot.retryWait?.id, waitId);
+		assert.ok(snapshot.retryWait!.until > Date.now());
+		await assert.rejects(service.command({ type: "abort_retry", waitId: "stale" }, id), /已经结束/);
+		await service.command({ type: "abort_retry", waitId }, id);
+		await run;
+		assert.equal(requests.length, 1);
+		assert.equal((await service.snapshot()).retryWait, undefined);
+		await prompt(service, id, "new input");
+		assert.equal(requests.length, 2);
+	} finally { off(); }
+});
+
+test("RPC observes provider retries without forwarding headers, prompts or charging twice", { timeout: 30000 }, async t => {
+	const { service, id, requests, restart } = await setup(t, 11, { retryFirst: true });
+	const leaked: unknown[] = [];
+	const off = service.subscribe(({ event }) => {
+		if (event.type === "extension_ui_request" && event.method === "setStatus") leaked.push(event);
+	});
+	await prompt(service, id, "private test input");
+	off();
+	const snapshot = await service.snapshot();
+	assert.equal(requests.length, 2);
+	assert.deepEqual(leaked, []);
+	assert.equal(snapshot.recentRequests?.length, 1);
+	const sample = snapshot.recentRequests![0];
+	assert.deepEqual(sample.statuses, [429, 200]);
+	assert.equal(sample.responseCount, 2);
+	assert.equal(sample.outcome, "stop");
+	assert.ok(sample.firstDeltaMs !== undefined && sample.elapsedMs >= sample.firstDeltaMs);
+	assert.equal(sample.tokens?.input, 11);
+	assert.equal(sample.tokens?.output, 7);
+	assert.ok(sample.estimatedCostUsd && sample.estimatedCostUsd > 0);
+	assert.equal(sample.estimatedCostUsd, snapshot.stats?.cost);
+	assert.equal(snapshot.stats?.tokens.total, 18);
+	assert.doesNotMatch(JSON.stringify(sample), /hidden-header|private test input|fixture-only|complete/);
+	assert.equal((await (await restart()).snapshot()).recentRequests, undefined);
+});
+
+test("virtual routes enforce the physical provider's floor and do not touch the next direct summary", { timeout: 45000 }, async t => {
+	const { service, requests, id, checks } = await setup(t, 40_000);
+	const modelRouting = { explore: { provider: "desktop-deepseek", id: "deepseek-flash" } };
+	await service.saveSettings({ permission: "ask", theme: "light", minBalance: 5, modelRouting, autoRoute: true });
+	await service.command({ type: "set_model", provider: "desktop-test", modelId: "desktop-test-1" }, id);
+	await prompt(service, id, "查找项目入口");
+	assert.ok(checks() > 0);
+	assert.equal(requests.length, 0, "the selected router may not bypass the dispatched provider's balance check");
+	await service.saveSettings({ permission: "ask", theme: "light", minBalance: null });
+	await prompt(service, id, "查找项目入口");
+	assert.equal(requests.length, 1);
+	assert.equal((await service.snapshot()).state?.model?.id, "desktop-test-1");
+	await service.command({ type: "compact" }, id);
+	assert.equal(requests.length, 1, "a manual summary must use the selected main model");
+});
 
 test("manual compaction cannot bypass a balance floor or a lowered session limit", { timeout: 45000 }, async t => {
 	const { service, requests, id, checks } = await setup(t, 40_000);

@@ -260,6 +260,61 @@ test("a child interrupted by an app restart is reported once with the parent's n
 	} finally { await current.close(); await data.fixture.cleanup(); }
 });
 
+test("a queued result survives failed usage and acknowledgement writes without losing or doubling its tokens", { timeout: 60000 }, async () => {
+	const data = await setup();
+	let current = data.service;
+	try {
+		await run(current, "PARENT_BACKGROUND", "BACKGROUND_LAUNCHED");
+		await current.newConversation();
+		const [child] = await until(() => current.listTasks(), tasks => tasks[0]?.status === "completed", "completed child");
+		assert.ok(child.stats && child.stats.tokens.total > 0);
+		const tokens = child.stats.tokens.total;
+		await current.selectConversation(data.parentId);
+		await current.close();
+
+		// Keep the native RPC, queue and session manager. Fail just the first write of each kind.
+		const extension = join(data.fixture.root, "fail-first-receipts.ts");
+		await writeFile(extension, `
+			import toolControl from ${JSON.stringify(data.options.toolControlExtension)};
+			export default function(pi) {
+				let failUsage = true, failAck = true;
+				toolControl({
+					...pi,
+					appendUsage(record) {
+						if (record.kind === "subagent" && failUsage) { failUsage = false; throw new Error("usage unavailable"); }
+						pi.appendUsage(record);
+					},
+					appendEntry(name, data) {
+						if (name === "desktop_notification_ack" && failAck) { failAck = false; throw new Error("ack unavailable"); }
+						pi.appendEntry(name, data);
+					},
+				});
+			}`);
+		current = new DesktopService({ ...data.options, initialProject: undefined, toolControlExtension: extension });
+		const queued = await current.initialize();
+		assert.equal(queued.pendingTaskUsage?.tokens.total, tokens);
+		const charged = (snapshot: Snapshot) => snapshot.stats!.tokens.total - snapshot.messages.reduce((sum, message) =>
+			sum + (message.role === "assistant" ? message.usage.totalTokens : 0), 0);
+		const missing = await run(current, "PARENT_NEXT_MESSAGE", "BACKGROUND_HANDBACK_COMPLETE");
+		assert.equal(missing.pendingTaskNotifications, 1);
+		assert.equal(missing.pendingTaskUsage?.tokens.total, tokens);
+		assert.equal(charged(missing), 0);
+		const written = await run(current, "PARENT_PING", "UNEXPECTED_PROMPT");
+		assert.equal(written.pendingTaskNotifications, 1);
+		assert.equal(written.pendingTaskUsage, undefined);
+		assert.equal(charged(written), tokens);
+		await current.close();
+
+		current = new DesktopService({ ...data.options, initialProject: undefined });
+		const restored = await current.initialize();
+		assert.equal(restored.pendingTaskNotifications, undefined, "Pi persisted the result even though its acknowledgement failed");
+		assert.equal(restored.pendingTaskUsage, undefined, "already counted by Pi before the crash");
+		assert.equal(charged(restored), tokens);
+		assert.equal(notifications(restored).length, 1);
+		assert.equal((await current.listTasks())[0].notifiedTurn, 1);
+	} finally { await current.close(); await data.fixture.cleanup(); }
+});
+
 test("a user stop in the task drawer reports the stopped child to a live parent", { timeout: 60000 }, async () => {
 	const data = await setup();
 	try {
