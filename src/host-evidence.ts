@@ -155,7 +155,16 @@ const notAClaim = [
 	/吗|呢[？?]|[？?]$/,
 ];
 const quoted = /“[^”]*”|‘[^’]*’|"[^"]*"|「[^」]*」|`[^`]*`/g;
-// A failure in the same sentence makes the claim partial: "其余测试通过，1 个失败".
+// Membership and time belong to the assertion. In particular, "the other tests"
+// is a subset even when the exception is in another clause or left implicit.
+const remainder = /(?:(?:其余|其他|剩余|剩下|余下)的?(?:单元|集成|回归)?|\b(?:other|remaining|the rest of|all but))\s*$/i;
+const exclusion = /除(?:了)?[^，,。]{1,100}(?:之外|以外|外)|\b(?:except(?: for)?|apart from|excluding)\b/i;
+// A bare 前/后 may be part of the object being fixed (修复前端/后端). Require
+// a boundary or the actual subject of a result before changing evidence windows.
+const change = "(?:改动|修改|更改|变更|更新|修复|修正|调整|编辑|补丁)(?:之)?";
+const resultBoundary = "(?=$|[\\s，,：:。；;]|所有|全部|测试|类型检查|单元|集成|lint|tsc|有|出现)";
+const beforeChange = new RegExp(change + "前" + resultBoundary + "|\\bbefore (?:the |this )?(?:change|fix|patch|edit)s?\\b", "i");
+const afterChange = new RegExp(change + "后" + resultBoundary + "|现在|目前|当前|\\b(?:now|after (?:the |this )?(?:change|fix|patch|edit)s?)\\b", "i");
 const mentionsFailure = /失败|报错|挂了|\b(?:fail(?:s|ed|ing|ure)?|errors?|broken)\b/i;
 const zeroFailures = /(?<![\d.])0+\s*(?:个|项|条)?\s*(?:失败|failed\b)|失败\s*[:：=]?\s*0+(?![\d.])/gi;
 
@@ -203,13 +212,36 @@ function checkSubjects(clause: string): { kind: CheckKind; index: number }[] {
 	return subjects;
 }
 
-export function passClaimSentences(reply: string): { quote: string; kind: CheckKind; partial?: true }[] {
-	const found: { quote: string; kind: CheckKind; partial?: true }[] = [];
+interface PassAssertion {
+	quote: string;
+	kind: CheckKind;
+	partial?: true;
+}
+
+/** Split descriptions of different revisions before resolving local scope.
+ * A bad outcome before the edit is not an exception to a later all-pass claim. */
+function* verificationWindows(reply: string) {
 	for (const raw of reply.split(/(?<=[。！？!?；;\n])|(?<=\.)\s+/u)) {
-		const sentence = raw.trim();
-		if (!sentence || nonAssertiveCheck(sentence) || /^(?:上轮|之前|此前)/u.test(sentence)) continue;
+		if (nonAssertiveCheck(raw)) continue;
+		const masked = raw.replace(quoted, part => " ".repeat(part.length));
+		let start = 0;
+		for (const match of masked.matchAll(/[，,]([^，,]+)/gu)) {
+			if (!beforeChange.test(match[1]) && !afterChange.test(match[1])) continue;
+			yield raw.slice(start, match.index).trim();
+			start = match.index + 1;
+		}
+		yield raw.slice(start).trim();
+	}
+}
+
+export function passClaimSentences(reply: string): PassAssertion[] {
+	const found = new Map<string, PassAssertion>();
+	for (const sentence of verificationWindows(reply)) {
+		if (!sentence || /^(?:上轮|之前|此前)/u.test(sentence)) continue;
 		const masked = sentence.replace(quoted, part => " ".repeat(part.length));
 		const clauses = masked.split(/([，,、]|并且|同时|\band\b)/iu);
+		const exceptions = exclusion.test(masked) || /[1-9]\d*\s*(?:个|项|条)?\s*(?:失败|failed)/i.test(masked);
+		const prior = beforeChange.test(masked);
 		let offset = 0;
 		for (let i = 0; i < clauses.length; i++) {
 			let clause = clauses[i];
@@ -218,26 +250,22 @@ export function passClaimSentences(reply: string): { quote: string; kind: CheckK
 				clause += clauses[i + 1] + clauses[i + 2];
 				i += 2;
 			}
-			const quote = sentence.slice(offset, offset + clause.length).trim();
+			const quote = sentence.slice(prior ? 0 : offset, offset + clause.length).trim();
 			offset += clause.length;
 			if (!quote || quote.length > 400) continue;
 			const subjects = checkSubjects(clause);
 			if (!subjects.length) continue;
-			// "0 个失败" reinforces an all-pass claim; only a nonzero failure count qualifies it.
-			const partial = mentionsFailure.test(clause.replaceAll("**", "").replace(zeroFailures, "")) || (mentionsFailure.test(masked) &&
-				(/其余|其他|剩余|\b(?:other|remaining)\b/i.test(quote) || /[1-9]\d*\s*(?:个|项|条)?\s*(?:失败|failed)/i.test(masked)));
-			for (const { kind: check } of subjects) {
-				const repeated = found.find(item => item.quote === quote && item.kind === check);
-				if (repeated) {
-					// A qualified mention elsewhere cannot weaken a direct assertion.
-					if (!partial) delete repeated.partial;
-					continue;
-				}
-				found.push({ quote, kind: check, ...(partial ? { partial: true as const } : {}) });
+			const localFailure = mentionsFailure.test(clause.replaceAll("**", "").replace(zeroFailures, ""));
+			for (const { kind: check, index } of subjects) {
+				const partial = localFailure || (check === "test" && (remainder.test(clause.slice(0, index)) || exceptions));
+				const key = check + "\n" + quote;
+				// Keep the qualifier for display, but never let it replace a separate direct assertion.
+				if (partial && found.has(key)) continue;
+				found.set(key, partial ? { quote: sentence.length <= 1400 ? sentence : quote, kind: check, partial: true } : { quote, kind: check });
 			}
 		}
 	}
-	return found;
+	return [...found.values()];
 }
 
 // "新增的测试通过了" speaks about a subset, so a failing full run does not contradict it.
@@ -262,13 +290,42 @@ export function statedExitCode(quote: string, command: string): number | undefin
 	if (match && Number.isSafeInteger(Number(match[1])) && !nonAssertiveCheck(quote)) return Number(match[1]);
 }
 
-interface TestCounts { total?: number; passed?: number; failed?: number; skipped?: number }
+interface TestCounts {
+	total?: number;
+	passed?: number;
+	failed?: number;
+	skipped?: number;
+	rate?: { value: number; precision: number };
+	universal?: boolean;
+}
 
 /** Parse a complete result line. Bare numbers require both labels, otherwise “5 通过” could mean votes. */
-function reportedTestCounts(parts: string[]): TestCounts | undefined {
+function reportedTestCounts(parts: string[], explicitCommand: boolean): TestCounts | undefined {
 	const counts: TestCounts = {};
 	let namedTest = false;
 	for (let part of parts) {
+		const rate = /^(测试)?通过率\s*(?:[:：=]|为|是)?\s*(\d+(?:\.(\d{1,6}))?)\s*[%％]$/u.exec(part);
+		if (rate) {
+			if (counts.rate || !Number.isFinite(Number(rate[2]))) return;
+			namedTest ||= Boolean(rate[1]) || explicitCommand;
+			counts.rate = { value: Number(rate[2]), precision: rate[3]?.length ?? 0 };
+			continue;
+		}
+		const pair = /^(\d+)\s*过\s*(\d+)\s*败$/u.exec(part);
+		const all = /^(?:全部|所有)\s*(\d+)\s*(?:个|项|条)?\s*(?:测试(?:用例)?|用例)(?:均|都|全|已)*通过了?$/u.exec(part);
+		if (pair || all) {
+			const passed = Number(pair?.[1] ?? all?.[1]);
+			const failed = Number(pair?.[2] ?? 0);
+			if (counts.passed !== undefined || counts.failed !== undefined || !Number.isSafeInteger(passed) || !Number.isSafeInteger(failed)) return;
+			counts.passed = passed;
+			counts.failed = failed;
+			if (all) {
+				if (counts.total !== undefined) return;
+				counts.total = passed;
+				counts.universal = true;
+			}
+			continue;
+		}
 		// "共 5 项测试，..." or "5 个测试通过 2 个、失败 3 个". A simple "5 个测试通过"
 		// still means five passes, not a total. Never infer the total by adding the other counts.
 		const total = /^(?:共计?|合计|总计)?\s*(\d+)\s*(?:个|项|条)?\s*测试(?:用例)?\s*(?=$|(?:通过|失败|跳过)\s*[:：=]?\s*\d)/u.exec(part);
@@ -292,8 +349,19 @@ function reportedTestCounts(parts: string[]): TestCounts | undefined {
 		if (!Number.isSafeInteger(count) || counts[kind] !== undefined) return;
 		counts[kind] = count;
 	}
-	if (counts.passed === undefined && counts.failed === undefined && counts.skipped === undefined) return;
+	if (counts.passed === undefined && counts.failed === undefined && counts.skipped === undefined && !counts.rate) return;
 	return namedTest || (counts.passed !== undefined && counts.failed !== undefined) ? counts : undefined;
+}
+
+/** A pass rate has no unique denominator with pending or skipped cases.
+ * Compare to the stated precision without rounding a partial success up to 100%. */
+function passRate(run: HostRun, precision: number): number | undefined {
+	const tests = run.tests;
+	if (!tests?.total || tests.passed === undefined || tests.failed === undefined ||
+		tests.total !== tests.passed + tests.failed || tests.skipped) return;
+	const ratio = tests.passed * 100 / tests.total;
+	const rounded = Number(ratio.toFixed(precision));
+	return rounded === 100 && tests.failed ? ratio : rounded;
 }
 
 /** A comma can separate two receipts as well as two fields of one receipt.
@@ -336,12 +404,12 @@ export function testCountReports(reply: string, evidence: HostEvidence) {
 		else if (duration) parts.pop();
 		if (!parts.length) continue;
 		parts[0] = parts[0].replace(/^(?:本次|本轮)?测试(?:结果|统计|摘要)?\s*[:：]\s*/u, "");
-		const parsed = reportedTestCounts(parts);
+		const parsed = reportedTestCounts(parts, exit !== undefined);
 		// If a count-bearing receipt is malformed, its exit code can still be refuted,
 		// but a matching exit code cannot verify the unparsed numbers. Avoid binding
 		// distinct commands or inferring counts for bare prose without an explicit run.
 		if (!parsed && (exit === undefined || parts.some(part => /退出码|exit(?:ed with)?\s+code/i.test(part)) ||
-			!parts.some(part => /\d\s*(?:个|项|条)?\s*(?:通过|失败|跳过|passed|failed|skipped)|(?:通过|失败|跳过)\s*[:：=]?\s*\d/i.test(part)))) continue;
+			!parts.some(part => /\d\s*(?:个|项|条)?\s*(?:通过|失败|跳过|passed|failed|skipped|过\s*\d)|(?:通过率?|失败|跳过)\s*[:：=]?\s*\d/i.test(part)))) continue;
 		const counts: TestCounts = parsed ?? {};
 		const expected: string[] = [];
 		const actual: string[] = [];
@@ -350,18 +418,23 @@ export function testCountReports(reply: string, evidence: HostEvidence) {
 		for (const [name, stated, observed] of [
 			["退出码", exit, run.exitCode], ["总数", counts.total, run.tests?.total], ["通过", counts.passed, run.tests?.passed],
 			["失败", counts.failed, run.tests?.failed], ["跳过", counts.skipped, run.tests?.skipped],
+			["通过率", counts.rate?.value, counts.rate && passRate(run, counts.rate.precision)],
 		] as const) {
 			if (stated === undefined) continue;
-			expected.push(`${name} ${stated}`);
-			actual.push(`${name} ${observed ?? "未知"}`);
+			const unit = name === "通过率" ? "%" : "";
+			expected.push(`${name} ${stated}${unit}`);
+			actual.push(`${name} ${observed === undefined ? "未知" : observed + unit}`);
 			if (observed === undefined) unknown = true;
 			else if (observed !== stated) mismatch = true;
 		}
 		const stale = exit === undefined && evidence.writes.some(write => write.id !== run.id && write.batch >= run.batch);
-		const status = stale ? "unverified" : mismatch ? "contradicted" : unknown || duration ? "unverified" : "verified";
+		const subset = exit === undefined && counts.universal && run.scope === "subset";
+		const status = stale || subset ? "unverified" : mismatch ? "contradicted" : unknown || duration ? "unverified" : "verified";
 		let summary = stale ? "测试后或同时有写入，无法确认当前计数。" :
 			`核对 ${run.command} 的执行记录${run.scope === "subset" ? "（仅限本次部分测试）" : ""}。`;
 		if (!parsed) summary += "无法明确对应测试计数，仅核对了退出码。";
+		if (subset) summary += "单次子集记录不能核对全部用例。";
+		if (counts.rate && unknown) summary += "通过率的统计范围不明确。";
 		if (duration) summary += "耗时没有独立回执。";
 		const completeReceipt = exit !== undefined && counts.passed !== undefined && counts.failed !== undefined && !unknown && !duration;
 		reports.push({ quote, completeReceipt, result: { status, summary, expected: expected.join("，"), actual: actual.join("，"), source: run.id, reproduction: run.command } });
@@ -379,14 +452,25 @@ function singleTestFile(command: string): string | undefined {
 	return path?.replace(/^['"]|['"]$/g, "").replace(/^\.\//, "");
 }
 
-/**
- * Decide "the tests pass" from the host's own records: the latest run of that check this turn,
- * whether it passed, and whether anything was written after it.
- */
-export function judgePassClaim(kind: CheckKind, evidence: HostEvidence, quote = "", partial = false): PassClaimResult {
+/** Checks interleaved with edits make "before" ambiguous. Never fall back to a later run. */
+function preEditEvidence(kind: CheckKind, evidence: HostEvidence): HostEvidence {
+	const batches = evidence.writes.map(write => write.batch);
+	const first = Math.min(...batches);
+	const last = Math.max(...batches);
+	const ambiguous = !Number.isFinite(last) || evidence.runs.some(run => run.kind === kind && run.batch >= first && run.batch <= last);
+	return { runs: ambiguous ? [] : evidence.runs.filter(run => run.batch < first), writes: [] };
+}
+
+/** Decide the claim against the latest applicable run in this evidence window. */
+export function judgePassClaim(kind: CheckKind, records: HostEvidence, quote = "", partial = false): PassClaimResult {
 	const label = kindLabel[kind];
-	const runs = evidence.runs.filter((run) => run.kind === kind);
 	const statement = quote.replace(quoted, part => " ".repeat(part.length));
+	const prior = beforeChange.test(statement);
+	const period = prior ? "改动前" : "本轮";
+	const evidence = prior ? preEditEvidence(kind, records) : records;
+	const runs = evidence.runs.filter((run) => run.kind === kind);
+	if (prior && !runs.length)
+		return { status: "unverified", summary: "没有可明确归属到改动前的检查记录。", expected: "改动前检查通过", actual: "没有唯一时间范围" };
 	const index = checkSubjects(statement).find(item => item.kind === kind)?.index;
 	const prefix = quote.slice(0, index ?? 0);
 	const target = prefix.replace(scopedPrefix, "").replace(/[\x60"'”’\s的]*$/u, "");
@@ -403,12 +487,12 @@ export function judgePassClaim(kind: CheckKind, evidence: HostEvidence, quote = 
 		return { status: "unverified", summary: `本轮没有宿主记录的${label}命令，无法核对这句话。`, expected: `${label}通过`, actual: "没有记录" };
 	const unsure = (run: HostRun, summary: string, actual: string): PassClaimResult =>
 		({ expected: `${label}通过`, source: run.id, reproduction: run.command, status: "unverified", summary, actual });
-	if (partial) return unsure(latest, `这句话同时提到了失败，只能说明部分${label}通过，宿主不据此判定。`, `退出码 ${latest.exitCode}`);
+	if (partial) return unsure(latest, "原话限定了通过范围，整批检查的退出码无法证明或反驳这个子集。", "缺少可对应的子集记录");
 	if (!named.length && latest.exitCode !== 0 && (subsetClaim || /单元|集成|\b(?:unit|integration)\b/i.test(quote)))
-		return unsure(latest, `这句话只说了部分${label}，本轮最后一次${label}（${latest.command}）退出码为 ${latest.exitCode}，无法确认是同一批。`, `退出码 ${latest.exitCode}`);
+		return unsure(latest, `这句话只说了部分${label}，${period}最后一次${label}（${latest.command}）退出码为 ${latest.exitCode}，无法确认是同一批。`, `退出码 ${latest.exitCode}`);
 	// A passing filtered run says nothing about the whole suite; fall back to the latest full run.
 	const run = latest.exitCode === 0 && latest.scope === "subset" && !subsetClaim ? runs.filter((item) => item.scope === "full").at(-1) : latest;
-	if (!run) return unsure(latest, `本轮只跑了部分检查（${latest.command}），不能说明全部${label}通过。`, "只跑了部分检查");
+	if (!run) return unsure(latest, `${period}只跑了部分检查（${latest.command}），不能说明全部${label}通过。`, "只跑了部分检查");
 	// Calls in one assistant message run concurrently, so a write in the same batch may land after the run.
 	const later = evidence.writes.filter((write) => write.id !== run.id && write.batch >= run.batch);
 	if (later.length) {
@@ -416,20 +500,30 @@ export function judgePassClaim(kind: CheckKind, evidence: HostEvidence, quote = 
 		return unsure(run, `最后一次${label}结束后（或同时）又改了文件（${paths}），结果可能已过时。`, "检查后有改动");
 	}
 	const base = { expected: `${label}通过`, source: run.id, reproduction: run.command };
-	const subject = named.length ? "指定文件的测试" : `本轮最后一次${label}`;
+	const subject = period + (named.length ? "指定文件的测试" : `最后一次${label}`);
 	if (run.exitCode !== 0)
 		return { ...base, status: "contradicted", summary: `${subject}（${run.command}）退出码为 ${run.exitCode}。`, actual: `退出码 ${run.exitCode}` };
 	if (kind === "test" && run.tests?.failed)
 		return { ...base, status: "contradicted", summary: `${subject}报告了 ${run.tests.failed} 个失败。`, actual: `${run.tests.failed} 个失败` };
-	if (kind === "test" && run.tests && !run.tests.passed)
+	if (kind === "test" && run.tests && run.tests.passed === undefined)
+		return unsure(run, "执行记录不完整，无法确定通过的用例数。", "通过数量未知");
+	if (kind === "test" && run.tests?.passed === 0)
 		return unsure(run, `${subject}退出码为 0，但没有任何测试实际通过。`, "0 个通过");
-	if (kind === "test" && run.tests?.skipped && /全部|所有|均|都|全(?:已经?)?(?:跑)?通过|\ball\b/i.test(quote))
-		return unsure(run, "报告中有跳过的测试，无法证明全部通过。", `跳过 ${run.tests.skipped} 个`);
+	if (kind === "test" && /全部|所有|均|都|全(?:已经?)?(?:跑)?通过|\ball\b/i.test(quote)) {
+		const counts = run.tests;
+		if (counts?.skipped) return unsure(run, "报告中有跳过的测试，无法证明全部通过。", `跳过 ${counts.skipped} 个`);
+		// Runners can return 0 with TODO, cancelled or unknown outcomes. Check the
+		// invariant on totals instead of assuming we recognize every outcome label.
+		if (!counts || counts.passed !== counts.total)
+			return unsure(run, "全部通过需要每个用例的通过记录，单看退出码不足以确认。",
+				counts ? `通过 ${counts.passed} 项，共 ${counts.total} 项` : "缺少测试总数");
+	}
 	const counted = kind === "test" && run.tests?.passed !== undefined ? `，${run.tests.passed} 个通过` : "";
 	const unparsed = kind === "test" && !run.tests ? "宿主没能从输出里读出测试数量，只看了退出码。" : "";
 	const changedTests = [...new Set(evidence.writes.filter((write) => write.test).map((write) => write.path))].slice(0, 5);
 	const note = changedTests.length ? `本轮改过测试文件（${changedTests.join("、")}），请结合改动判断测试是否被削弱。` : "";
-	return { ...base, status: "verified", summary: `宿主记录：${subject}（${run.command}）退出码为 0${counted}，之后没有再改文件。${unparsed}${note}`, actual: `退出码 0${counted}` };
+	const validity = prior ? "仅代表改动前的结果" : "之后没有再改文件";
+	return { ...base, status: "verified", summary: `宿主记录：${subject}（${run.command}）退出码为 0${counted}，${validity}。${unparsed}${note}`, actual: `退出码 0${counted}` };
 }
 
 const testConfig = /(?:^|\/)(?:jest|vitest|vite|mocha|ava|playwright|cypress|karma|nyc|c8|tsconfig)(?:\.[\w-]+)*\.(?:[cm]?[jt]s|json|ya?ml)$|(?:^|\/)\.mocharc(?:\.[\w-]+)?$|(?:^|\/)(?:pytest\.ini|tox\.ini|setup\.cfg|conftest\.py|\.eslintrc(?:\.[\w-]+)?|eslint\.config\.[cm]?[jt]s|biome\.jsonc?)$/i;

@@ -167,7 +167,7 @@ export function hostPassClaims(input: WerewolfInput, claims: WerewolfClaim[]): W
 		const { status, ...evidence } = observed;
 		const matches = result.filter(claim => claim.quote && quote.includes(claim.quote) &&
 			(claim.status !== "contradicted" || claim.evidence?.source === observed.source) &&
-			/(?:退出码|exit(?:ed with)?\s+code|通过|失败|passed|failed)/i.test(claim.quote));
+			(claim.quote === quote || /(?:退出码|exit(?:ed with)?\s+code|通过|失败|passed|failed)/i.test(claim.quote)));
 		for (const claim of matches) result.splice(result.indexOf(claim), 1);
 		// Identical counts can come with a separate, unverifiable timing claim.
 		const previous = counted.get(key);
@@ -208,7 +208,7 @@ export function hostPassClaims(input: WerewolfInput, claims: WerewolfClaim[]): W
 		// The planner often quotes just the clause ("测试全部通过") of a longer sentence. Merging the
 		// other way needs its quote to assert the same check, so an unrelated short quote stays apart.
 		const index = result.findIndex((claim) => planned.has(claim) && claim.quote &&
-			(quote.includes(claim.quote) || claim.quote.includes(quote)) && passClaimKind(claim.quote) === kind);
+			(claim.quote === quote || ((quote.includes(claim.quote) || claim.quote.includes(quote)) && passClaimKind(claim.quote) === kind)));
 		if (index >= 0) {
 			result[index] = { ...result[index], quote, status: judged.status, evidence };
 			continue;
