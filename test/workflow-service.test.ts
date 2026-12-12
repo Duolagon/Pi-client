@@ -500,3 +500,38 @@ test("StructuredOutput schema validator enforces max 5 retries and /batch bundle
 		await rm(root, { recursive: true, force: true });
 	}
 });
+
+test("initialize persists the failed status of workflows interrupted by a restart", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pi-wf-restart-"));
+	try {
+		const workflowsDir = join(dir, "workflows");
+		await mkdir(workflowsDir, { recursive: true });
+		await writeFile(join(workflowsDir, "wf_stale.json"), JSON.stringify({
+			version: 1,
+			workflow: {
+				id: "wf_stale", conversationId: "c", rootConversationId: "c", project: dir,
+				status: "running", steps: {}, createdAt: 1,
+				input: { script: "return 1;" },
+			},
+		}));
+		const service = new WorkflowService({
+			dataDir: () => dir,
+			callbacks: {
+				workerPath: () => workerEntryTs,
+				permissionMode: () => "ask",
+				runAgentStep: async () => { throw new Error("unreachable"); },
+			},
+		});
+		try {
+			await service.initialize();
+			assert.equal(service.get("wf_stale")?.status, "failed");
+			const persisted = JSON.parse(await readFile(join(workflowsDir, "wf_stale.json"), "utf8")).workflow;
+			assert.equal(persisted.status, "failed");
+			assert.match(persisted.error, /重启/);
+		} finally {
+			await service.close();
+		}
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});

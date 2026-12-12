@@ -250,6 +250,7 @@ export class WorkflowService {
 						wf.error = "应用已重启；可使用工作流 Journal 恢复继续运行。";
 						delete wf.pendingApproval;
 						this.settleRunningSteps(wf, "应用已重启，这一步未完成。");
+						await this.saveWorkflow(wf);
 					}
 					this.workflows.set(wf.id, wf);
 				} catch {}
