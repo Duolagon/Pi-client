@@ -2198,6 +2198,7 @@ button:not(:disabled):active {
 
 /* 2-Column macOS System Settings Center */
 .modal.cc-settings-modal { width: min(860px, calc(100vw - 32px)); }
+.modal.cc-connect-modal .modal-shell,
 .modal.cc-settings-modal .modal-shell {
 	width: 100%;
 	max-width: 860px;
@@ -2206,6 +2207,25 @@ button:not(:disabled):active {
 	display: flex;
 	flex-direction: column;
 	overflow: hidden;
+}
+
+.modal.cc-connect-modal .modal-shell > form.live-settings {
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+	flex: 1;
+	overflow: hidden;
+	padding: 0;
+}
+
+.cc-connect-modal .cc-settings-main {
+	flex: 1;
+}
+
+.cc-settings-footer :is(.live-error, .live-notice) {
+	max-height: 16vh;
+	overflow: auto;
+	overflow-wrap: anywhere;
 }
 
 .cc-settings-layout {
@@ -4857,7 +4877,10 @@ body.cc-resizing .live-app {
 
 /* Unified Settings search & capability hub links */
 .cc-settings-search {
-	position: relative;
+	position: sticky;
+	top: 0;
+	z-index: 2;
+	flex-shrink: 0;
 	display: flex;
 	align-items: center;
 	gap: 6px;
@@ -4867,6 +4890,10 @@ body.cc-resizing .live-app {
 	border-radius: 8px;
 	border: 1px solid var(--cl-line);
 	background: var(--cl-surface);
+}
+
+.cc-settings-search:focus-within {
+	outline: 2px solid var(--cl-clay);
 }
 
 .cc-settings-search svg {

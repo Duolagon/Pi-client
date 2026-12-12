@@ -164,6 +164,8 @@ export function SettingsDialog({
 	const [noProxy, setNoProxy] = useState(settings.noProxy ?? "");
 	const [caFile, setCaFile] = useState(settings.caFile ?? "");
 	const [allowProxyFakeIp, setAllowProxyFakeIp] = useState(settings.allowProxyFakeIp === true);
+	const apiKeyRef = useRef<HTMLInputElement>(null);
+	const themeRef = useRef<HTMLDivElement>(null);
 	const [apiKey, setApiKey] = useState("");
 	const [keyCommand, setKeyCommand] = useState(initial.keyCommand);
 	const [headerText, setHeaderText] = useState("");
@@ -332,6 +334,7 @@ export function SettingsDialog({
 		if (connectionOnly) {
 			if ((mode === "custom" && !modelId.trim()) || typeof parsedHeaders === "string" || (mode === "preset" && !hasKey)) {
 				if (mode === "custom") setAdvanced(true);
+				else if (!hasKey) apiKeyRef.current?.focus();
 				setError(typeof parsedHeaders === "string" ? parsedHeaders : mode === "custom" ? "请填写自定义模型 ID。" : `请填写 ${preset.name} 的 API Key。`);
 				return;
 			}
@@ -523,8 +526,8 @@ export function SettingsDialog({
 	};
 	const activeSection = connectionOnly ? "connection" : section;
 	const navItems = [
-		{ id: "connection" as const, label: "连接与模型", keywords: "api key provider anthropic openai gemini deepseek openrouter base url", icon: Plug },
-		{ id: "appearance" as const, label: "权限与外观", keywords: "theme light dark grail sandbox seatbelt editor output style 主题 沙箱 编辑器", icon: ShieldCheck },
+		{ id: "connection" as const, label: "连接与模型", keywords: "api key apikey 密钥 密匙 令牌 服务商 接口地址 自定义 provider anthropic openai gemini deepseek openrouter base url", icon: Plug },
+		{ id: "appearance" as const, label: "权限与外观", keywords: "theme light dark grail sandbox seatbelt editor output style 主题 深色 暗色 夜间 黑色 浅色 亮色 跟随系统 圣杯 只读 默认权限 沙箱 编辑器", icon: ShieldCheck },
 		{ id: "agents" as const, label: "Agent 与自动化", keywords: "subagent fork concurrent depth cron teams hooks 子agent 并发 定时", icon: Bot },
 		{ id: "multi" as const, label: "Multi 协作方案", keywords: "multi 模型 方案 主控 实现 审查 codex claude kimi deepseek 强度", icon: Bot },
 		{ id: "routing" as const, label: "模型路由与评审", keywords: "explore plan review fallback grail 路由 备用 鉴定 主控 思考强度", icon: Route },
@@ -551,7 +554,7 @@ export function SettingsDialog({
 		<Modal
 			title={connectionOnly ? "连接模型" : "设置与模型连接"}
 			wide={!connectionOnly}
-			className={connectionOnly ? "" : "cc-settings-modal"}
+			className={connectionOnly ? "cc-connect-modal" : "cc-settings-modal"}
 			close={() => void requestClose()}
 		>
 			<form
@@ -570,6 +573,14 @@ export function SettingsDialog({
 								aria-label="搜索设置项"
 								placeholder="搜索设置或能力…"
 								value={navFilter}
+								onKeyDown={(event) => {
+									if (event.key !== "Enter") return;
+									event.preventDefault();
+									if (event.nativeEvent.isComposing) return;
+									if (/密钥|密匙|令牌|api ?key/.test(navQuery)) apiKeyRef.current?.focus();
+									else if (/主题|深色|暗色|夜间|黑色|浅色|亮色|跟随系统|外观|dark|light|theme/.test(navQuery))
+										themeRef.current?.querySelector("button")?.focus();
+								}}
 								onChange={(e) => {
 									const next = e.target.value;
 									setNavFilter(next);
@@ -581,6 +592,12 @@ export function SettingsDialog({
 								}}
 							/>
 						</div>
+						{navQuery && !visibleNavItems.length && !visibleHubItems.length && (
+							<div role="status">
+								<p className="subtle-note">没有匹配的设置，请换个关键词。</p>
+								<button type="button" className="cc-mini-btn" onClick={() => setNavFilter("")}>清空搜索</button>
+							</div>
+						)}
 						<SlidingTabList variant="nav" className="cc-settings-nav-track">
 							{visibleNavItems.map((item) => {
 								const Icon = item.icon;
@@ -662,6 +679,7 @@ export function SettingsDialog({
 						API Key {storedKey && <span className="live-setting-saved">已保存</span>}
 					</span>
 					<input
+						ref={apiKeyRef}
 						aria-label="API Key"
 						type="password"
 						autoComplete="off"
@@ -967,7 +985,7 @@ export function SettingsDialog({
 							/>
 							<small>为未单独设置权限的会话使用。输入框旁的权限选择只影响当前会话。</small>
 						</div>
-						<div className="field-label">
+						<div className="field-label" ref={themeRef}>
 							外观
 							<SelectPopover
 								ariaLabel="外观"

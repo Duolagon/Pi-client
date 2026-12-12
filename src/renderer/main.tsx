@@ -2342,7 +2342,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 						<div className="cl-side-foot-status">
 							<span className={`cl-engine ${ready ? "ok" : ""}`}>
 								<i />
-								{ready ? "Pi 引擎就绪" : "引擎未就绪"}
+								{!ready ? "引擎未就绪" : !snapshot.models.length ? "未连接模型" : "Pi 引擎就绪"}
 							</span>
 							<button
 								type="button"
@@ -3073,7 +3073,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 															: isGrail ? "向圣杯许下你的编程愿望" : "今天想一起构建什么？"
 														: isGrail
 															? "选择召唤结界（工作目录）"
-															: "选择工作目录开始"}
+															: snapshot.models.length ? "选择工作目录开始" : "连接模型并选择项目"}
 												</h1>
 												{snapshot.active && project && (
 													<div className="cc-empty-context-pill">
@@ -3625,6 +3625,11 @@ function Desktop({ api }: { api: DesktopAPI }) {
 									if (running && activePhase === "compacting" && !waitingForInput) {
 										return { active: true, label: runLabels.compacting, detail: childSuffix };
 									}
+								if (!running && !activeChildren) {
+									if (!snapshot.models.length || (snapshot.active && !snapshot.state?.model))
+										return { active: false, label: "草稿可编辑，连接模型后可发送" };
+									if (!snapshot.active) return { active: false, label: "选择项目后可发送" };
+								}
 								if (activeTodo && latestTodos.length > 0) {
 									return {
 										active: running || activeChildren > 0,

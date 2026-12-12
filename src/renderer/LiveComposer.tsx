@@ -491,7 +491,12 @@ export function LiveComposer({
 			}
 		}
 		unknownConfirmed.current = "";
-		if (disabled || (!trimmed && !attachments.length)) return;
+		if (!trimmed && !attachments.length) return;
+		if (!changing && !sending && !running) {
+			if (!snapshot.models.length || (snapshot.active && !hasModel)) return openSettings();
+			if (!snapshot.active) return onOpenProject();
+		}
+		if (disabled) return;
 		let effectiveText = draft;
 		if (trimmed.startsWith("/") && attachments.length > 0) {
 			const slashSkillMatch = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(trimmed);
@@ -915,13 +920,11 @@ export function LiveComposer({
 					}}
 					style={{ minHeight: "62px", maxHeight: "200px" }}
 					placeholder={
-						snapshot.active
-							? hasModel
-								? snapshot.settings.theme === "grail"
-									? "向圣杯许愿，或在咏唱中补充指令…"
-									: "描述任务，或在运行中补充指令…"
-								: "先在设置中连接 Pi 的模型配置"
-							: "先打开项目文件夹"
+						!snapshot.models.length || (snapshot.active && !hasModel)
+							? "可以先写下任务，按 Enter 连接模型"
+							: !snapshot.active ? "先打开项目文件夹"
+							: snapshot.settings.theme === "grail" ? "向圣杯许愿，或在咏唱中补充指令…"
+							: "描述任务，或在运行中补充指令…"
 					}
 					onChange={(event) => {
 						setSlashDismissed(false);
@@ -1213,13 +1216,13 @@ export function LiveComposer({
 								</SurfacePresence>
 							</div>
 						)}
-						{!snapshot.active ? (
-							<button type="button" className="cl-config cc-dock-setup-cta" onClick={onOpenProject}>
-								选择项目
-							</button>
-						) : !hasModel ? (
+						{!snapshot.models.length || (snapshot.active && !hasModel) ? (
 							<button type="button" className="cl-config cc-dock-setup-cta" onClick={openSettings}>
 								连接模型
+							</button>
+						) : !snapshot.active ? (
+							<button type="button" className="cl-config cc-dock-setup-cta" onClick={onOpenProject}>
+								选择项目
 							</button>
 						) : !snapshot.commands.length ? (
 							<button type="button" className="cl-config" onClick={openSettings}>
@@ -1246,7 +1249,7 @@ export function LiveComposer({
 								</button>
 							</>
 						)}
-						<button
+						{(running || (snapshot.active && hasModel)) && <button
 							type="submit"
 							className={`cl-send ${launching ? "is-launching" : ""}`.trim()}
 							aria-label={running ? "追加指令" : "发送任务"}
@@ -1255,7 +1258,7 @@ export function LiveComposer({
 						>
 							{snapshot.settings.theme === "grail" ? <CommandSealIcon width={15} height={15} /> : <ArrowUp size={15} />}
 							<span>{running ? "追加" : "发送"}</span>
-						</button>
+						</button>}
 					</div>
 				</div>
 			</form>

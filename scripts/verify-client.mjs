@@ -2389,6 +2389,15 @@ async function verifyClient() {
 	if (workspaceScreenshots) await multiSettingsGroup.screenshot({path:join(workspaceScreenshots,"multi-settings.png"),scale:"css",animations:"disabled"});
 	await selectValue(roleEffort("实现"), "high");
 	const settingsSearch = multiDialog.getByRole("searchbox", { name: "搜索设置项" });
+	await settingsSearch.fill("密钥");
+	await settingsSearch.press("Enter");
+	assert.equal(await multiDialog.getByLabel("API Key", { exact: true }).evaluate(el => el === document.activeElement), true);
+	await settingsSearch.fill("无匹配的测试词");
+	await multiDialog.getByRole("button", { name: "清空搜索" }).click();
+	assert.equal(await settingsSearch.inputValue(), "");
+	await settingsSearch.fill("深色");
+	await settingsSearch.press("Enter");
+	assert.equal(await selectControl("外观").evaluate(el => el === document.activeElement), true);
 	await settingsSearch.fill("外观");
 	const appearance = selectControl("外观");
 	const themeBeforeDraft = (await snapshot()).settings.theme;
