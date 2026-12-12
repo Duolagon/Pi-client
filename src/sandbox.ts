@@ -127,6 +127,7 @@ export function buildSeatbeltProfile(
 	extraWritablePaths: WritablePath[] = [],
 	offline = false,
 	homeDir: string = homedir(),
+	deniedReadSubpaths: string[] = [],
 ): string {
 	const roots = Array.from(new Set(
 		[project, ...sandboxTempDirs, ...extraWritablePaths]
@@ -146,6 +147,8 @@ export function buildSeatbeltProfile(
 			if (!isWithinOrSame(project, full)) deniedReads.push(`(literal "${escapeSeatbeltString(full)}")`);
 		}
 	}
+	for (const path of deniedReadSubpaths)
+		if (!isWithinOrSame(project, path)) deniedReads.push(`(subpath "${escapeSeatbeltString(path)}")`);
 	return [
 		"(version 1)",
 		"(allow default)",

@@ -22,6 +22,7 @@ import { visiblePromptText } from "./file-references.ts";
 import { statusQueryContext } from "./status-query-context.ts";
 import { isLspSupportedFile } from "./language-service.ts";
 import { createGuardedBashOperations } from "./host-guard-bash.ts";
+import { secretEnv } from "./env-secrets.ts";
 import { loadRuntimePermissionPolicy } from "./permission-policy.ts";
 import { MAX_AGENT_SCOPE_PATHS, MAX_AGENT_SCOPE_PATH_LENGTH, scopedReadToolNames } from "./agent-read-scope.ts";
 import type { TaskProgress } from "./task-types.ts";
@@ -338,8 +339,8 @@ const promptGuidelines: Partial<Record<DesktopModelToolName, string[]>> = {
 };
 
 function hostConfig(): { url: string; token: string } | undefined {
-	const url = process.env.PI_DESKTOP_HOST_URL;
-	const token = process.env.PI_DESKTOP_HOST_TOKEN;
+	const url = secretEnv("PI_DESKTOP_HOST_URL");
+	const token = secretEnv("PI_DESKTOP_HOST_TOKEN");
 	if (!url && !token) return;
 	if (!url || !token || !/^[a-f0-9]{64}$/.test(token)) throw new Error("Invalid desktop tool host configuration");
 	const parsed = new URL(url);

@@ -12,7 +12,8 @@ interface PiWorkerOptions {
 	entry: string;
 	extension: string;
 	directory: string;
-	environment(): NodeJS.ProcessEnv;
+	/** Build the worker env; the host writes connection key files under keysDir. */
+	environment(keysDir: string): NodeJS.ProcessEnv | Promise<NodeJS.ProcessEnv>;
 	offline?(): boolean;
 }
 export class PiModelAdapter implements ExternalAdapter {
@@ -43,7 +44,7 @@ export class PiModelAdapter implements ExternalAdapter {
 		};
 		try {
 			const readOnly = options.policy.mode === "read" || options.policy.mode === "plan";
-			const env = this.options.environment();
+			const env = await this.options.environment(join(scratch, "keys"));
 			env.PI_DESKTOP_CHILD = "1";
 			env.PI_DESKTOP_MODEL_WORKER = options.patchOnly ? "review" : readOnly ? "read" : "write";
 			env.PI_DESKTOP_POLICY_FILE = join(scratch, "permissions.json");
@@ -58,6 +59,8 @@ export class PiModelAdapter implements ExternalAdapter {
 						options.cwd,
 						await resolveGitWorktreeWritablePaths(options.cwd),
 						this.options.offline?.() ?? false,
+						undefined,
+						[join(scratch, "keys")],
 					),
 					{ mode: 0o600 },
 				);

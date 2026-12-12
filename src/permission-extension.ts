@@ -1,3 +1,4 @@
+import { secretEnv } from "./env-secrets.ts";
 import { nativeControllerProvider } from "./multi-controller-provider.ts";
 import { CODEX_CONTROLLER } from "./multi-agent.ts";
 import { memoryLimit, projectMemoryContext, projectMemoryHeading, projectReferenceContext, userMemoryContext } from "./project-memory.ts";
@@ -90,8 +91,8 @@ async function mayHaveHookForRequest(body: Record<string, unknown>): Promise<boo
 }
 
 async function callHost(path: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<Record<string, unknown> | undefined> {
-	const url = process.env.PI_DESKTOP_HOST_URL;
-	const token = process.env.PI_DESKTOP_HOST_TOKEN;
+	const url = secretEnv("PI_DESKTOP_HOST_URL");
+	const token = secretEnv("PI_DESKTOP_HOST_TOKEN");
 	if (!url || !token || !/^[a-f0-9]{64}$/.test(token)) return undefined;
 	if (path === "/hook" && !(await mayHaveHookForRequest(body).catch(() => true))) return undefined;
 	const response = await fetch(`${new URL(url).origin}${path}`, {
@@ -109,11 +110,12 @@ async function callHost(path: string, body: Record<string, unknown>, signal?: Ab
 interface Connection {
 	baseUrl?: string;
 	modelId?: string;
-	envKey?: string;
-	/** Environment variable holding a shell command that prints the API key. */
-	keyCommandEnv?: string;
-	/** Environment variable holding a JSON object of extra request headers. */
-	headersEnv?: string;
+	/** Mode-0600 file holding the API key; passed to Pi as a `!cat` command. */
+	keyFile?: string;
+	/** Shell command that prints the API key. */
+	keyCommand?: string;
+	/** Extra request headers; values get escaped for Pi's config syntax. */
+	headers?: Record<string, string>;
 	api?: ConnectionProtocol;
 	mode?: ConnectionMode;
 	presetBaseUrl?: string;
@@ -313,18 +315,10 @@ async function fetchPublic(url: URL, signal: AbortSignal): Promise<{ response: R
 
 /** Header values are literal; escape Pi's "$VAR" and "!command" syntax. */
 function connectionHeaders(connection: Connection): Record<string, string> | undefined {
-	const raw = connection.headersEnv ? process.env[connection.headersEnv] : undefined;
-	if (!raw) return undefined;
-	try {
-		const parsed = JSON.parse(raw) as unknown;
-		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
-		const headers: Record<string, string> = {};
-		for (const [name, value] of Object.entries(parsed))
-			if (typeof value === "string") headers[name] = escapeConfigValue(value);
-		return Object.keys(headers).length ? headers : undefined;
-	} catch {
-		return undefined;
-	}
+	const headers: Record<string, string> = {};
+	for (const [name, value] of Object.entries(connection.headers ?? {}))
+		headers[name] = escapeConfigValue(value);
+	return Object.keys(headers).length ? headers : undefined;
 }
 
 /** Pi reads "$$" as a literal dollar and a leading "$!" as a literal "!". */
@@ -429,7 +423,7 @@ export function sessionCost(entries: readonly unknown[]): number {
 
 export default function permissions(pi: ExtensionAPI) {
 	// This JSON is supplied by the desktop host, separate from the user's Pi files.
-	const connections = JSON.parse(process.env.PI_DESKTOP_CONNECTIONS ?? "{}") as Partial<Record<Provider, Connection>>;
+	const connections = JSON.parse(secretEnv("PI_DESKTOP_CONNECTIONS") ?? "{}") as Partial<Record<Provider, Connection>>;
 	const limitConnectionOutput = process.env.PI_DESKTOP_CONNECTION_TEST === "1";
 	const testingConnection = limitConnectionOutput || process.env.PI_DESKTOP_GRAIL_REVIEW === "1";
 	const outputRoot = process.env.PI_DESKTOP_TOOL_OUTPUT_ROOT;
@@ -486,7 +480,7 @@ export default function permissions(pi: ExtensionAPI) {
 	const sharedTodoItems = new Map<string, { content: string; status: string }>();
 	let checklist: "simple" | "shared" = "simple";
 	let callsSinceTodoUpdate = 0;
-	if (!testingConnection && (!isChild || forkChild) && process.env.PI_DESKTOP_HOST_URL) {
+	if (!testingConnection && (!isChild || forkChild) && secretEnv("PI_DESKTOP_HOST_URL")) {
 		pi.registerTool({
 			name: "TodoWrite",
 			label: "TodoWrite",
@@ -641,7 +635,7 @@ export default function permissions(pi: ExtensionAPI) {
 				executionMode: "parallel",
 				async execute(_toolCallId, input, signal) {
 					const rec = input as { query?: string; count?: number; need_content?: boolean };
-					const apiKey = process.env.PI_DESKTOP_WEB_SEARCH_KEY ?? "";
+					const apiKey = secretEnv("PI_DESKTOP_WEB_SEARCH_KEY") ?? "";
 					const result = await searchWithDeepSeekApi({
 						query: String(rec?.query ?? ""),
 						count: typeof rec?.count === "number" ? rec.count : undefined,
@@ -839,8 +833,7 @@ export default function permissions(pi: ExtensionAPI) {
 	function registerConnection(provider: Provider, connection: Connection, registry?: ModelRegistry) {
 		const definition = connectionDefaults[provider];
 		if (!definition) return;
-		const keyCommand = connection.keyCommandEnv ? process.env[connection.keyCommandEnv] : undefined;
-		if ((connection.envKey || keyCommand) && connection.modelId) {
+		if ((connection.keyFile || connection.keyCommand) && connection.modelId) {
 			const mode = connectionMode({ ...connection, provider });
 			const ids = mode === "preset" ? providerModels[provider].map((model) => model.id) : [connection.modelId];
 			const models: ProviderModelConfig[] = ids.map((id) => {
@@ -875,7 +868,7 @@ export default function permissions(pi: ExtensionAPI) {
 				baseUrl: definition.baseUrl,
 				api: definition.api,
 				// Pi runs a value starting with "!" as a shell command and caches the output.
-				apiKey: connection.envKey ? `$${connection.envKey}` : `!${keyCommand}`,
+				apiKey: connection.keyFile ? `!cat ${shellQuote(connection.keyFile)}` : `!${connection.keyCommand}`,
 				...(connectionHeaders(connection) ? { headers: connectionHeaders(connection) } : {}),
 				models,
 			});
@@ -987,7 +980,7 @@ export default function permissions(pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, ctx) => {
 		// The registry is bound after initial loading and can include user-defined model capabilities.
 		for (const [provider, connection] of Object.entries(connections)) {
-			if ((!connection.envKey && !connection.keyCommandEnv) || !connection.modelId) continue;
+			if ((!connection.keyFile && !connection.keyCommand) || !connection.modelId) continue;
 			registerConnection(provider as Provider, connection, ctx.modelRegistry);
 			if (ctx.model?.provider === `desktop-${provider}`) {
 				const refreshed = ctx.modelRegistry.find(`desktop-${provider}`, ctx.model.id);

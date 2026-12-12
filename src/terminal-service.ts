@@ -6,6 +6,7 @@ import { constants as osConstants } from "node:os";
 import { isAbsolute } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { promisify } from "node:util";
+import { scrubAgentEnv } from "./env-secrets.ts";
 import type {
 	TerminalCreateInput,
 	TerminalEvent,
@@ -78,9 +79,8 @@ export class TerminalService {
 			(process.platform === "darwin" ? "/bin/zsh" : "/bin/sh");
 		if (!isAbsolute(shell) || !isAbsolute(this.options.helperPath)) throw new Error("终端程序必须使用绝对路径。");
 		await Promise.all([access(shell, fsConstants.X_OK), access(this.options.helperPath, fsConstants.X_OK)]);
-		for (const name of Object.keys(environment))
-			if (name.startsWith("PI_DESKTOP_KEY_") || name === "PI_DESKTOP_CONNECTIONS" || name === "ELECTRON_RUN_AS_NODE")
-				delete environment[name];
+		scrubAgentEnv(environment);
+		delete environment.ELECTRON_RUN_AS_NODE;
 		Object.assign(environment, {
 			TERM: "xterm-256color",
 			COLORTERM: "truecolor",

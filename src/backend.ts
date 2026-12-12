@@ -196,6 +196,7 @@ import { validateJsonSchema } from "./workflow-schema.ts";
 import type { WorkflowApprovalDecision, WorkflowEvent, WorkflowRecord, WorkflowRunInput } from "./workflow-types.ts";
 import { buildContextReport, deleteProjectMemoryRule, writeProjectMemoryFile, type ContextBreakdown, type ContextMemorySource } from "./context-inspector.ts";
 import { buildSeatbeltProfile, probeSeatbeltSupport, resolveGitWorktreeWritablePaths, sandboxTempDirs } from "./sandbox.ts";
+import { scrubAgentEnv } from "./env-secrets.ts";
 import { readClaudeProjectPermissionsDetailed, writeClaudeProjectPermissions } from "./claude-settings-sync.ts";
 import { createForkedSessionSnapshot, findSessionFileById } from "./session-fork.ts";
 import { MULTI_EXECUTORS, type MultiAgentSettings, type MultiExecutorId } from "./shared.ts";
@@ -344,6 +345,8 @@ interface SessionRuntime {
 	escalationFile?: string;
 	/** Environment of the Pi child, reused for its background shells. */
 	shellEnv?: NodeJS.ProcessEnv;
+	/** Per-runtime directory of 0600 API key files resolved by `!cat` in the extension. */
+	keyDir?: string;
 	/** Output style prompt read by the permission extension each turn; main conversations only. */
 	outputStyleFile?: string;
 	/** Coding tier configuration read by the permission extension each turn; main conversations only. */
@@ -848,10 +851,10 @@ export class DesktopService {
 				extension: options.permissionExtension ?? join(runtimeDir, "permission-extension.mjs"),
 				directory: join(options.dataDir, "model-task-sessions"),
 				offline: () => !!this.store.settings.sandboxOffline,
-				environment: () => {
+				environment: async (keysDir) => {
 					const env = {...process.env, ...options.env, ...networkEnvironment(this.store.settings)};
 					env.PI_CODING_AGENT_DIR = this.store.settings.agentDir ?? options.env?.PI_CODING_AGENT_DIR ?? this.defaultAgentDir();
-					env.PI_DESKTOP_CONNECTIONS = JSON.stringify(this.connectionEnvironment(env, true));
+					env.PI_DESKTOP_CONNECTIONS = JSON.stringify(await this.connectionEnvironment(true, keysDir));
 					return env;
 				},
 			}), ...(options.externalAdapters ?? { codex: new CodexAdapter(), claude: new ClaudeAdapter(), kimi: new KimiAdapter(), antigravity: new AntigravityAdapter() }) },
@@ -894,6 +897,10 @@ export class DesktopService {
 
 	async initialize(): Promise<Snapshot> {
 		await mkdir(this.options.dataDir, { recursive: true, mode: 0o700 });
+		// Per-runtime key directories left behind by a crash still hold plaintext keys.
+		for (const name of await readdir(this.options.dataDir).catch(() => [] as string[]))
+			if (name.startsWith("keys-"))
+				await rm(join(this.options.dataDir, name), { recursive: true, force: true }).catch(() => {});
 		await this.toolSettings.initialize();
 		await this.external.initialize();
 		const runtimeDir =
@@ -1054,32 +1061,35 @@ export class DesktopService {
 	}
 
 	/**
-	 * Puts each provider's key, key command and headers in `env` and returns the
-	 * connection descriptors the permission extension registers. Secrets travel
-	 * only in environment variables named PI_DESKTOP_KEY_*.
+	 * Writes each provider's decrypted API key to a 0600 file under `keysDir` and
+	 * returns the connection descriptors the permission extension registers. The
+	 * extension resolves keys via `!cat <file>` and reads the JSON through
+	 * env-secrets, so model-run shell commands cannot see them via `env`.
 	 */
-	private connectionEnvironment(env: NodeJS.ProcessEnv, strict = false): Record<string, object> {
+	private async connectionEnvironment(strict: boolean, keysDir: string): Promise<Record<string, object>> {
 		const connections: Record<string, object> = {};
 		for (const provider of providers) {
 			const connection = this.store.settings.connections[provider];
 			const encrypted = this.store.keys[provider];
-			const envKey = `PI_DESKTOP_KEY_${provider.toUpperCase()}`;
+			let keyFile: string | undefined;
 			if (encrypted) {
 				if (!this.options.decrypt) {
 					if (strict) throw new Error("无法读取系统安全存储中的 API Key。");
-				} else env[envKey] = this.options.decrypt(encrypted);
+				} else if (connection) {
+					await mkdir(keysDir, { recursive: true, mode: 0o700 });
+					keyFile = join(keysDir, provider);
+					await writeFile(keyFile, this.options.decrypt(encrypted), { mode: 0o600 });
+				}
 			}
 			if (!connection) continue;
 			const keyCommand = !encrypted ? connection.keyCommand : undefined;
-			if (keyCommand) env[`${envKey}_COMMAND`] = keyCommand;
 			const headers = this.connectionHeaders(provider);
-			if (headers && Object.keys(headers).length) env[`${envKey}_HEADERS`] = JSON.stringify(headers);
 			const { headerNames: _names, keyCommand: _command, ...rest } = connection;
 			connections[provider] = {
 				...rest,
-				envKey: encrypted && env[envKey] ? envKey : undefined,
-				keyCommandEnv: keyCommand ? `${envKey}_COMMAND` : undefined,
-				headersEnv: headers && Object.keys(headers).length ? `${envKey}_HEADERS` : undefined,
+				keyFile,
+				keyCommand,
+				headers: headers && Object.keys(headers).length ? headers : undefined,
 				presetBaseUrl: this.options.providerBaseUrls?.[provider],
 				balance: this.balanceTargetFor(provider, connection.mode, connection.baseUrl),
 			};
@@ -3547,7 +3557,7 @@ export class DesktopService {
 			try {
 				const env: NodeJS.ProcessEnv = {...process.env, ...this.options.env, ...networkEnvironment(this.store.settings),
 					PI_CODING_AGENT_DIR: this.store.settings.agentDir ?? this.options.env?.PI_CODING_AGENT_DIR ?? this.defaultAgentDir()};
-				env.PI_DESKTOP_CONNECTIONS = JSON.stringify(this.connectionEnvironment(env));
+				env.PI_DESKTOP_CONNECTIONS = JSON.stringify(await this.connectionEnvironment(false, join(cwd, "keys")));
 				agent = new AgentProcess({cwd, env, executable:this.options.executable,
 					entry:this.options.entry ?? join(runtimeDir,"dist/bundle/rpc-entry.js"),
 					args:["--no-session","--no-tools","--no-context-files","--no-skills","--no-prompt-templates","--no-approve",
@@ -3600,11 +3610,16 @@ export class DesktopService {
 				const runtimeDir = this.options.runtimeDir ?? (this.options.entry ? dirname(dirname(dirname(this.options.entry))) : this.options.dataDir);
 				const env: NodeJS.ProcessEnv = {...process.env, ...this.options.env, ...networkEnvironment(this.store.settings),
 					PI_CODING_AGENT_DIR: this.store.settings.agentDir ?? this.options.env?.PI_CODING_AGENT_DIR ?? this.defaultAgentDir()};
-				const registered = this.connectionEnvironment(env);
-				env.PI_DESKTOP_CONNECTIONS = JSON.stringify(registered);
-				const extension = row.channel.startsWith("desktop-") && Object.hasOwn(registered,row.channel.slice(8))
-					? this.options.permissionExtension ?? join(runtimeDir,"permission-extension.mjs") : undefined;
-				reply = await probePiRoute(row.channel,row.id,this.options.executable,this.options.entry ?? join(runtimeDir,"dist/bundle/rpc-entry.js"),env,signal,prompt,extension);
+				const keysDir = await mkdtemp(join(tmpdir(), "pi-conn-keys-"));
+				try {
+					const registered = await this.connectionEnvironment(false, keysDir);
+					env.PI_DESKTOP_CONNECTIONS = JSON.stringify(registered);
+					const extension = row.channel.startsWith("desktop-") && Object.hasOwn(registered,row.channel.slice(8))
+						? this.options.permissionExtension ?? join(runtimeDir,"permission-extension.mjs") : undefined;
+					reply = await probePiRoute(row.channel,row.id,this.options.executable,this.options.entry ?? join(runtimeDir,"dist/bundle/rpc-entry.js"),env,signal,prompt,extension);
+				} finally {
+					await rm(keysDir, { recursive: true, force: true });
+				}
 			} else {
 				const executor = (await this.external.executors({multiInventory:true})).find(e => e.id === row.native && e.enabled && e.available);
 				if (!executor?.executable) throw new Error("执行器当前不可用。");
@@ -4879,7 +4894,6 @@ export class DesktopService {
 			const started = Date.now();
 			try {
 				if (this.closed) throw new Error("桌面服务已关闭。");
-				const envKey = `PI_DESKTOP_KEY_${input.provider.toUpperCase()}`;
 				const runtimeDir = this.options.runtimeDir ?? dirname(dirname(dirname(this.options.entry!)));
 				let resultMessage: Extract<Message, { role: "assistant" }> | undefined;
 				let settle: () => void = () => {};
@@ -4896,22 +4910,25 @@ export class DesktopService {
 					PI_OFFLINE: "1",
 					PI_DESKTOP_CONNECTION_TEST: "1",
 					...networkEnvironment(this.store.settings),
-					...(key ? { [envKey]: key } : {}),
-					...(keyCommand ? { [`${envKey}_COMMAND`]: keyCommand } : {}),
-					...(headers && Object.keys(headers).length ? { [`${envKey}_HEADERS`]: JSON.stringify(headers) } : {}),
-					PI_DESKTOP_CONNECTIONS: JSON.stringify({
-						[input.provider]: {
-							mode,
-							baseUrl,
-							modelId,
-							api: mode === "custom" ? (input.api ?? stored?.api) : undefined,
-							envKey: key ? envKey : undefined,
-							keyCommandEnv: keyCommand ? `${envKey}_COMMAND` : undefined,
-							headersEnv: headers && Object.keys(headers).length ? `${envKey}_HEADERS` : undefined,
-							presetBaseUrl: this.options.providerBaseUrls?.[input.provider],
-						},
-					}),
 				};
+				let keyFile: string | undefined;
+				if (key) {
+					keyFile = join(temporary, "keys", input.provider);
+					await mkdir(dirname(keyFile), { recursive: true, mode: 0o700 });
+					await writeFile(keyFile, key, { mode: 0o600 });
+				}
+				env.PI_DESKTOP_CONNECTIONS = JSON.stringify({
+					[input.provider]: {
+						mode,
+						baseUrl,
+						modelId,
+						api: mode === "custom" ? (input.api ?? stored?.api) : undefined,
+						keyFile,
+						keyCommand,
+						headers: headers && Object.keys(headers).length ? headers : undefined,
+						presetBaseUrl: this.options.providerBaseUrls?.[input.provider],
+					},
+				});
 				agent = new AgentProcess({
 					executable: this.options.executable,
 					entry: this.options.entry ?? join(runtimeDir, "dist/bundle/rpc-entry.js"),
@@ -5516,13 +5533,13 @@ export class DesktopService {
 		delete env.PI_DESKTOP_POLICY_FILE;
 		delete env.PI_DESKTOP_SANDBOX_PROFILE;
 		if (this.store.settings.agentDir) env.PI_CODING_AGENT_DIR = this.store.settings.agentDir;
-		env.PI_DESKTOP_CONNECTIONS = JSON.stringify(this.connectionEnvironment(env));
 		const runtimeDir = this.options.runtimeDir ?? dirname(dirname(dirname(this.options.entry!)));
 		let agent: AgentProcess | undefined;
 		let onAbort: (() => void) | undefined;
 		let outcome: "success" | "error" = "error";
 		const controls = await mkdtemp(join(tmpdir(), "pi-grail-controls-"));
 		try {
+			env.PI_DESKTOP_CONNECTIONS = JSON.stringify(await this.connectionEnvironment(false, join(controls, "keys")));
 			env.PI_DESKTOP_POLICY_FILE = join(controls, "permission.json");
 			await this.atomicJson(env.PI_DESKTOP_POLICY_FILE, {
 				version: 1, mode: "read", sandbox: true, rules: [], disabledTools: [], project: await realpath(cwd),
@@ -5653,7 +5670,7 @@ export class DesktopService {
 				...networkEnvironment(this.store.settings),
 			};
 			if (this.store.settings.agentDir) env.PI_CODING_AGENT_DIR = this.store.settings.agentDir;
-			env.PI_DESKTOP_CONNECTIONS = JSON.stringify(this.connectionEnvironment(env));
+			env.PI_DESKTOP_CONNECTIONS = JSON.stringify(await this.connectionEnvironment(false, join(temporary, "keys")));
 			const runtimeDir = this.options.runtimeDir ?? dirname(dirname(dirname(this.options.entry!)));
 			let resultMessage: Extract<Message, { role: "assistant" }> | undefined;
 			let settle!: () => void;
@@ -5754,6 +5771,7 @@ export class DesktopService {
 		let agent: AgentProcess | undefined;
 		let timer: NodeJS.Timeout | undefined;
 		let firstLine: string | undefined;
+		const keysDir = await mkdtemp(join(tmpdir(), "pi-commit-keys-"));
 		try {
 			const env: NodeJS.ProcessEnv = {
 				...process.env,
@@ -5763,7 +5781,7 @@ export class DesktopService {
 				...networkEnvironment(this.store.settings),
 			};
 			if (this.store.settings.agentDir) env.PI_CODING_AGENT_DIR = this.store.settings.agentDir;
-			env.PI_DESKTOP_CONNECTIONS = JSON.stringify(this.connectionEnvironment(env));
+			env.PI_DESKTOP_CONNECTIONS = JSON.stringify(await this.connectionEnvironment(false, keysDir));
 			const runtimeDir = this.options.runtimeDir ?? dirname(dirname(dirname(this.options.entry!)));
 			let resultMessage: Extract<Message, { role: "assistant" }> | undefined;
 			let settle!: () => void;
@@ -5815,6 +5833,7 @@ export class DesktopService {
 		} finally {
 			clearTimeout(timer);
 			await agent?.stop();
+			await rm(keysDir, { recursive: true, force: true });
 		}
 		await this.assertStagedGitVersion(cwd, staged.version);
 		return firstLine ? { message: firstLine, source: "model", stagedVersion: staged.version } : fallback("model_unavailable");
@@ -6100,7 +6119,7 @@ export class DesktopService {
 				if (conversation) {
 					const worktreePaths = await resolveGitWorktreeWritablePaths(conversation.project);
 					const extraWritable = [...worktreePaths, ...(policy.additionalDirs ?? [])];
-					const profile = buildSeatbeltProfile(conversation.project, extraWritable, this.store.settings.sandboxOffline);
+					const profile = buildSeatbeltProfile(conversation.project, extraWritable, this.store.settings.sandboxOffline, undefined, runtime.keyDir ? [runtime.keyDir] : []);
 					const tmp = `${runtime.sandboxProfileFile}.tmp`;
 					await writeFile(tmp, profile, { mode: 0o600 });
 					await rename(tmp, runtime.sandboxProfileFile);
@@ -7805,6 +7824,7 @@ export class DesktopService {
 			await rm(runtime.controls.directory, { recursive: true, force: true });
 		}
 		if (runtime.policyFile) await rm(runtime.policyFile, { force: true });
+		if (runtime.keyDir) await rm(runtime.keyDir, { recursive: true, force: true });
 		if (runtime.sandboxProfileFile) await rm(runtime.sandboxProfileFile, { force: true });
 		if (runtime.escalationFile) await rm(runtime.escalationFile, { force: true });
 		if (runtime.outputStyleFile) await rm(runtime.outputStyleFile, { force: true });
@@ -8077,7 +8097,8 @@ export class DesktopService {
 				...networkEnvironment(this.store.settings),
 			};
 			if (this.store.settings.agentDir) env.PI_CODING_AGENT_DIR = this.store.settings.agentDir;
-			env.PI_DESKTOP_CONNECTIONS = JSON.stringify(this.connectionEnvironment(env, true));
+			runtime.keyDir = join(this.options.dataDir, `keys-${conversation.id}-${randomBytes(8).toString("hex")}`);
+			env.PI_DESKTOP_CONNECTIONS = JSON.stringify(await this.connectionEnvironment(true, runtime.keyDir));
 			delete env.PI_DESKTOP_MAX_COST;
 			delete env.PI_DESKTOP_MIN_BALANCE;
 			delete env.PI_DESKTOP_FALLBACK_MODEL;
@@ -8121,12 +8142,12 @@ export class DesktopService {
 				if (!(await probeSeatbeltSupport()).supported) throw new Error("无法启动命令沙箱。请在支持的环境中运行，或在设置中关闭沙箱。");
 				const extraWritable = [...(await resolveGitWorktreeWritablePaths(conversation.project)), ...initialExtraDirs];
 				runtime.sandboxProfileFile = join(this.options.dataDir, `sandbox-${conversation.id}-${randomBytes(8).toString("hex")}.sb`);
-				await writeFile(runtime.sandboxProfileFile, buildSeatbeltProfile(conversation.project, extraWritable, this.store.settings.sandboxOffline), { mode: 0o600 });
+				await writeFile(runtime.sandboxProfileFile, buildSeatbeltProfile(conversation.project, extraWritable, this.store.settings.sandboxOffline, undefined, runtime.keyDir ? [runtime.keyDir] : []), { mode: 0o600 });
 				env.PI_DESKTOP_SANDBOX_PROFILE = runtime.sandboxProfileFile;
 			} else if (shouldConfineWorktreeChild && (await probeSeatbeltSupport()).supported) {
 				const extraWritable = [...(await resolveGitWorktreeWritablePaths(conversation.project)), ...initialExtraDirs];
 				runtime.sandboxProfileFile = join(this.options.dataDir, `sandbox-${conversation.id}-${randomBytes(8).toString("hex")}.sb`);
-				await writeFile(runtime.sandboxProfileFile, buildSeatbeltProfile(conversation.project, extraWritable, this.store.settings.sandboxOffline), { mode: 0o600 });
+				await writeFile(runtime.sandboxProfileFile, buildSeatbeltProfile(conversation.project, extraWritable, this.store.settings.sandboxOffline, undefined, runtime.keyDir ? [runtime.keyDir] : []), { mode: 0o600 });
 				env.PI_DESKTOP_SANDBOX_PROFILE = runtime.sandboxProfileFile;
 			}
 			// Set these explicitly so an inherited shell environment cannot change a session's role.
@@ -8256,7 +8277,7 @@ export class DesktopService {
 				if (own) args.push(...(discovered ? ["--append-system-prompt", discovered] : []), "--append-system-prompt", task.systemPromptFile);
 			}
 			// Background shells get the environment foreground bash inherits from this child.
-			runtime.shellEnv = env;
+			runtime.shellEnv = scrubAgentEnv({ ...env });
 			const agent = new AgentProcess({
 				executable: this.options.executable,
 				entry: this.options.entry ?? join(runtimeDir, "dist/bundle/rpc-entry.js"),
