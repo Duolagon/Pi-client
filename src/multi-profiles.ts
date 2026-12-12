@@ -215,18 +215,21 @@ function assess(row: MultiResource, role: Role, library: MultiLibrary) {
 	const price = mark?.cost ? "成本按用户标记为" + {low:"低",medium:"中",high:"高"}[mark.cost] :
 		row.subscription ? "使用订阅额度" : row.price === undefined ? "价格未知" :
 		`按目录价，每百万输入加 25 万输出约 $${Number(row.price.toFixed(3))}`;
-	return {row, grade, strength, cost, facts: [sample === undefined ? undefined : (role === "主控" ? "依赖排序" : role === "实现" ? "代码推演" : "边界审查") + (sample ? "抽查通过" : "抽查未通过"), ability + (mark?.quality || small || large ? "（" + (grade === 3 ? "较强" : grade === 2 ? "均衡" : "基础") + "）" : ""), reasoning && ability !== "通道声明推理能力" ? "支持推理" : undefined,
+	return {row, grade, strength, cost, sample, facts: [sample === undefined ? "该角色尚未抽查" : (role === "主控" ? "依赖排序" : role === "实现" ? "代码推演" : "边界审查") + (sample ? "抽查通过" : "抽查未通过"), ability + (mark?.quality || small || large ? "（" + (grade === 3 ? "较强" : grade === 2 ? "均衡" : "基础") + "）" : ""), reasoning && ability !== "通道声明推理能力" ? "支持推理" : undefined,
 		row.contextWindow ? `上下文 ${Math.round(row.contextWindow / 1000)}k` : undefined, price].filter(Boolean).join("，")};
 }
 
 function ranked(rows: MultiResource[], tier: PlanTier, role: Role, library: MultiLibrary) {
-	const assessed = rows.map(row => assess(row,role,library));
-	const qualified = assessed.filter(c => c.grade >= 2);
-	const candidates = role === "主控" && qualified.length ? qualified : assessed;
+	const candidates = rows.map(row => assess(row,role,library));
+	// Rank evidence for this role before comparing cost, family or preferred executor.
+	const evidence = (sample?: boolean) => sample === true ? 2 : sample === false ? 0 : 1;
+	const qualified = (grade: number) => Number(role === "主控" && grade >= 2);
 	// Unknown cost is never a bargain, but remains eligible when all prices are unknown.
 	const unknown = Math.max(6, ...candidates.map(c => c.cost ?? 0)) + 1;
 	const score = (c: typeof candidates[number]) => c.strength - (c.cost ?? unknown) * (role === "主控" ? 0.65 : 1.25);
 	return candidates.sort((a,b) => {
+		const priority = evidence(b.sample) - evidence(a.sample) || qualified(b.grade) - qualified(a.grade);
+		if (priority) return priority;
 		const cost = (a.cost ?? unknown) - (b.cost ?? unknown);
 		const ability = b.strength - a.strength;
 		const primary = tier === "极致" ? ability : tier === "平民" ? cost : score(b) - score(a);
@@ -238,7 +241,7 @@ export function taskRoute(row: MultiResource): {executor: MultiExecutorId; model
 	return row.native ? {executor: row.native, model: row.id} : {executor: "pi-model", model: row.channel + "/" + row.id};
 }
 
-export interface RoleRecommendation { role: Role; row?: MultiResource; effort?: string; reason: string }
+export interface RoleRecommendation { role: Role; passed?: boolean; row?: MultiResource; effort?: string; reason: string }
 export function recommendRoles(catalog: MultiCatalog, tier: PlanTier, library: MultiLibrary) {
 	const rows = multiResources(catalog).filter(row => row.access === "confirmed");
 	const implementers = ranked(rows, tier, "实现", library);
@@ -246,7 +249,7 @@ export function recommendRoles(catalog: MultiCatalog, tier: PlanTier, library: M
 	const controllers = ranked(rows.filter(row => row.controller), tier, "主控", library);
 	const reviewers = ranked(rows.filter(row => row.review), tier, "审查", library);
 	const bestReview = reviewers[0];
-	const reviewer = reviewers.find(item => writer && taskRoute(item.row).executor !== taskRoute(writer).executor &&
+	const reviewer = reviewers.find(item => writer && item.sample === bestReview.sample && taskRoute(item.row).executor !== taskRoute(writer).executor &&
 		item.grade >= bestReview.grade && (tier === "极致" || (item.cost ?? Infinity) <= (bestReview.cost ?? Infinity))) ?? bestReview;
 	const policy = tier === "极致" ? "优先模型能力" : tier === "平民" ? "优先已知低成本" : "综合能力与调用成本";
 	function choice(role: Role, item: typeof reviewer, missing: string): RoleRecommendation {
@@ -259,6 +262,7 @@ export function recommendRoles(catalog: MultiCatalog, tier: PlanTier, library: M
 		let comparison = "这是该角色唯一的候选。";
 		if (other) {
 			const advantages = [];
+			if (item.sample !== other.sample) advantages.push(item.sample ? "该角色抽查通过" : "避开了抽查未通过的模型");
 			if (item.strength > other.strength) advantages.push("能力估计较高");
 			if (item.cost !== undefined && other.cost === undefined) advantages.push("有可比较的成本资料");
 			else if (item.cost !== undefined && other.cost !== undefined && item.cost < other.cost) advantages.push("预计调用成本较低");
@@ -266,7 +270,7 @@ export function recommendRoles(catalog: MultiCatalog, tier: PlanTier, library: M
 				role === "审查" && writer && taskRoute(item.row).executor !== taskRoute(writer).executor ? "优先使用可独立核查的执行器。" :
 				"候选条件接近，依次参考本机默认模型与通道标识。";
 		}
-		return {role, row:item.row, effort:level, reason: eligible + policy + "。" + item.facts + "。" + comparison};
+		return {role, passed:item.sample, row:item.row, effort:level, reason: eligible + "优先选择通过角色抽查的模型，同等条件下" + policy + "。" + item.facts + "。" + comparison};
 	}
 	const roles = [
 		choice("主控",controllers[0],"缺少主控：需要可调用的 Pi 模型或支持主控协议的 Codex 订阅通道。"),

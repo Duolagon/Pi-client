@@ -179,9 +179,26 @@ test("verified opaque models compete on role-specific samples and cost, without 
 	assert.deepEqual(top.roles.map(r=>r.row?.id),["b","a","c"]);
 	assert.match(top.roles[1].reason,/代码推演抽查通过/);
 	const budget = recommendRoles(inventory,"平民",{saved:[]});
-	assert.deepEqual(budget.roles.map(r=>r.row?.id),["c","c","c"]);
+	assert.deepEqual(budget.roles.map(r=>r.row?.id),["b","a","c"]);
 	const value = recommendRoles(inventory,"性价比",{saved:[]});
 	assert.equal(value.config.executors?.["pi-model"]?.model,"lab/a");
 	delete inventory.observations![ratingKey("lab","b","pi")];
 	assert.notEqual(recommendRoles(inventory,"极致",{saved:[]}).roles[0].row?.id,"b");
+});
+
+test("a failed role check cannot win on cost, grade or a different reviewer executor", () => {
+	const inventory = structuredClone(verified);
+	const strong = ratingKey("pi-api", "planner-pro", "pi");
+	const cheap = ratingKey("pi-api", "planner-flash", "pi");
+	const failed = { plan: false, code: false, review: false };
+	for (const key of [cheap, ratingKey("codex", "implementation"), ratingKey("kimi", keyModel)]) {
+		inventory.observations![key] = { access: "confirmed", at: Date.now(), check: failed };
+	}
+	const library = { saved: [], ratings: { [cheap]: { quality: "premium" as const, cost: "low" as const } } };
+	const choose = () => recommendRoles(inventory, "平民", library).roles;
+	assert.ok(choose().every(role => role.row?.key === strong && role.passed === undefined));
+	inventory.observations![strong].check = { plan: true, code: true, review: true };
+	assert.ok(choose().every(role => role.row?.key === strong && role.passed));
+	inventory.observations![strong].check = failed;
+	assert.ok(choose().every(role => role.passed === false && role.reason.includes("抽查未通过")));
 });

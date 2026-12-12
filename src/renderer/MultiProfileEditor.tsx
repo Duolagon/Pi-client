@@ -256,6 +256,9 @@ export function MultiProfileEditor({
 							</span>
 							<small>{["优先能力", "兼顾能力与成本", "优先低成本"][i]}</small>
 						</button>
+						{reports[i]?.roles.some(r => r.passed === false) && (
+							<p className="multi-missing" role="status">{reports[i]?.roles.filter(r => r.passed === false).map(r => r.role).join("、")}抽查未通过，建议手动更换模型。</p>
+						)}
 						{reports[i] && <AnimatedDetails summary="查看角色与依据">
 							{reports[i].roles.map(r => <p key={r.role}><strong>{r.role}</strong> {r.row ?
 								<>{label(r.row)} · {formatEffort(r.effort)}<br/>{r.reason}</> :
