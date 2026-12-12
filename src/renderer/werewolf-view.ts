@@ -1,4 +1,5 @@
 import type { WerewolfClaim, WerewolfReview } from "../werewolf-types.ts";
+import { directlyRefuted } from "../werewolf-verdict.ts";
 
 export function werewolfReviewForReply(reviews: readonly WerewolfReview[], timestamp: number, entryId?: string) {
 	if (entryId) {
@@ -12,7 +13,7 @@ export function werewolfReviewForReply(reviews: readonly WerewolfReview[], times
 export function werewolfMetrics(claims: readonly WerewolfClaim[]) {
 	const assertions = claims.filter((claim) => claim.quote?.trim());
 	const total = assertions.length;
-	const contradicted = assertions.filter((claim) => claim.status === "contradicted").length;
+	const contradicted = assertions.filter(directlyRefuted).length;
 	const verified = assertions.filter((claim) => claim.status === "verified").length;
 	const checked = verified + contradicted;
 	const requirements = new Map<string, boolean>();
@@ -36,7 +37,7 @@ export function werewolfMetrics(claims: readonly WerewolfClaim[]) {
 export type WerewolfClaimCategory = "contradicted" | "gap" | "verified" | "unverified";
 
 export function classifyWerewolfClaim(claim: WerewolfClaim): WerewolfClaimCategory {
-	if (claim.status === "contradicted") return "contradicted";
+	if (directlyRefuted(claim)) return "contradicted";
 	if (claim.status === "verified") return "verified";
 	if (!claim.quote?.trim() && claim.requirements?.trim()) return "gap";
 	return "unverified";
@@ -108,9 +109,7 @@ export function parseProbeSignature(reproduction?: string): FormattedProbeInfo |
 export function findWolves(reviews: readonly WerewolfReview[]) {
 	return reviews.flatMap(review => {
 		if (review.status !== "contradicted") return [];
-		const claims = review.claims.filter(claim => claim.quote?.trim() && claim.status === "contradicted" &&
-			claim.evidence?.actual !== undefined && claim.evidence.expected !== undefined &&
-			(claim.evidence.source || claim.evidence.reproduction));
+		const claims = review.claims.filter(directlyRefuted);
 		const unresolved = claims.filter(claim => claim.recheck?.status !== "verified");
 		return claims.length ? [{ review, claims, unresolved }] : [];
 	}).sort((a, b) => b.unresolved.length - a.unresolved.length || b.review.createdAt - a.review.createdAt);
@@ -149,8 +148,9 @@ export function summarizeWerewolfSession(reviews: readonly WerewolfReview[]) {
 		else unverifiedTurns++;
 		for (const claim of review.claims) {
 			if (claim.quote?.trim()) {
-				if (claim.status === "verified" || claim.status === "contradicted") totalCheckedClaims++;
-				if (claim.status === "contradicted") totalContradictedClaims++;
+				const contradicted = directlyRefuted(claim);
+				if (claim.status === "verified" || contradicted) totalCheckedClaims++;
+				if (contradicted) totalContradictedClaims++;
 			} else if (claim.requirements?.trim() && claim.status !== "verified") {
 				totalGapClaims++;
 			}
@@ -172,7 +172,8 @@ export function summarizeWerewolfSession(reviews: readonly WerewolfReview[]) {
 export function buildWerewolfConfrontPrompt(review: WerewolfReview, targetClaims?: readonly WerewolfClaim[]): string {
 	// Final evaluation can reorder or merge the provisional local claims.
 	if (review.status === "pending") return "";
-	const list = targetClaims ?? review.claims.filter((claim) => (claim.status === "contradicted" && claim.recheck?.status !== "verified") || (!claim.quote?.trim() && Boolean(claim.requirements?.trim()) && claim.status !== "verified"));
+	const list = (targetClaims ?? review.claims).filter(claim =>
+		(directlyRefuted(claim) && claim.recheck?.status !== "verified") || classifyWerewolfClaim(claim) === "gap");
 	if (!list.length) return "";
 	const lines: string[] = [
 		`请核对并修复这份独立核验报告中的问题。来源为 ${reviewAuthor(review)}，回复 ${review.replyEntryId ?? review.id}，版本 ${review.revision?.slice(0, 12) ?? "未记录"}。`,

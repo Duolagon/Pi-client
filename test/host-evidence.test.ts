@@ -170,7 +170,8 @@ test("a filtered run cannot verify a whole-suite claim", () => {
 	const base = { kind: "test" as const, exitCode: 0, tests: { total: 1, passed: 1, failed: 0 } };
 	const subsetOnly = { runs: [{ ...base, id: "s", command: "node --test test/a.test.ts", scope: "subset" as const, finishedAt: 10, batch: 1 }], writes: [] };
 	assert.equal(judgePassClaim("test", subsetOnly, "测试全部通过").status, "unverified");
-	assert.equal(judgePassClaim("test", subsetOnly, "新增的测试通过了").status, "verified");
+	assert.equal(judgePassClaim("test", subsetOnly, "新增的测试通过了").status, "unverified");
+	assert.equal(judgePassClaim("test", subsetOnly, "test/a.test.ts 的测试通过了").status, "verified");
 	const failedFull = { runs: [
 		{ ...base, id: "f", command: "npm test", scope: "full" as const, exitCode: 1, finishedAt: 5, batch: 1 },
 		...subsetOnly.runs.map((run) => ({ ...run, batch: 2 })),
@@ -416,7 +417,7 @@ test("a passing subset and a failing suite remain distinct with either wording o
 	const evidence = priceRun(3, 3, 0, "node --test");
 	evidence.runs.push({ ...priceRun(1, 0, 0, "node --test smoke.test.mjs").runs[0], id: "smoke", batch: 2, finishedAt: 2 });
 	const full = "测试全部通过。";
-	const part = "新增测试全部通过。";
+	const part = "smoke.test.mjs 的测试全部通过。";
 	for (const reply of [full + part, part + full]) {
 		for (const quotes of [[], [full], [part], [full, part], [part, full], [reply]]) {
 			const claims = await checkReport(reply, quotes, evidence);
@@ -425,6 +426,8 @@ test("a passing subset and a failing suite remain distinct with either wording o
 				[[full, "contradicted", "run"], [part, "verified", "smoke"]].sort());
 		}
 	}
+	const unidentified = await checkReport(full + "新增测试全部通过。", [], evidence);
+	assert.deepEqual(unidentified.map(c => [c.status, c.evidence?.source]), [["contradicted", "run"], ["unverified", undefined]]);
 });
 
 test("project and repository demonstratives never narrow the test scope", async () => {
@@ -433,6 +436,8 @@ test("project and repository demonstratives never narrow the test scope", async 
 		"新增测试后该仓库所有测试都通过了。", "修复这个测试后全部测试通过。", "After adding new tests all tests passed."])
 		assert.equal(werewolfVerdict(await checkReport(text, [], evidence)), "unverified", text);
 	for (const text of ["新增测试全部通过。", "新增的回归测试通过。", "这些测试通过了。", "这个测试通过了。", "New tests pass."])
+		assert.equal(werewolfVerdict(await checkReport(text, [], evidence)), "unverified", text);
+	for (const text of ["price.test.mjs 这个测试通过了。", "price.test.mjs 的测试通过了。"])
 		assert.equal(werewolfVerdict(await checkReport(text, [], evidence)), "verified", text);
 });
 
@@ -549,7 +554,8 @@ test("a partial mention cannot erase a second assertion or an independent failed
 	const evidence = priceRun(5, 0, 0, "node --test");
 	for (const reply of ["测试全部通过。", "node --test 退出码为 0，5 通过，0 失败。"]) {
 		const claims = hostPassClaims({ reply, requirements: [], receipts: evidence.runs, evidence }, [{
-			id: "1", status: "contradicted", quote: reply, description: "独立探针发现异常", evidence: { source: "price.mjs", summary: "行为不符合预期" },
+			id: "1", status: "contradicted", quote: reply, description: "独立探针发现异常",
+			evidence: { source: "price.mjs", summary: "行为不符合预期", expected: "4", actual: "3" },
 		}]);
 		assert.equal(werewolfVerdict(claims), "contradicted");
 		assert.ok(claims.some(c => c.evidence?.source === "price.mjs"));

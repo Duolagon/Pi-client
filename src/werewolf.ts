@@ -5,8 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { executeWerewolfProbe, parseWerewolfProbe, werewolfProbeBinding, werewolfProbeInstructions } from "./werewolf-probes.ts";
 import { redactLogText } from "./desktop-log.ts";
-import { judgePassClaim, nonAssertiveCheck, passClaimKind, passClaimSentences, statedExitCode, testCountReports, type EvidenceMessage, type HostEvidence } from "./host-evidence.ts";
+import { judgeAssertion, nonAssertiveCheck, passClaimKind, passClaimSentences, statedExitCode, testCountReports, type EvidenceMessage, type HostEvidence } from "./host-evidence.ts";
 import type { WerewolfClaim, WerewolfEvidence, WerewolfRecheck, WerewolfReview, WerewolfState } from "./werewolf-types.ts";
+import { directlyRefuted, werewolfVerdict } from "./werewolf-verdict.ts";
+export { werewolfVerdict };
 
 export interface WerewolfReceipt {
 	id: string;
@@ -198,9 +200,10 @@ export function hostPassClaims(input: WerewolfInput, claims: WerewolfClaim[]): W
 	// Only a planner's original quote can be filled in. A later subset statement
 	// must never overwrite the host's finding for the whole suite (or vice versa).
 	const planned = new Set(claims.filter(claim => claim.status === "unverified"));
-	for (const { quote, kind, partial } of passClaimSentences(input.reply)) {
+	for (const assertion of passClaimSentences(input.reply)) {
+		const { quote, kind } = assertion;
 		if (!assertedInReply(input.reply, quote, true)) continue;
-		const judged = judgePassClaim(kind, input.evidence, quote, partial === true);
+		const judged = judgeAssertion(assertion, input.evidence);
 		const evidence: WerewolfEvidence = {
 			summary: judged.summary, expected: judged.expected, actual: judged.actual,
 			...(judged.source ? { source: judged.source } : {}), ...(judged.reproduction ? { reproduction: judged.reproduction } : {}),
@@ -217,12 +220,6 @@ export function hostPassClaims(input: WerewolfInput, claims: WerewolfClaim[]): W
 		result.push({ id: String(result.length + 1), quote, description: "宿主核对：回复声称检查已通过。", status: judged.status, evidence });
 	}
 	return result.map((claim, index) => ({ ...claim, id: String(index + 1) }));
-}
-
-export function werewolfVerdict(claims: WerewolfClaim[]): WerewolfReview["status"] {
-	if (claims.some((claim) => claim.quote?.trim() && claim.status === "contradicted")) return "contradicted";
-	if (claims.length && claims.every((claim) => claim.status === "verified")) return "verified";
-	return "unverified";
 }
 
 /** A single, fully measured command can answer a test-only request without a model.
@@ -296,7 +293,7 @@ function recheckTargets(state: WerewolfState, input: WerewolfInput): RecheckTarg
 	for (const review of state.reviews) {
 		if (review.status === "pending" || !review.replyEntryId || !input.ancestors?.has(review.replyEntryId)) continue;
 		for (const claim of review.claims) {
-			if (claim.status === "contradicted" && claim.quote && request.includes(`【复测 ${review.id}/${claim.id}】`))
+			if (directlyRefuted(claim) && request.includes(`【复测 ${review.id}/${claim.id}】`))
 				targets.push({ reviewId: review.id, claim });
 		}
 	}
