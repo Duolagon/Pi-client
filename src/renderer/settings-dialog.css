@@ -1,0 +1,248 @@
+/* Scope the navigation and form rhythm to the two settings dialogs. */
+.modal.cc-settings-modal .cc-settings-layout {
+	grid-template-columns: clamp(206px, 25vw, 220px) minmax(0, 1fr);
+	grid-template-rows: minmax(0, 1fr);
+}
+.modal.cc-settings-modal .cc-settings-nav {
+	flex-direction: column;
+	padding: 14px 10px;
+	border-right: 1px solid var(--cl-line-soft);
+	border-bottom: 0;
+	scroll-padding-block: 54px 12px;
+}
+.modal.cc-settings-modal .cc-settings-search {
+	height: 34px;
+	margin: 0 2px 8px;
+	box-shadow: 0 -10px var(--cl-side), 0 6px var(--cl-side);
+}
+.modal.cc-settings-modal .cc-settings-nav-track,
+.modal.cc-settings-modal .cc-settings-hub-links {
+	width: 100%;
+	flex: none;
+	flex-direction: column;
+}
+.modal.cc-settings-modal .cc-settings-nav-btn {
+	width: 100%;
+	height: auto;
+	min-height: 36px;
+	padding: 7px 10px;
+	gap: 8px;
+	white-space: normal;
+	line-height: 1.45;
+}
+.modal.cc-settings-modal .cc-hub-jump-btn {
+	justify-content: flex-start;
+	font-size: 12px;
+	min-height: 32px;
+}
+.modal.cc-settings-modal .cc-settings-hub-title {
+	color: var(--cl-2);
+}
+.modal .live-settings .cc-settings-fields {
+	scroll-padding-block: 28px;
+	overflow-wrap: anywhere;
+}
+.modal .live-settings .live-settings-intro {
+	margin-bottom: 16px;
+}
+.modal .live-settings .live-settings-intro h3 {
+	font-size: 17px;
+	line-height: 1.4;
+	margin-bottom: 4px;
+	letter-spacing: -0.01em;
+}
+.modal .live-settings .cc-settings-fields .field-label {
+	min-width: 0;
+	grid-template-columns: minmax(0, 1fr);
+	align-content: start;
+	gap: 6px;
+	font-size: 13px;
+	line-height: 1.5;
+	color: var(--cl-1);
+	font-weight: 500;
+}
+.modal .live-settings .cc-settings-fields :is(.field-label input, .field-label textarea, .is-field .cc-select-trigger) {
+	min-width: 0;
+	min-height: 36px;
+	font-size: 13px;
+	line-height: 1.5;
+	padding: 7px 11px;
+	font-weight: 400;
+	border-radius: 8px;
+}
+.modal .live-settings .cc-settings-fields :is(.field-label input, .field-label textarea) {
+	border-color: var(--cl-line);
+	background: var(--cl-surface);
+	color: var(--cl-1);
+}
+.modal .live-settings .cc-settings-fields .field-label [aria-invalid="true"],
+.modal .live-settings .cc-settings-fields .field-label [aria-invalid="true"]:focus {
+	border-color: var(--cl-red);
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--cl-red) 14%, transparent);
+}
+.modal .live-settings .cc-settings-fields :is(.cc-select-trigger, .live-setting-toggle input):focus-visible {
+	outline: 2px solid var(--cl-clay);
+	outline-offset: 2px;
+}
+.modal .live-settings .live-settings-section-content > .subtle-note {
+	margin-bottom: 14px;
+}
+.modal .live-settings .cc-settings-fields .live-setting-toggle {
+	font-size: 13px;
+	line-height: 1.6;
+	gap: 11px;
+	min-height: 32px;
+	margin-bottom: 12px;
+	color: var(--cl-1);
+}
+.modal .live-settings .cc-settings-fields .live-setting-toggle:has(input:enabled) {
+	cursor: pointer;
+}
+.modal .live-settings .cc-settings-fields .live-setting-sub {
+	margin: 0 0 16px 12px;
+	padding-left: 16px;
+	border-left: 2px solid var(--cl-line-soft);
+}
+.modal .live-settings .cc-settings-fields small,
+.modal .live-settings .subtle-note,
+.modal .live-settings .live-provider-summary,
+.modal .live-settings .live-provider-summary > span {
+	font-weight: 400;
+	font-size: 12px;
+	line-height: 1.6;
+}
+.modal .live-settings .cc-settings-fields small:not(.field-warning),
+.modal .live-settings .subtle-note:not(.cc-settings-callout),
+.modal .live-settings .live-provider-summary > span {
+	color: var(--cl-2);
+}
+.modal .live-settings .live-provider-summary {
+	display: grid;
+	gap: 3px;
+	padding: 10px 14px;
+	margin-bottom: 12px;
+}
+.modal .live-settings .live-provider-summary strong {
+	color: var(--cl-1);
+	font-size: 13px;
+}
+.modal .live-settings .cc-settings-drafts {
+	display: flex;
+	align-items: center;
+	gap: 4px 8px;
+	flex-wrap: wrap;
+	font-size: 12px;
+	color: var(--cl-2);
+}
+.modal .live-settings .cc-settings-drafts button {
+	padding: 4px 8px;
+	border-radius: 6px;
+	background: var(--cl-soft);
+	color: var(--cl-1);
+}
+.modal .live-settings .cc-settings-drafts button:hover {
+	background: var(--cl-hover);
+}
+.modal .live-settings .cc-settings-footer {
+	display: grid;
+	gap: 8px;
+}
+.modal .live-settings .cc-settings-footer :is(.live-settings-actions, .subtle-note) {
+	margin: 0;
+}
+.modal .live-settings .cc-settings-footer .live-settings-actions {
+	flex-wrap: wrap;
+}
+.modal .live-settings .cc-settings-footer .live-settings-actions button {
+	min-height: 34px;
+	font-size: 13px;
+}
+.modal .live-settings .cc-settings-footer :is(.live-error, .live-notice) {
+	padding: 8px 12px;
+	font-size: 12px;
+	line-height: 1.5;
+}
+@media (max-height: 680px) and (min-width: 621px) {
+	.modal.cc-settings-modal .cc-settings-nav {
+		padding-block: 10px;
+	}
+	.modal.cc-settings-modal .cc-settings-nav-btn {
+		min-height: 33px;
+		padding: 5px 9px;
+	}
+	.modal.cc-settings-modal .cc-settings-hub-links {
+		margin-top: 6px;
+		padding-top: 6px;
+	}
+	.modal.cc-settings-modal .cc-hub-jump-btn {
+		min-height: 28px;
+	}
+	.modal .live-settings .cc-settings-fields {
+		padding-block: 16px 12px;
+	}
+	.modal .live-settings .cc-settings-fields .field-label {
+		margin-bottom: 12px;
+	}
+	.modal .live-settings .cc-settings-fields .live-settings-intro {
+		margin-bottom: 12px;
+	}
+}
+@media (max-width: 760px) {
+	.modal.cc-settings-modal .cc-settings-layout {
+		grid-template-columns: 180px minmax(0, 1fr);
+	}
+	.modal .live-settings .cc-settings-pane,
+	.modal .live-settings .cc-settings-footer {
+		padding-inline: 16px;
+	}
+	.modal .live-settings .cc-settings-grid-2 {
+		grid-template-columns: 1fr;
+		gap: 0;
+	}
+}
+@media (max-width: 620px) {
+	.modal.cc-settings-modal .cc-settings-layout {
+		grid-template-columns: minmax(0, 1fr);
+		grid-template-rows: auto minmax(0, 1fr);
+	}
+	.modal.cc-settings-modal .cc-settings-nav {
+		flex-direction: row;
+		align-items: center;
+		overflow-x: auto;
+		padding: 8px 10px;
+		border-right: 0;
+		border-bottom: 1px solid var(--cl-line-soft);
+	}
+	.modal.cc-settings-modal .cc-settings-search {
+		position: static;
+		width: 150px;
+		margin: 0;
+		box-shadow: none;
+	}
+	.modal.cc-settings-modal .cc-settings-nav-track,
+	.modal.cc-settings-modal .cc-settings-hub-links {
+		width: auto;
+		flex-direction: row;
+		margin: 0;
+		padding: 0;
+		border: 0;
+	}
+	.modal.cc-settings-modal .cc-settings-hub-title {
+		display: none;
+	}
+	.modal.cc-settings-modal .cc-settings-nav-btn {
+		width: auto;
+		white-space: nowrap;
+	}
+	.modal .live-settings .cc-settings-footer .live-settings-actions button {
+		padding-inline: 9px;
+	}
+}
+.modal.cc-settings-modal .cc-settings-dirty {
+	flex: none;
+	margin-left: auto;
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: var(--cl-clay);
+}

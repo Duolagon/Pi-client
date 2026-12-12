@@ -2,6 +2,8 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, Search } from "lucide-react";
 import { SurfacePresence } from "./Presence.tsx";
+import { selectPlacement } from "./select-placement.ts";
+import "./select-popover.css";
 
 export interface SelectPopoverOption {
 	value: string;
@@ -55,6 +57,7 @@ export function SelectPopover({
 	const [placement, setPlacement] = useState<MenuPlacement | null>(null);
 	const rootRef = useRef<HTMLDivElement>(null);
 	const triggerRef = useRef<HTMLButtonElement>(null);
+	const searchRef = useRef<HTMLInputElement>(null);
 	const menuNodeRef = useRef<HTMLDivElement | null>(null);
 	const typeaheadRef = useRef<{ buffer: string; timer?: number }>({ buffer: "" });
 	const listboxId = useId();
@@ -80,48 +83,12 @@ export function SelectPopover({
 	const updatePlacement = useCallback(() => {
 		const trigger = triggerRef.current;
 		if (!trigger) return;
-		const rect = trigger.getBoundingClientRect();
-		const vw = window.innerWidth;
-		const vh = window.innerHeight;
-		const estHeight = Math.min(268, Math.max(96, visibleOptions.length * 32 + (searchable ? 42 : 10)));
-		const spaceAbove = rect.top - 12;
-		const spaceBelow = vh - rect.bottom - 12;
-
-		let effectiveDir = direction;
-		if (direction === "down" && spaceBelow < estHeight && spaceAbove > spaceBelow) {
-			effectiveDir = "up";
-		} else if (direction === "up" && spaceAbove < estHeight && spaceBelow > spaceAbove) {
-			effectiveDir = "down";
-		}
-		const maxHeight = Math.max(120, Math.min(280, effectiveDir === "up" ? spaceAbove : spaceBelow));
-		const minWidth = Math.min(vw - 24, Math.max(field ? rect.width : 188, rect.width));
-		const maxWidth = Math.min(field ? Math.max(360, rect.width) : 340, vw - 24);
-
-		const style: CSSProperties = {
-			position: "fixed",
-			minWidth: `${Math.round(minWidth)}px`,
-			maxWidth: `${Math.round(maxWidth)}px`,
-			maxHeight: `${Math.round(maxHeight)}px`,
-			zIndex: 90,
-		};
-		if (effectiveDir === "up") {
-			style.bottom = `${Math.max(8, Math.round(vh - rect.top + 6))}px`;
-			style.top = "auto";
-		} else {
-			style.top = `${Math.max(8, Math.round(rect.bottom + 6))}px`;
-			style.bottom = "auto";
-		}
-		if (align === "right") {
-			const rightOffset = Math.max(12, Math.min(vw - minWidth - 12, vw - rect.right));
-			style.right = `${Math.round(rightOffset)}px`;
-			style.left = "auto";
-		} else {
-			const leftOffset = Math.max(12, Math.min(rect.left, vw - minWidth - 12));
-			style.left = `${Math.round(leftOffset)}px`;
-			style.right = "auto";
-		}
-		setPlacement({ dir: effectiveDir, style });
-	}, [align, direction, field, searchable, visibleOptions.length]);
+		setPlacement(selectPlacement(
+			trigger.getBoundingClientRect(),
+			{ width: window.innerWidth, height: window.innerHeight },
+			{ direction, align, field, count: options.length, searchable },
+		));
+	}, [align, direction, field, searchable, options.length]);
 
 	useEffect(() => {
 		if (unavailable && open) setOpen(false);
@@ -130,32 +97,48 @@ export function SelectPopover({
 	useLayoutEffect(() => {
 		if (!open) {
 			setFilterQuery("");
+			typeaheadRef.current.buffer = "";
 			return;
 		}
+		const trigger = triggerRef.current;
+		if (!trigger) return;
 		updatePlacement();
 		const onScroll = (event: Event) => {
-			if (menuNodeRef.current && event.target instanceof Node && menuNodeRef.current.contains(event.target)) return;
-			updatePlacement();
+			// Scrolling the option list or a streaming transcript should not relayout the menu.
+			if (event.target instanceof Node && event.target.contains(trigger)) updatePlacement();
 		};
+		const resize = new ResizeObserver(updatePlacement);
+		resize.observe(trigger);
+		const visibility = new IntersectionObserver(([entry]) => {
+			// This also detects clipping inside a dialog's scrollable form.
+			if (entry && !entry.isIntersecting) setOpen(false);
+		});
+		visibility.observe(trigger);
 		window.addEventListener("resize", updatePlacement);
 		window.addEventListener("scroll", onScroll, true);
 		return () => {
+			visibility.disconnect();
+			resize.disconnect();
 			window.removeEventListener("resize", updatePlacement);
 			window.removeEventListener("scroll", onScroll, true);
 		};
 	}, [open, updatePlacement]);
 
-	useEffect(() => {
+	useLayoutEffect(() => {
+		if (open && searchable) searchRef.current?.focus({ preventScroll: true });
+	}, [open, searchable]);
+
+	useLayoutEffect(() => {
 		if (!open || !activeId) return;
 		const node = document.getElementById(activeId);
 		const scroller = menuNodeRef.current?.querySelector<HTMLElement>(".cc-select-options-scroll");
 		if (!node || !scroller) return;
-		// scrollIntoView would also scroll the dialog/document to reveal the fixed-position menu.
-		const nodeRect = node.getBoundingClientRect();
-		const boxRect = scroller.getBoundingClientRect();
-		if (nodeRect.top < boxRect.top) scroller.scrollTop -= boxRect.top - nodeRect.top;
-		else if (nodeRect.bottom > boxRect.bottom) scroller.scrollTop += nodeRect.bottom - boxRect.bottom;
-	}, [open, activeId]);
+		// Avoid scrolling the document and ignore the opening animation's scale.
+		const top = node.offsetTop;
+		const bottom = top + node.offsetHeight;
+		if (top < scroller.scrollTop) scroller.scrollTop = top;
+		else if (bottom > scroller.scrollTop + scroller.clientHeight) scroller.scrollTop = bottom - scroller.clientHeight;
+	}, [open, activeId, filterQuery, placement]);
 
 	useEffect(() => {
 		if (!open) return;
@@ -179,9 +162,13 @@ export function SelectPopover({
 		setOpen(true);
 	};
 
-	const choose = (nextValue: string) => {
+	const dismiss = () => {
 		triggerRef.current?.focus({ preventScroll: true });
 		setOpen(false);
+	};
+
+	const choose = (nextValue: string) => {
+		dismiss();
 		if (nextValue !== value) onChange(nextValue);
 	};
 
@@ -232,7 +219,11 @@ export function SelectPopover({
 					else reveal();
 				}}
 				onKeyDown={(event) => {
-					if (unavailable) return;
+					if (unavailable || event.nativeEvent.isComposing) return;
+					if (open && event.key === "Tab") {
+						setOpen(false);
+						return;
+					}
 					if (event.key === "ArrowDown" || event.key === "ArrowUp") {
 						event.preventDefault();
 						if (!open) {
@@ -260,8 +251,9 @@ export function SelectPopover({
 						!event.altKey &&
 						(event.key !== " " || Boolean(filterQuery))
 					) {
-						if (open && searchable) {
+						if (searchable) {
 							event.preventDefault();
+							if (!open) reveal();
 							setFilterQuery((q) => q + event.key);
 							setActiveValue(undefined);
 						} else if (open) {
@@ -293,24 +285,20 @@ export function SelectPopover({
 								presenceRef.current = node;
 								menuNodeRef.current = node;
 							}}
-							id={listboxId}
-							role="listbox"
-							aria-label={`${ariaLabel} 选项`}
-							style={placement?.style}
+							style={{ position: "fixed", zIndex: 90, ...placement?.style }}
 							className={`cc-select-menu is-portal align-${align} dir-${effectiveDir}`}
-							onBlur={(event) => {
-								const next = event.relatedTarget as Node | null;
-								if (next && !rootRef.current?.contains(next) && !menuNodeRef.current?.contains(next)) {
-									setOpen(false);
-								}
-							}}
 						>
 							{searchable && (
-								<div className="cc-select-search" onMouseDown={(e) => e.stopPropagation()}>
+								<div className="cc-select-search">
 									<Search size={12} aria-hidden="true" />
 									<input
-										type="text"
+										ref={searchRef}
+										type="search"
 										tabIndex={-1}
+										autoComplete="off"
+										spellCheck={false}
+										aria-controls={listboxId}
+										aria-activedescendant={activeId}
 										value={filterQuery}
 										aria-label={`筛选 ${ariaLabel}`}
 										placeholder="输入关键词筛选…"
@@ -319,8 +307,11 @@ export function SelectPopover({
 											setActiveValue(undefined);
 										}}
 										onKeyDown={(e) => {
-											if (e.nativeEvent.isComposing) return;
-											if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End") {
+											if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+											if (e.key === "Tab") {
+												// Use the trigger's position in the tab order, not the portal at the end of the dialog.
+												dismiss();
+											} else if (e.key === "ArrowDown" || e.key === "ArrowUp" || (!filterQuery && (e.key === "Home" || e.key === "End"))) {
 												e.preventDefault();
 												navigateOptions(e.key);
 											} else if (e.key === "Enter") {
@@ -329,14 +320,13 @@ export function SelectPopover({
 											} else if (e.key === "Escape") {
 												e.preventDefault();
 												e.stopPropagation();
-												triggerRef.current?.focus({ preventScroll: true });
-												setOpen(false);
+												dismiss();
 											}
 										}}
 									/>
 								</div>
 							)}
-							<div className="cc-select-options-scroll">
+							<div id={listboxId} className="cc-select-options-scroll" role="listbox" aria-label={`${ariaLabel} 选项`}>
 								{visibleOptions.map((opt, idx) => {
 									const isSelected = opt.value === value;
 									const isActive = idx === activeIndex;
@@ -351,8 +341,9 @@ export function SelectPopover({
 											disabled={opt.disabled}
 											aria-selected={isSelected}
 											className={`cc-select-option ${isSelected ? "selected" : ""} ${isActive ? "active" : ""}`.trim()}
-											onMouseEnter={() => {
-												if (!opt.disabled) setActiveValue(opt.value);
+											title={opt.hint ? `${opt.label} · ${opt.hint}` : opt.label}
+											onMouseMove={() => {
+												if (!opt.disabled && !isActive) setActiveValue(opt.value);
 											}}
 											onMouseDown={(event) => event.preventDefault()}
 											onClick={() => choose(opt.value)}
@@ -366,10 +357,18 @@ export function SelectPopover({
 										</button>
 									);
 								})}
-								{visibleOptions.length === 0 && (
-									<div className="cc-select-empty">无匹配项</div>
-								)}
 							</div>
+							{visibleOptions.length === 0 && (
+								<div className="cc-select-empty" role="status">
+									没有匹配的选项
+									<button type="button" tabIndex={-1} className="cc-mini-btn"
+										onMouseDown={event => event.preventDefault()}
+										onClick={() => {
+											setFilterQuery("");
+											searchRef.current?.focus({ preventScroll: true });
+										}}>清空筛选</button>
+								</div>
+							)}
 						</div>
 					)}
 				</SurfacePresence>,

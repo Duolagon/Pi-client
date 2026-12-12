@@ -1,0 +1,74 @@
+/* Portal content shares the active theme but sits outside the form/composer. */
+.cc-select-menu.is-portal {
+	width: max-content;
+	box-sizing: border-box;
+}
+.cc-select-menu.is-portal:has(.cc-select-search) {
+	width: 100%;
+}
+.cc-select-menu.is-portal .cc-select-options-scroll {
+	position: relative;
+	overscroll-behavior: contain;
+	scrollbar-gutter: stable;
+}
+.cc-select-menu.is-portal .cc-select-options-scroll:empty {
+	flex: none;
+	min-height: 1px;
+}
+.cc-select-menu.is-portal .cc-select-search {
+	padding: 2px 7px;
+	margin-bottom: 4px;
+	background: var(--cl-soft);
+	border: 1px solid transparent;
+	border-radius: 7px;
+}
+.cc-select-menu.is-portal .cc-select-search:focus-within {
+	border-color: color-mix(in srgb, var(--cl-clay) 58%, var(--cl-line));
+	background: var(--cl-surface);
+	color: var(--cl-clay);
+}
+.cc-select-menu.is-portal .cc-select-search input[type="search"] {
+	height: 26px;
+	box-shadow: none;
+	border: 0;
+	outline: 0;
+}
+.cc-select-menu.is-portal .cc-select-empty {
+	display: grid;
+	justify-items: center;
+	align-content: center;
+	gap: 10px;
+	flex: 1;
+}
+.cc-select-menu.is-portal .cc-select-option {
+	min-height: 33px;
+	line-height: 1.45;
+}
+/* A stationary pointer must not leave a second highlight during keyboard navigation. */
+.cc-select-menu.is-portal .cc-select-option:hover:not(.active) {
+	background: transparent;
+}
+.cc-select-menu.is-portal .cc-select-option.active:not(:disabled) {
+	background: color-mix(in srgb, var(--cl-clay) 9%, var(--cl-surface));
+}
+.cc-select-menu.is-portal .cc-select-option-main {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	row-gap: 1px;
+	column-gap: 0;
+}
+.cc-select-menu.is-portal .cc-select-option-main .cc-perm-dot {
+	margin-right: 7px;
+	grid-row: 1;
+	grid-column: 1;
+}
+.cc-select-menu.is-portal .cc-select-option-title,
+.cc-select-menu.is-portal .cc-select-option-hint {
+	grid-column: 2;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+.cc-select-menu.is-portal .cc-select-option-hint {
+	font-weight: 400;
+	color: var(--cl-2);
+}

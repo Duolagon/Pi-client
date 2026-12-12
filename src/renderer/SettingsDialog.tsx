@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Bell, BookOpen, Bot, Globe, Plug, Route, Search, ShieldCheck, SlidersHorizontal, Wrench } from "lucide-react";
 import type {
 	ConnectionInput,
@@ -21,15 +21,84 @@ import { useConfirmation } from "./ConfirmationDialog.tsx";
 import { SlidingTabList } from "./SegmentedTabs.tsx";
 import { SelectPopover } from "./SelectPopover.tsx";
 import { SmoothCollapse } from "./SmoothCollapse.tsx";
+import { validateEndpoint } from "../model-connections.ts";
 import { parseForegroundMinutes } from "./settings-input.ts";
 import { MODEL_ROUTING_ROLES, type ModelRoutingRole } from "../agent-types.ts";
 import { MultiProfileEditor } from "./MultiProfileEditor.tsx";
+import "./settings-dialog.css";
 
 const ROUTING_LABELS: Record<ModelRoutingRole, { title: string; hint: string }> = {
 	explore: { title: "Explore（检索）", hint: "只读找代码，适合便宜快速的模型" },
 	plan: { title: "Plan（规划）", hint: "只读出方案，适合推理强的模型" },
 	review: { title: "Review（审查）", hint: "只读审改动，选一个和主模型不同的模型做交叉审查" },
 };
+
+type Section = "connection" | "appearance" | "budget" | "agents" | "routing" | "multi" | "network";
+
+interface SearchField {
+	label: string;
+	keywords?: string;
+	advanced?: boolean;
+}
+
+// Labels also identify the focus target, even for controls that mount on demand.
+const searchFields: Record<Section, SearchField[]> = {
+	connection: [
+		{ label: "API Key", keywords: "密钥 密匙 令牌 apikey" },
+		{ label: "模型服务商", keywords: "provider anthropic openai gemini deepseek openrouter" },
+		{ label: "默认模型" },
+		{ label: "使用自定义接口", keywords: "API 地址 接口地址 接口协议 base url 自定义模型 ID", advanced: true },
+		{ label: "取 Key 命令", keywords: "keyCommand", advanced: true },
+		{ label: "自定义请求头", keywords: "headers", advanced: true },
+		{ label: "Pi 配置目录", keywords: "agentdir", advanced: true },
+	],
+	appearance: [
+		{ label: "外观", keywords: "theme light dark grail 主题 深色 暗色 夜间 黑色 浅色 亮色 跟随系统 圣杯" },
+		{ label: "默认权限", keywords: "只读" },
+		{ label: "输出风格", keywords: "output style" },
+		{ label: "打开文件的编辑器", keywords: "editor" },
+		{ label: "启用网络搜索 WebSearch", keywords: "web search 联网 DeepSeek Search API Key" },
+		{ label: "开启 macOS 命令沙箱", keywords: "sandbox seatbelt 禁止 Bash 命令访问网络" },
+	],
+	agents: [
+		{ label: "子 Agent 默认后台运行", keywords: "subagent 子agent" },
+		{ label: "前台子 Agent 最长等待", keywords: "等待时长" },
+		{ label: "子 Agent 最大嵌套深度", keywords: "depth" },
+		{ label: "最大并发子 Agent 数", keywords: "concurrent" },
+		{ label: "允许 fork 子 Agent" },
+		{ label: "隔离可写 worktree 子 Agent Bash" },
+		{ label: "启用定时唤醒与 /loop 自动任务", keywords: "cron" },
+		{ label: "停用全部 Hooks" },
+		{ label: "实验性 Agent Teams 多成员协作" },
+	],
+	routing: [
+		{ label: "备用模型", keywords: "fallback" },
+		{ label: "鉴定评审模型", keywords: "grail 圣杯鉴定 质量鉴定" },
+		{ label: "单次鉴定费用上限", keywords: "单次鉴定预算" },
+		{ label: "鉴定超时" },
+		...MODEL_ROUTING_ROLES.map((role) => ({
+			label: `${ROUTING_LABELS[role].title} 模型`,
+			keywords: role === "review" ? "狼人杀 狼人核验" : "",
+		})),
+	],
+	budget: [
+		{ label: "单个会话费用上限", keywords: "cost budget 预算" },
+		{ label: "账户余额底线", keywords: "balance" },
+		{ label: "状态栏显示账户余额" },
+		{ label: "任务桌面通知", keywords: "notification" },
+	],
+	network: [
+		{ label: "代理地址", keywords: "proxy" },
+		{ label: "不走代理的地址", keywords: "noproxy no_proxy 绕过" },
+		{ label: "自定义 CA 证书", keywords: "cert TLS" },
+		{ label: "允许代理 fake-ip 地址" },
+	],
+	multi: [],
+};
+
+export function searchField(section: Section, query: string) {
+	return searchFields[section].find((field) => `${field.label} ${field.keywords ?? ""}`.toLowerCase().includes(query));
+}
 
 interface ConnectionDraft {
 	mode: ConnectionMode;
@@ -84,17 +153,29 @@ function connectionValues(settings: Settings, preset: ProviderPreset) {
 	};
 }
 
+function settingsErrorMessage(cause: unknown): string {
+	const text = cause instanceof Error ? cause.message : String(cause);
+	return text.replace(/^Error invoking remote method .*?: Error: /, "");
+}
+
 /** Parses "Name: value" lines into headers, or returns an error message. */
 export function parseHeaderLines(text: string): Record<string, string> | string {
 	const headers: Record<string, string> = {};
-	for (const raw of text.split("\n")) {
+	const names = new Set<string>();
+	for (const [index, raw] of text.split("\n").entries()) {
 		const line = raw.trim();
 		if (!line) continue;
 		const colon = line.indexOf(":");
-		if (colon <= 0) return `请求头格式应为“名称: 值”：${line.slice(0, 40)}`;
+		if (colon <= 0) return `第 ${index + 1} 行请求头应为“名称: 值”。`;
 		const name = line.slice(0, colon).trim();
-		if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/.test(name)) return `请求头名称无效：${name.slice(0, 40)}`;
-		headers[name] = line.slice(colon + 1).trim();
+		if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/.test(name)) return `第 ${index + 1} 行请求头名称无效。`;
+		if (/^(host|connection|content-length|transfer-encoding|__proto__)$/i.test(name)) return `第 ${index + 1} 行请求头名称不可用。`;
+		if (names.size >= 32) return "自定义请求头最多 32 个。";
+		if (names.has(name.toLowerCase())) return `第 ${index + 1} 行请求头名称重复，请合并为一行。`;
+		names.add(name.toLowerCase());
+		const value = line.slice(colon + 1).trim();
+		if (value.length > 8192 || /[\r\0]/.test(value)) return `第 ${index + 1} 行请求头的值无效。`;
+		headers[name] = value;
 	}
 	return headers;
 }
@@ -164,8 +245,11 @@ export function SettingsDialog({
 	const [noProxy, setNoProxy] = useState(settings.noProxy ?? "");
 	const [caFile, setCaFile] = useState(settings.caFile ?? "");
 	const [allowProxyFakeIp, setAllowProxyFakeIp] = useState(settings.allowProxyFakeIp === true);
-	const apiKeyRef = useRef<HTMLInputElement>(null);
-	const themeRef = useRef<HTMLDivElement>(null);
+	const formRef = useRef<HTMLFormElement>(null);
+	const searchRef = useRef<HTMLInputElement>(null);
+	const errorId = useId();
+	const [invalidField, setInvalidField] = useState<string>();
+	const [focusRequest, setFocusRequest] = useState<{ label?: string }>();
 	const [apiKey, setApiKey] = useState("");
 	const [keyCommand, setKeyCommand] = useState(initial.keyCommand);
 	const [headerText, setHeaderText] = useState("");
@@ -195,7 +279,7 @@ export function SettingsDialog({
 	const [testResult, setTestResult] = useState<ConnectionTestResult | null>(null);
 	const [makeDefault, setMakeDefault] = useState(false);
 	const [savedMessage, setSavedMessage] = useState("");
-	const [section, setSection] = useState<"connection" | "appearance" | "budget" | "agents" | "routing" | "multi" | "network">("connection");
+	const [section, setSection] = useState<Section>("connection");
 	const [navFilter, setNavFilter] = useState("");
 	const connectionDrafts = useRef(new Map<Provider, ConnectionDraft>());
 	const { confirm, confirmation } = useConfirmation();
@@ -223,39 +307,41 @@ export function SettingsDialog({
 	const storedKey = settings.configuredProviders.includes(provider);
 	const hasKey = Boolean(apiKey.trim()) || storedKey || Boolean(keyCommand.trim());
 	const isDefaultProvider = settings.defaultModel?.provider === `desktop-${provider}`;
-	const generalSettingsChanged =
-		permission !== settings.permission ||
-		theme !== settings.theme ||
-		sandbox !== Boolean(settings.sandbox) ||
-		(sandbox && sandboxOffline) !== Boolean(settings.sandboxOffline) ||
-		notifications !== (settings.notifications !== false) ||
-		subagentBackground !== (settings.subagentDefaultBackground !== false) ||
-		foregroundMinutes.trim() !== initialForegroundMinutes ||
-		forkSubagent !== (settings.forkSubagent !== false) ||
-		confineSubagentBash !== (settings.confineSubagentBash !== false) ||
-		maxSubagentDepthText.trim() !== String(settings.maxSubagentDepth ?? 1) ||
-		maxConcurrentText.trim() !== String(settings.maxConcurrentSubagents ?? 8) ||
-		cronEnabled !== (settings.cronEnabled !== false) ||
-		agentTeams !== (settings.agentTeams === true) ||
-		MODEL_ROUTING_ROLES.some((role) => routing[role] !== initialRouting[role]) ||
-		fallbackModel !== initialFallback ||
-		grailModel !== initialGrailModel ||
-		grailCostText.trim() !== initialGrailCost ||
-		grailTimeoutText.trim() !== initialGrailTimeout ||
-		agentDir.trim() !== (settings.agentDir ?? "") ||
-		proxy.trim() !== (settings.proxy ?? "") ||
-		noProxy.trim() !== (settings.noProxy ?? "") ||
-		caFile.trim() !== (settings.caFile ?? "") ||
-		allowProxyFakeIp !== (settings.allowProxyFakeIp === true) ||
-		maxCostText.trim() !== (settings.maxCostUsd ? String(settings.maxCostUsd) : "") ||
-		minBalanceText.trim() !== (settings.minBalance ? String(settings.minBalance) : "") ||
-		disableAllHooks !== (settings.disableAllHooks === true) ||
-		statusBalance !== (settings.statusBalance !== false) ||
-		webSearchEnabled !== (settings.webSearchEnabled !== false) ||
-		Boolean(webSearchApiKey.trim()) ||
-		clearWebSearchKey ||
-		outputStyle !== initialOutputStyle ||
-		editor !== initialEditor;
+	const changed = {
+		appearance: permission !== settings.permission ||
+			theme !== settings.theme ||
+			sandbox !== Boolean(settings.sandbox) ||
+			(sandbox && sandboxOffline) !== Boolean(settings.sandboxOffline) ||
+			webSearchEnabled !== (settings.webSearchEnabled !== false) ||
+			Boolean(webSearchApiKey.trim()) ||
+			clearWebSearchKey ||
+			outputStyle !== initialOutputStyle ||
+			editor !== initialEditor,
+		agents: subagentBackground !== (settings.subagentDefaultBackground !== false) ||
+			foregroundMinutes.trim() !== initialForegroundMinutes ||
+			forkSubagent !== (settings.forkSubagent !== false) ||
+			confineSubagentBash !== (settings.confineSubagentBash !== false) ||
+			maxSubagentDepthText.trim() !== String(settings.maxSubagentDepth ?? 1) ||
+			maxConcurrentText.trim() !== String(settings.maxConcurrentSubagents ?? 8) ||
+			cronEnabled !== (settings.cronEnabled !== false) ||
+			agentTeams !== (settings.agentTeams === true) ||
+			disableAllHooks !== (settings.disableAllHooks === true),
+		routing: MODEL_ROUTING_ROLES.some((role) => routing[role] !== initialRouting[role]) ||
+			fallbackModel !== initialFallback ||
+			grailModel !== initialGrailModel ||
+			grailCostText.trim() !== initialGrailCost ||
+			grailTimeoutText.trim() !== initialGrailTimeout,
+		budget: notifications !== (settings.notifications !== false) ||
+			maxCostText.trim() !== (settings.maxCostUsd ? String(settings.maxCostUsd) : "") ||
+			minBalanceText.trim() !== (settings.minBalance ? String(settings.minBalance) : "") ||
+			statusBalance !== (settings.statusBalance !== false),
+		network: proxy.trim() !== (settings.proxy ?? "") ||
+			noProxy.trim() !== (settings.noProxy ?? "") ||
+			caFile.trim() !== (settings.caFile ?? "") ||
+			allowProxyFakeIp !== (settings.allowProxyFakeIp === true),
+		connection: agentDir.trim() !== (settings.agentDir ?? ""),
+	};
+	const generalSettingsChanged = Object.values(changed).some(Boolean);
 	const headersEdited = Boolean(headerText.trim()) || clearHeaders;
 	const connectionChanged =
 		Boolean(apiKey.trim()) ||
@@ -278,6 +364,8 @@ export function SettingsDialog({
 	};
 	const clearResult = () => {
 		setError("");
+		setInvalidField(undefined);
+		setSavedMessage("");
 		setTestResult(null);
 		setBalance(null);
 	};
@@ -304,8 +392,73 @@ export function SettingsDialog({
 		setMakeDefault(draft?.makeDefault ?? false);
 		clearResult();
 	};
-	const [multiDirty,setMultiDirty] = useState(false);
-	const hasUnsavedSettings = multiDirty || generalSettingsChanged || connectionChanged || connectionDrafts.current.size > 0;
+	const [multiDirty, setMultiDirty] = useState(false);
+	const otherDrafts = presets.filter((item) => connectionDrafts.current.has(item.provider));
+	const activeSection = connectionOnly ? "connection" : section;
+	const saveBlocked = pending || (busy && connectionChanged);
+	const fieldProps = (label: string) => ({
+		"aria-label": label,
+		"aria-invalid": invalidField === label || undefined,
+		"aria-errormessage": invalidField === label ? errorId : undefined,
+	});
+	const reveal = (target: Section, field?: SearchField) => {
+		setSection(target);
+		if (field?.advanced) setAdvanced(true);
+		setFocusRequest({ label: field?.label });
+	};
+	useLayoutEffect(() => {
+		if (!focusRequest || pending) return;
+		const pane = formRef.current?.querySelector(".cc-settings-pane:not([hidden])");
+		const target = pane?.querySelector<HTMLElement>(`[aria-label="${focusRequest.label}"]:enabled`)
+			?? pane?.querySelector<HTMLElement>("input:enabled, button:enabled, textarea:enabled");
+		target?.focus({ preventScroll: true });
+		target?.scrollIntoView({ block: "center" });
+		setFocusRequest(undefined);
+	}, [focusRequest, pending]);
+	const reportField = (target: Section, label: string, message: string) => {
+		setNavFilter("");
+		setInvalidField(label);
+		setError(message);
+		reveal(target, { label, advanced: target === "connection" && label !== "API Key" });
+	};
+	const reportSaveError = (cause: unknown) => {
+		const message = settingsErrorMessage(cause);
+		if (message.includes("代理地址")) reportField("network", "代理地址", message);
+		else if (message.includes("CA 证书")) reportField("network", "自定义 CA 证书", message);
+		else if (message.includes("Pi 配置目录") || message.includes("Pi 配置路径")) reportField("connection", "Pi 配置目录", message);
+		else if (message.includes("取 Key 命令")) reportField("connection", "取 Key 命令", message);
+		else if (message.includes("请求头")) reportField("connection", "自定义请求头", message);
+		else setError(message);
+	};
+	const validateConnection = (testingKey: boolean) => {
+		if (mode === "custom") {
+			try {
+				validateEndpoint(baseUrl);
+			} catch {
+				reportField("connection", "API 地址", "请填写 HTTP(S) 基础地址，不含账号、密码、查询参数或片段。");
+				return false;
+			}
+			if (!modelId.trim()) {
+				reportField("connection", "自定义模型 ID", "请填写自定义接口的模型 ID，或恢复官方预设。");
+				return false;
+			}
+		}
+		if (typeof parsedHeaders === "string") {
+			reportField("connection", "自定义请求头", parsedHeaders);
+			return false;
+		}
+		if (!hasKey && (mode === "preset" || testingKey)) {
+			reportField("connection", "API Key", `请填写 ${preset.name} 的 API Key。`);
+			return false;
+		}
+		return true;
+	};
+	const dirtySections = {
+		...changed,
+		multi: multiDirty,
+		connection: changed.connection || connectionChanged || otherDrafts.length > 0,
+	};
+	const hasUnsavedSettings = Object.values(dirtySections).some(Boolean);
 	const finishGeneralSave = () => {
 		const drafts = [
 			...(multiDirty ? ["Multi 协作方案"] : []),
@@ -317,7 +470,9 @@ export function SettingsDialog({
 	const requestClose = async () => {
 		if (pending) return;
 		if (hasUnsavedSettings && !await confirm({
-			title: "放弃未保存的设置更改？", confirmLabel: "放弃更改", destructive: true,
+			title: "放弃未保存的设置更改？",
+			message: otherDrafts.length ? `同时会清除 ${otherDrafts.map((item) => item.name).join("、")} 的连接草稿。` : undefined,
+			confirmLabel: "放弃更改", destructive: true,
 		})) return;
 		close();
 	};
@@ -330,14 +485,15 @@ export function SettingsDialog({
 		clearResult();
 	};
 	const save = async () => {
-		setError("");
+		if (saveBlocked) return;
+		clearResult();
+		if ((connectionOnly || connectionChanged) && !validateConnection(connectionOnly)) return;
 		if (connectionOnly) {
-			if ((mode === "custom" && !modelId.trim()) || typeof parsedHeaders === "string" || (mode === "preset" && !hasKey)) {
-				if (mode === "custom") setAdvanced(true);
-				else if (!hasKey) apiKeyRef.current?.focus();
-				setError(typeof parsedHeaders === "string" ? parsedHeaders : mode === "custom" ? "请填写自定义模型 ID。" : `请填写 ${preset.name} 的 API Key。`);
-				return;
-			}
+			if (otherDrafts.length && !await confirm({
+				title: `连接 ${preset.name} 并放弃其他草稿？`,
+				message: `连接成功后会清除 ${otherDrafts.map((item) => item.name).join("、")} 的连接草稿。`,
+				confirmLabel: "测试并连接", destructive: true,
+			})) return;
 			setTesting(true);
 			try {
 				const verified = await window.pi.testConnection(connectionInput);
@@ -354,7 +510,7 @@ export function SettingsDialog({
 				onSaved?.();
 				close();
 			} catch (error) {
-				setError(error instanceof Error ? error.message : String(error));
+				setError(settingsErrorMessage(error));
 			} finally {
 				setTesting(false);
 				setSaving(false);
@@ -362,68 +518,44 @@ export function SettingsDialog({
 			return;
 		}
 
-		if (mode === "custom" && connectionChanged && !modelId.trim()) {
-			setSection("connection");
-			setAdvanced(true);
-			setError("请填写自定义接口的模型 ID，或恢复官方预设。");
-			return;
-		}
 		if (!connectionChanged && !generalSettingsChanged) {
 			finishGeneralSave();
-			return;
-		}
-		if (!hasKey && mode === "preset" && connectionChanged) {
-			setSection("connection");
-			setError(`请填写 ${preset.name} 的 API Key。`);
 			return;
 		}
 		// An emptied field is invalid rather than 0 ("wait without limit").
 		const minutes = parseForegroundMinutes(foregroundMinutes);
 		if (minutes === undefined) {
-			setSection("agents");
-			setError("前台子 Agent 等待时长需为 0–1440 分钟的整数。");
-			return;
-		}
-		if (typeof parsedHeaders === "string") {
-			setSection("connection");
-			setAdvanced(true);
-			setError(parsedHeaders);
+			reportField("agents", "前台子 Agent 最长等待", "前台子 Agent 等待时长需为 0–1440 分钟的整数。");
 			return;
 		}
 		const maxCost = maxCostText.trim() ? Number(maxCostText.trim()) : null;
 		if (maxCost !== null && (!Number.isFinite(maxCost) || maxCost < 0.01 || maxCost > 100000)) {
-			setSection("budget");
-			setError("费用上限需为 0.01–100000 美元，留空表示不限制。");
+			reportField("budget", "单个会话费用上限", "费用上限需为 0.01–100000 美元，留空表示不限制。");
 			return;
 		}
 		const grailCost = grailCostText.trim() ? Number(grailCostText.trim()) : null;
 		if (grailCost !== null && (!Number.isFinite(grailCost) || grailCost < 0.01 || grailCost > 1000)) {
-			setSection("routing");
-			setError("单次鉴定费用上限需为 0.01–1000 美元，留空表示默认 2 美元。");
+			reportField("routing", "单次鉴定费用上限", "单次鉴定费用上限需为 0.01–1000 美元，留空表示默认 2 美元。");
 			return;
 		}
 		const grailTimeout = grailTimeoutText.trim() ? Number(grailTimeoutText.trim()) : null;
 		if (grailTimeout !== null && (!/^\d+$/.test(grailTimeoutText.trim()) || grailTimeout < 30 || grailTimeout > 7200)) {
-			setSection("routing");
-			setError("鉴定超时需为 30–7200 秒的整数，留空表示默认 900 秒。");
+			reportField("routing", "鉴定超时", "鉴定超时需为 30–7200 秒的整数，留空表示默认 900 秒。");
 			return;
 		}
 		const minBalance = minBalanceText.trim() ? Number(minBalanceText.trim()) : null;
 		if (minBalance !== null && (!Number.isFinite(minBalance) || minBalance < 0.01 || minBalance > 1000000)) {
-			setSection("budget");
-			setError("余额底线需为 0.01–1000000，留空表示不检查。");
+			reportField("budget", "账户余额底线", "余额底线需为 0.01–1000000，留空表示不检查。");
 			return;
 		}
 		const depthNum = Number(maxSubagentDepthText.trim());
 		if (!/^\d+$/.test(maxSubagentDepthText.trim()) || !Number.isSafeInteger(depthNum) || depthNum < 1 || depthNum > 3) {
-			setSection("agents");
-			setError("子 Agent 最大嵌套深度需为 1–3 的整数。");
+			reportField("agents", "子 Agent 最大嵌套深度", "子 Agent 最大嵌套深度需为 1–3 的整数。");
 			return;
 		}
 		const concurrentNum = Number(maxConcurrentText.trim());
 		if (!/^\d+$/.test(maxConcurrentText.trim()) || !Number.isSafeInteger(concurrentNum) || concurrentNum < 1 || concurrentNum > 20) {
-			setSection("agents");
-			setError("最大并发子 Agent 数量需为 1–20 的整数。");
+			reportField("agents", "最大并发子 Agent 数", "最大并发子 Agent 数量需为 1–20 的整数。");
 			return;
 		}
 		setSaving(true);
@@ -481,63 +613,59 @@ export function SettingsDialog({
 			onSaved?.();
 			finishGeneralSave();
 		} catch (error) {
-			setError(error instanceof Error ? error.message : String(error));
+			reportSaveError(error);
 		} finally {
 			setSaving(false);
 		}
 	};
 	const checkBalance = async () => {
 		clearResult();
-		if (typeof parsedHeaders === "string") {
-			setAdvanced(true);
-			setError(parsedHeaders);
-			return;
-		}
+		if (!validateConnection(true)) return;
 		setCheckingBalance(true);
 		try {
 			setBalance(await window.pi.providerBalance(connectionInput));
 		} catch (error) {
-			setError(error instanceof Error ? error.message : String(error));
+			setError(settingsErrorMessage(error));
 		} finally {
 			setCheckingBalance(false);
 		}
 	};
 	const testConnection = async () => {
 		clearResult();
-		if (mode === "custom" && !modelId.trim()) {
-			setAdvanced(true);
-			setError("请填写自定义接口的模型 ID，或恢复官方预设。");
-			return;
-		}
-		if (typeof parsedHeaders === "string") {
-			setAdvanced(true);
-			setError(parsedHeaders);
+		if (!validateConnection(true)) return;
+		if (agentDir.trim() !== (settings.agentDir ?? "")) {
+			reportField("connection", "Pi 配置目录", "请先保存 Pi 配置目录，再测试连接。");
 			return;
 		}
 		setTesting(true);
 		try {
-			if (agentDir.trim() !== (settings.agentDir ?? "")) throw new Error("请先保存 Pi 配置目录，再测试连接。");
 			setTestResult(await window.pi.testConnection(connectionInput));
 		} catch (error) {
-			setError(error instanceof Error ? error.message : String(error));
+			setError(settingsErrorMessage(error));
 		} finally {
 			setTesting(false);
 		}
 	};
-	const activeSection = connectionOnly ? "connection" : section;
 	const navItems = [
-		{ id: "connection" as const, label: "连接与模型", keywords: "api key apikey 密钥 密匙 令牌 服务商 接口地址 自定义 provider anthropic openai gemini deepseek openrouter base url", icon: Plug },
-		{ id: "appearance" as const, label: "权限与外观", keywords: "theme light dark grail sandbox seatbelt editor output style 主题 深色 暗色 夜间 黑色 浅色 亮色 跟随系统 圣杯 只读 默认权限 沙箱 编辑器", icon: ShieldCheck },
-		{ id: "agents" as const, label: "Agent 与自动化", keywords: "subagent fork concurrent depth cron teams hooks 子agent 并发 定时", icon: Bot },
+		{ id: "connection" as const, label: "连接与模型", keywords: "", icon: Plug },
+		{ id: "appearance" as const, label: "权限与外观", keywords: "", icon: ShieldCheck },
+		{ id: "agents" as const, label: "Agent 与自动化", keywords: "", icon: Bot },
 		{ id: "multi" as const, label: "Multi 协作方案", keywords: "multi 模型 方案 主控 实现 审查 codex claude kimi deepseek 强度", icon: Bot },
-		{ id: "routing" as const, label: "模型路由与评审", keywords: "explore plan review fallback grail 路由 备用 鉴定 主控 思考强度", icon: Route },
-		{ id: "budget" as const, label: "预算与通知", keywords: "cost budget balance notification web search 预算 余额 通知 联网", icon: Bell },
-		{ id: "network" as const, label: "网络与证书", keywords: "proxy noproxy ca cert agentdir 代理 证书", icon: Globe },
+		{ id: "routing" as const, label: "模型路由与评审", keywords: "", icon: Route },
+		{ id: "budget" as const, label: "预算与通知", keywords: "", icon: Bell },
+		{ id: "network" as const, label: "网络与证书", keywords: "", icon: Globe },
 	];
 	const navQuery = navFilter.trim().toLowerCase();
-	const visibleNavItems = navQuery
-		? navItems.filter((item) => `${item.label} ${item.keywords}`.toLowerCase().includes(navQuery))
-		: navItems;
+	const filterSections = (query: string) => {
+		if (!query) return navItems;
+		// Keep direct category matches ahead of overlapping field aliases such as “鉴定预算”.
+		const matchesTitle = (item: typeof navItems[number]) => item.label.toLowerCase().includes(query);
+		return navItems
+			.filter((item) => matchesTitle(item) || item.keywords.includes(query) || searchField(item.id, query))
+			.sort((a, b) => Number(matchesTitle(b)) - Number(matchesTitle(a)));
+	};
+	const visibleNavItems = filterSections(navQuery);
+	const modifier = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent) ? "⌘" : "Ctrl + ";
 	const hubItems = [
 		{ id: "tools" as const, label: "工具开关与权限规则", keywords: "tools permissions allow deny 规则 工具", icon: Wrench },
 		{ id: "mcp" as const, label: "MCP 服务器配置", keywords: "mcp server stdio http oauth", icon: Plug },
@@ -548,6 +676,20 @@ export function SettingsDialog({
 	const visibleHubItems = onOpenHub
 		? (navQuery ? hubItems.filter((item) => `${item.label} ${item.keywords}`.toLowerCase().includes(navQuery)) : hubItems)
 		: [];
+	const clearSearch = () => {
+		setNavFilter("");
+		searchRef.current?.focus();
+	};
+	const openResult = (target: Section) => {
+		const field = searchField(target, navQuery);
+		// A search should never enable a setting as a side effect.
+		if (target === "connection" && mode === "custom" && /协议|api 地址|接口地址|base url|模型 id/.test(navQuery)) {
+			const label = navQuery.includes("协议") ? "接口协议" : navQuery.includes("模型 id") ? "自定义模型 ID" : "API 地址";
+			reveal(target, { label, advanced: true });
+		} else {
+			reveal(target, field);
+		}
+	};
 
 	return (
 		<>
@@ -559,34 +701,84 @@ export function SettingsDialog({
 		>
 			<form
 				className={`simple-dialog live-settings ${connectionOnly ? "" : "cc-settings-layout"}`.trim()}
+				ref={formRef}
+				aria-busy={pending}
+				onKeyDown={(event) => {
+					if (connectionOnly || event.defaultPrevented || event.nativeEvent.isComposing || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+					if (event.key.toLowerCase() === "f") {
+						event.preventDefault();
+						event.stopPropagation();
+						searchRef.current?.focus();
+						searchRef.current?.select();
+					} else if (event.key.toLowerCase() === "s") {
+						event.preventDefault();
+						event.stopPropagation();
+						if (!saveBlocked && activeSection !== "multi") event.currentTarget.requestSubmit();
+					}
+				}}
+				onChangeCapture={(event) => {
+					const target = event.target as HTMLElement;
+					if (target === searchRef.current || !event.currentTarget.contains(target)) return;
+					setSavedMessage("");
+					if (error && (!invalidField || target.getAttribute("aria-label") === invalidField)) {
+						setError("");
+						setInvalidField(undefined);
+					}
+				}}
+				onInvalid={(event) => {
+					const field = event.target;
+					if (!(field instanceof HTMLInputElement)) return;
+					const label = field.getAttribute("aria-label");
+					if (!label || !field.closest(".cc-settings-fields")) return;
+					event.preventDefault();
+					if (field === formRef.current?.querySelector(".cc-settings-fields input:invalid")) {
+						reportField(activeSection, label, `${label}：${field.validationMessage}`);
+					}
+				}}
 				onSubmit={(event) => {
 					event.preventDefault();
 					if (activeSection !== "multi") void save();
 				}}
 			>
 				{!connectionOnly && (
-					<nav className="cc-settings-nav" aria-label="设置分类">
+					<nav className="cc-settings-nav" aria-label="设置分类" onKeyDown={(event) => {
+						if (event.nativeEvent.isComposing || !["ArrowDown", "ArrowUp"].includes(event.key)) return;
+						event.preventDefault();
+						const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled"));
+						const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+						const next = index + (event.key === "ArrowDown" ? 1 : -1);
+						if (index === -1) buttons.at(event.key === "ArrowDown" ? 0 : -1)?.focus();
+						else if (next < 0 || next >= buttons.length) searchRef.current?.focus();
+						else buttons[next].focus();
+					}}>
 						<div className="cc-settings-search">
 							<Search size={13} aria-hidden="true" />
 							<input
+								ref={searchRef}
 								type="search"
 								aria-label="搜索设置项"
+								aria-keyshortcuts="Meta+F Control+F"
 								placeholder="搜索设置或能力…"
 								value={navFilter}
 								onKeyDown={(event) => {
+									if (event.nativeEvent.isComposing) return;
+									if (event.key === "Escape" && navFilter) {
+										event.preventDefault();
+										event.stopPropagation();
+										clearSearch();
+									}
 									if (event.key !== "Enter") return;
 									event.preventDefault();
-									if (event.nativeEvent.isComposing) return;
-									if (/密钥|密匙|令牌|api ?key/.test(navQuery)) apiKeyRef.current?.focus();
-									else if (/主题|深色|暗色|夜间|黑色|浅色|亮色|跟随系统|外观|dark|light|theme/.test(navQuery))
-										themeRef.current?.querySelector("button")?.focus();
+									if (!navQuery) return;
+									if (visibleNavItems.length) openResult(visibleNavItems[0].id);
+									else formRef.current?.querySelector<HTMLButtonElement>(".cc-settings-nav button:enabled")?.focus();
 								}}
 								onChange={(e) => {
 									const next = e.target.value;
 									setNavFilter(next);
 									const q = next.trim().toLowerCase();
 									if (q) {
-										const hit = navItems.find((item) => `${item.label} ${item.keywords}`.toLowerCase().includes(q));
+										const hit = filterSections(q)[0];
 										if (hit && hit.id !== section) setSection(hit.id);
 									}
 								}}
@@ -595,7 +787,7 @@ export function SettingsDialog({
 						{navQuery && !visibleNavItems.length && !visibleHubItems.length && (
 							<div role="status">
 								<p className="subtle-note">没有匹配的设置，请换个关键词。</p>
-								<button type="button" className="cc-mini-btn" onClick={() => setNavFilter("")}>清空搜索</button>
+								<button type="button" className="cc-mini-btn" onClick={clearSearch}>清空搜索</button>
 							</div>
 						)}
 						<SlidingTabList variant="nav" className="cc-settings-nav-track">
@@ -608,10 +800,13 @@ export function SettingsDialog({
 										type="button"
 										className={`cc-settings-nav-btn ${active ? "active" : ""}`}
 										aria-current={active ? "page" : undefined}
-										onClick={() => setSection(item.id)}
+										aria-description={dirtySections[item.id] ? "有未保存的更改" : undefined}
+										title={dirtySections[item.id] ? `${item.label} · 未保存` : undefined}
+										onClick={() => navQuery ? openResult(item.id) : setSection(item.id)}
 									>
 										<Icon size={15} aria-hidden="true" />
 										<span>{item.label}</span>
+										{dirtySections[item.id] && <span aria-hidden="true" className="cc-settings-dirty" />}
 									</button>
 								);
 							})}
@@ -626,7 +821,7 @@ export function SettingsDialog({
 											key={item.id}
 											type="button"
 											className="cc-settings-nav-btn cc-hub-jump-btn"
-											disabled={hasUnsavedSettings}
+											disabled={hasUnsavedSettings || pending}
 											title={hasUnsavedSettings ? "请先保存当前更改再跳转" : `打开${item.label}`}
 											onClick={() => {
 												close();
@@ -646,7 +841,12 @@ export function SettingsDialog({
 				{(activeSection === "multi" || multiDirty) && <div className="cc-settings-pane" hidden={activeSection !== "multi"}>
 					<MultiProfileEditor settings={settings} apply={apply} onDirty={setMultiDirty} />
 				</div>}
-				<div key={activeSection} className="cc-settings-pane" hidden={activeSection === "multi"}>
+				<div key={activeSection} className="cc-settings-pane cc-settings-fields" hidden={activeSection === "multi"}
+					onTransitionEnd={(event) => {
+						if (event.propertyName !== "grid-template-rows" || !advanced) return;
+						const focused = document.activeElement;
+						if (focused && (event.target as HTMLElement).contains(focused)) focused.scrollIntoView({ block: "center" });
+					}}>
 				{activeSection === "connection" && (
 				<>
 				<div className="live-settings-intro">
@@ -669,18 +869,28 @@ export function SettingsDialog({
 						options={presets.map((item) => ({
 							value: item.provider,
 							label: `${item.name}${settings.configuredProviders.includes(item.provider) ? " · 已连接" : ""}`,
-							hint: settings.configuredProviders.includes(item.provider) ? "已连接" : undefined,
+							hint: connectionDrafts.current.has(item.provider) ? "有草稿" : undefined,
 						}))}
 						onChange={(val) => selectProvider(val as Provider)}
 					/>
+					{otherDrafts.length > 0 && (
+						<div className="cc-settings-drafts">
+							<span>待保存的连接</span>
+							{otherDrafts.map((item) => (
+								<button key={item.provider} type="button" disabled={pending} onClick={() => {
+									selectProvider(item.provider);
+									reveal("connection", { label: "API Key" });
+								}}>{item.name}</button>
+							))}
+						</div>
+					)}
 				</div>
 				<label className="field-label">
 					<span className="live-setting-label">
 						API Key {storedKey && <span className="live-setting-saved">已保存</span>}
 					</span>
 					<input
-						ref={apiKeyRef}
-						aria-label="API Key"
+						{...fieldProps("API Key")}
 						type="password"
 						autoComplete="off"
 						placeholder={storedKey ? "留空保留已有密钥" : `填写 ${preset.name} 的 API Key`}
@@ -724,7 +934,6 @@ export function SettingsDialog({
 				{mode === "preset" ? (
 					<div className="live-provider-summary">
 						<strong>{preset.name} 官方接口已预设</strong>
-						<p>无需填写 API 地址、接口协议或模型 ID。</p>
 						{model && (
 							<span>
 								{model.reasoning ? "支持思考" : "通用对话"} · {model.input.includes("image") ? "支持图片" : "文本输入"}{" "}
@@ -735,7 +944,7 @@ export function SettingsDialog({
 				) : (
 					<div className="live-provider-summary custom">
 						<strong>正在使用自定义接口</strong>
-						<p>现有地址、协议和模型已保留，可在高级设置中调整。</p>
+						<p>在高级设置中填写 API 地址、接口协议和模型 ID。</p>
 					</div>
 				)}
 				{!connectionOnly && !isDefaultProvider && settings.defaultModel && hasKey && (
@@ -778,7 +987,7 @@ export function SettingsDialog({
 								<label className="field-label">
 									API 地址
 									<input
-										aria-label="API 地址"
+										{...fieldProps("API 地址")}
 										type="url"
 										placeholder={preset.baseUrl}
 										value={baseUrl}
@@ -807,7 +1016,7 @@ export function SettingsDialog({
 								<label className="field-label">
 									自定义模型 ID
 									<input
-										aria-label="自定义模型 ID"
+										{...fieldProps("自定义模型 ID")}
 										value={modelId}
 										disabled={pending}
 										placeholder="填写接口提供的模型 ID"
@@ -839,7 +1048,7 @@ export function SettingsDialog({
 									clearResult();
 								}}
 							/>
-							<small>没有保存 API Key 时，用这条命令的输出作为 Key（类似 Claude Code 的 apiKeyHelper）。每次启动模型进程时运行一次。</small>
+							<small>未保存 API Key 时，模型进程每次启动都会运行这条命令，使用其输出作为密钥。</small>
 						</label>
 						<label className="field-label">
 							<span className="live-setting-label">
@@ -849,7 +1058,7 @@ export function SettingsDialog({
 								)}
 							</span>
 							<textarea
-								aria-label="自定义请求头"
+								{...fieldProps("自定义请求头")}
 								rows={3}
 								placeholder={original.headerNames.length ? "留空保留已保存的请求头；填写会整体替换" : "每行一个，例如 X-Org-Id: team-a"}
 								spellCheck={false}
@@ -878,11 +1087,11 @@ export function SettingsDialog({
 								<span>清除已保存的请求头</span>
 							</label>
 						)}
-						<div className="live-settings-config-dir">
+						{!connectionOnly && <div className="live-settings-config-dir">
 							<label className="field-label">
 								Pi 配置目录（可选）
 								<input
-									aria-label="Pi 配置目录"
+									{...fieldProps("Pi 配置目录")}
 									placeholder="~/.pi/agent"
 									value={agentDir}
 									disabled={pending}
@@ -893,7 +1102,7 @@ export function SettingsDialog({
 								/>
 							</label>
 							<p className="subtle-note">留空使用 Pi 标准目录，已有模型和登录配置继续生效。</p>
-						</div>
+						</div>}
 					</div>
 					</SmoothCollapse>
 				</div>
@@ -908,7 +1117,7 @@ export function SettingsDialog({
 						<label className="field-label">
 							代理地址
 							<input
-								aria-label="代理地址"
+								{...fieldProps("代理地址")}
 								placeholder="http://127.0.0.1:7890"
 								autoComplete="off"
 								spellCheck={false}
@@ -934,7 +1143,7 @@ export function SettingsDialog({
 						<label className="field-label">
 							自定义 CA 证书
 							<input
-								aria-label="自定义 CA 证书"
+								{...fieldProps("自定义 CA 证书")}
 								placeholder="/path/to/company-ca.pem"
 								autoComplete="off"
 								spellCheck={false}
@@ -963,7 +1172,7 @@ export function SettingsDialog({
 					<div className="cc-settings-card">
 						<div className="live-settings-intro">
 							<h3>权限策略与界面外观</h3>
-							<p className="subtle-note">管理新建会话的默认权限、客户端主题色、输出风格与 Seatbelt 系统级沙箱隔离。</p>
+							<p className="subtle-note">设置默认权限、主题、输出风格、编辑器和命令沙箱。</p>
 						</div>
 						<div className="field-label">
 							默认权限
@@ -985,7 +1194,7 @@ export function SettingsDialog({
 							/>
 							<small>为未单独设置权限的会话使用。输入框旁的权限选择只影响当前会话。</small>
 						</div>
-						<div className="field-label" ref={themeRef}>
+						<div className="field-label">
 							外观
 							<SelectPopover
 								ariaLabel="外观"
@@ -1056,6 +1265,7 @@ export function SettingsDialog({
 									<input
 										type="password"
 										aria-label="DeepSeek Search API Key"
+										autoComplete="off"
 										value={webSearchApiKey}
 										disabled={pending || busy}
 										placeholder={
@@ -1073,17 +1283,17 @@ export function SettingsDialog({
 										}}
 									/>
 								</label>
-								{settings.webSearchApiKeyConfigured && !clearWebSearchKey && (
+								{settings.webSearchApiKeyConfigured && (
 									<button
 										type="button"
 										className="cc-mini-btn"
 										disabled={pending || busy}
 										onClick={() => {
 											setWebSearchApiKey("");
-											setClearWebSearchKey(true);
+											setClearWebSearchKey(!clearWebSearchKey);
 										}}
 									>
-										清除专用 Search Key
+										{clearWebSearchKey ? "撤销清除" : "清除专用 Search Key"}
 									</button>
 								)}
 							</div>
@@ -1122,7 +1332,7 @@ export function SettingsDialog({
 					<div className="cc-settings-card">
 						<div className="live-settings-intro">
 							<h3>费用预算与桌面通知</h3>
-							<p className="subtle-note">设置单会话累计消费熔断阈值、账户余额止损底线与后台提醒。</p>
+							<p className="subtle-note">设置会话费用上限、账户余额底线和任务通知。</p>
 						</div>
 						<label className="live-setting-toggle">
 							<input
@@ -1138,7 +1348,7 @@ export function SettingsDialog({
 							单个会话费用上限（美元，可选）
 							<input
 								type="number"
-								aria-label="单个会话费用上限"
+								{...fieldProps("单个会话费用上限")}
 								min={0.01}
 								step="0.01"
 								placeholder="不限制"
@@ -1152,7 +1362,7 @@ export function SettingsDialog({
 							账户余额底线（可选）
 							<input
 								type="number"
-								aria-label="账户余额底线"
+								{...fieldProps("账户余额底线")}
 								min={0.01}
 								step="0.01"
 								placeholder="不检查"
@@ -1225,6 +1435,7 @@ export function SettingsDialog({
 								前台子 Agent 最长等待（分钟）
 								<input
 									type="number"
+									{...fieldProps("前台子 Agent 最长等待")}
 									min={0}
 									max={1440}
 									step={1}
@@ -1238,7 +1449,7 @@ export function SettingsDialog({
 								最大嵌套深度（1–3）
 								<input
 									type="number"
-									aria-label="子 Agent 最大嵌套深度"
+									{...fieldProps("子 Agent 最大嵌套深度")}
 									min={1}
 									max={3}
 									step={1}
@@ -1253,7 +1464,7 @@ export function SettingsDialog({
 							每个父会话最大并发子 Agent 数（1–20）
 							<input
 								type="number"
-								aria-label="最大并发子 Agent 数"
+								{...fieldProps("最大并发子 Agent 数")}
 								min={1}
 								max={20}
 								step={1}
@@ -1305,7 +1516,7 @@ export function SettingsDialog({
 					<div className="cc-settings-card">
 						<div className="live-settings-intro">
 							<h3>模型路由与独立评审</h3>
-							<p className="subtle-note">为容灾回退、Explore / Plan / Review 子角色与代码质量鉴定分别指定最优模型。</p>
+							<p className="subtle-note">为模型过载、质量鉴定和不同的子 Agent 分别选择模型。</p>
 						</div>
 						<div className="field-label">
 							备用模型（主模型过载时仅接手当前回合）
@@ -1360,10 +1571,10 @@ export function SettingsDialog({
 							</div>
 							<div className="cc-settings-grid-2">
 								<label className="field-label">
-									单次鉴定预算（美元），按返回用量结算，最后一次请求可能超出预算
+									单次鉴定预算（美元）
 									<input
 										type="number"
-										aria-label="单次鉴定费用上限"
+										{...fieldProps("单次鉴定费用上限")}
 										min={0.01}
 										max={1000}
 										step="0.01"
@@ -1372,12 +1583,13 @@ export function SettingsDialog({
 										disabled={pending}
 										onChange={(event) => setGrailCostText(event.target.value)}
 									/>
+									<small>按实际用量结算，最后一次请求可能超出预算。</small>
 								</label>
 								<label className="field-label">
 									鉴定超时（秒）
 									<input
 										type="number"
-										aria-label="鉴定超时"
+										{...fieldProps("鉴定超时")}
 										min={30}
 										max={7200}
 										step="1"
@@ -1386,6 +1598,7 @@ export function SettingsDialog({
 										disabled={pending}
 										onChange={(event) => setGrailTimeoutText(event.target.value)}
 									/>
+									<small>可设置 30–7200 秒。</small>
 								</label>
 							</div>
 						</fieldset>
@@ -1431,7 +1644,7 @@ export function SettingsDialog({
 				</div>
 				<div className="cc-settings-footer">
 					{savedMessage && <p role="status" className="subtle-note">{savedMessage}</p>}
-					{testResult && (
+					{activeSection === "connection" && testResult && (
 						<div
 							className={testResult.success ? "live-notice" : "live-error"}
 							role={testResult.success ? "status" : "alert"}
@@ -1443,7 +1656,7 @@ export function SettingsDialog({
 							</span>
 						</div>
 					)}
-					{balance && (
+					{activeSection === "connection" && balance && (
 						<div
 							className={balance.success ? "live-notice" : "live-error"}
 							role={balance.success ? "status" : "alert"}
@@ -1453,14 +1666,18 @@ export function SettingsDialog({
 					)}
 					{busy && connectionChanged && <p className="subtle-note">连接改动需等当前任务结束后保存。</p>}
 					{error && (
-						<div className="live-error" role="alert">
+						<div className="live-error" role="alert" id={errorId}>
 							{error}
 						</div>
 					)}
 					<p className="subtle-note live-settings-security">
 						{activeSection === "multi"
 							? "Multi 协作方案通过上方「仅保存 / 保存并应用」独立管理。"
-							: "密钥仅在本机加密保存。测试会发送一条模型请求，可能产生用量。"}
+							: activeSection === "connection"
+								? "密钥仅在本机加密保存。测试会发送一条模型请求，可能产生用量。"
+								: connectionChanged
+									? `保存时将一并更新 ${preset.name} 的连接。`
+									: generalSettingsChanged ? "标有圆点的分类中有未保存的更改。" : `${modifier}F 搜索设置 · ${modifier}S 保存`}
 					</p>
 					<div className="dialog-actions live-settings-actions">
 						{!connectionOnly && activeSection === "connection" && <>
@@ -1486,7 +1703,12 @@ export function SettingsDialog({
 							取消
 						</button>
 						{(activeSection !== "multi" || generalSettingsChanged || connectionChanged) && (
-							<button disabled={pending} className="primary-button">
+							<button
+								type={activeSection === "multi" ? "button" : "submit"}
+								onClick={activeSection === "multi" ? () => void save() : undefined}
+								disabled={saveBlocked}
+								className="primary-button"
+							>
 								{saving ? "正在保存…" : connectionOnly ? (testing ? "正在测试…" : "测试并连接") : connectionChanged && useAsDefault ? "保存并使用" : "保存设置"}
 							</button>
 						)}

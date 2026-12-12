@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { X, type LucideIcon } from "lucide-react";
 import { clearModalExit, showModalExit } from "../renderer/Presence.tsx";
+import "./modal.css";
 
 export function IconButton({
 	icon: Icon,
@@ -55,37 +56,39 @@ export function Modal({
 	const pointerDownOnBackdrop = useRef(false);
 	// Captured during the first render, before any child autoFocus runs, so it is the control that opened the dialog.
 	const opener = useRef<Element | null>(typeof document === "undefined" ? null : document.activeElement);
-	useEffect(() => {
+	useLayoutEffect(() => {
 		const node = dialog.current;
 		if (!node) return;
 		clearModalExit();
 		// Children marked with autoFocus cannot take focus while the dialog is still closed, and showModal()
 		// would otherwise focus the header close button. Pick the intended target explicitly after opening.
 		node.showModal();
-		const target =
-			node.querySelector<HTMLElement>("[data-autofocus]:not([disabled])") ??
-			node.querySelector<HTMLElement>(
-				".modal-shell > :not(header) :is(input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([disabled]), textarea:not([disabled]))",
-			);
+		const firstVisible = (selector: string) => Array.from(node.querySelectorAll<HTMLElement>(selector))
+			.find(item => item.closest("dialog") === node && !item.matches(":disabled") &&
+				!item.closest("[inert], [hidden], [aria-hidden='true']") && item.getClientRects().length > 0);
+		const explicit = firstVisible("[data-autofocus]");
+		const target = explicit ?? firstVisible(
+			".modal-shell > :not(header) :is(input:not([type=hidden],[type=checkbox],[type=radio],[type=file]), textarea)",
+		);
 		if (target) {
-			target.focus();
-			if (target instanceof HTMLInputElement && (target.type === "text" || target.type === "search")) target.select();
+			// An incidental form field below the fold must not skip introductory copy or warnings.
+			const bounds = target.getBoundingClientRect();
+			const shell = node.querySelector(".modal-shell")?.getBoundingClientRect();
+			if (explicit || (shell && bounds.top >= shell.top && bounds.bottom <= shell.bottom)) {
+				target.focus({ preventScroll: !explicit });
+				if (target instanceof HTMLInputElement && (target.type === "text" || target.type === "search")) target.select();
+			}
 		}
 		const returnTo = opener.current;
 		return () => {
+			// close() restores the native focus stack while the opener and dialog are still mounted.
+			showModalExit(node.querySelector<HTMLElement>(".modal-shell"), node.className);
 			node.close();
 			if (returnTo instanceof HTMLElement && returnTo.isConnected && returnTo !== document.body) {
 				requestAnimationFrame(() => {
-					if (returnTo.isConnected && (document.activeElement === document.body || !document.activeElement)) returnTo.focus();
+					if (returnTo.isConnected && (document.activeElement === document.body || !document.activeElement)) returnTo.focus({ preventScroll: true });
 				});
 			}
-		};
-	}, []);
-	useLayoutEffect(() => {
-		const node = dialog.current;
-		return () => {
-			const shell = node?.querySelector<HTMLElement>(".modal-shell") ?? null;
-			if (node) showModalExit(shell, node.className);
 		};
 	}, []);
 	return (
@@ -93,24 +96,28 @@ export function Modal({
 			ref={dialog}
 			className={`modal ${wide ? "wide" : ""} ${className}`.trim()}
 			onCancel={(event) => {
+				if (event.target !== event.currentTarget) return;
 				event.preventDefault();
+				event.stopPropagation();
 				close();
 			}}
 			onPointerDown={(event) => {
-				pointerDownOnBackdrop.current = event.target === event.currentTarget;
+				// A backdrop click dismisses one layer. The select's outside handler runs on window.
+				pointerDownOnBackdrop.current = event.target === event.currentTarget && event.button === 0 &&
+					!event.currentTarget.querySelector('.cc-select-trigger[aria-expanded="true"]');
 			}}
+			onPointerCancel={() => { pointerDownOnBackdrop.current = false; }}
 			onClick={(event) => {
-				if (pointerDownOnBackdrop.current && event.target === event.currentTarget) {
-					pointerDownOnBackdrop.current = false;
-					close();
-				}
+				const dismiss = pointerDownOnBackdrop.current && event.target === event.currentTarget;
+				pointerDownOnBackdrop.current = false;
+				if (dismiss) close();
 			}}
 			aria-label={title}
 		>
 			<div className="cc-modal-window-drag" aria-hidden="true" />
 			<div className="modal-shell">
 				<header>
-					<h2>{title}</h2>
+					<h2 title={title}>{title}</h2>
 					<IconButton icon={X} label="关闭对话框" onClick={close} />
 				</header>
 				{children}

@@ -1,0 +1,15 @@
+/* Long paths and attachment names should never displace the close control. */
+dialog.modal .modal-shell > header {
+	gap: 12px;
+}
+dialog.modal .modal-shell > header > h2 {
+	min-width: 0;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+dialog.modal .modal-shell > header > .icon-button {
+	flex: none;
+	min-width: 30px;
+	min-height: 30px;
+}

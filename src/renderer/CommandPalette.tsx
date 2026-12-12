@@ -156,7 +156,9 @@ export function CommandPalette({
 	const matchedActions = actions.filter((a) => {
 		if (a.disabled) return false;
 		if (!queryTokens.length) return true;
-		const haystack = `${a.label} ${a.keywords ?? ""} ${a.id}`.toLowerCase();
+		const shortcut = a.shortcut ?? "";
+		const aliases = shortcut.replace("⌘", "cmd+").replace("⇧", "shift+");
+		const haystack = `${a.label} ${a.keywords ?? ""} ${a.id} ${shortcut} ${aliases}`.toLowerCase();
 		return queryTokens.every((tok) => haystack.includes(tok));
 	});
 	const fileActions: PaletteAction[] = onOpenFile
@@ -174,7 +176,7 @@ export function CommandPalette({
 		if (filtered[activeIdx]) {
 			document.getElementById(`cc-cmd-opt-${activeIdx}`)?.scrollIntoView({ block: "nearest" });
 		}
-	}, [activeIdx, filtered]);
+	}, [activeIdx, filtered[activeIdx]?.id, query]);
 
 	return (
 		<Modal title="命令面板 (⌘P)" close={close}>
@@ -207,7 +209,7 @@ export function CommandPalette({
 								close();
 							}
 						}}
-						placeholder="搜索命令、快捷键，或输入 文件名:行号 快速预览…"
+						placeholder={conversationId ? "搜索命令、快捷键或项目文件…" : "搜索命令或快捷键…"}
 					/>
 					<span className="cc-palette-count" aria-hidden="true">{filtered.length}</span>
 				</div>
@@ -221,7 +223,7 @@ export function CommandPalette({
 							aria-selected={idx === activeIdx}
 							tabIndex={-1}
 							className={idx === activeIdx ? "active" : ""}
-							onMouseEnter={() => setIndex(idx)}
+							onMouseMove={() => setIndex(idx)}
 							onClick={() => {
 								item.run();
 								close();
@@ -233,7 +235,9 @@ export function CommandPalette({
 								</span>
 								<div className="cc-palette-result-text">
 									<strong>{highlightQuery(item.label, query)}</strong>
-									{item.keywords && <span>{highlightQuery(item.keywords, query)}</span>}
+									{item.id.startsWith("file:") && item.keywords && (
+										<span title={item.keywords}>{highlightQuery(item.keywords, query)}</span>
+									)}
 								</div>
 							</div>
 							{item.shortcut && <kbd>{item.shortcut}</kbd>}
@@ -245,6 +249,7 @@ export function CommandPalette({
 					<span><kbd>↑↓</kbd> 导航</span>
 					<span><kbd>↵</kbd> 执行</span>
 					<span><kbd>Esc</kbd> 关闭</span>
+					{conversationId && <small>文件名后加 :行号 可定位到代码</small>}
 				</div>
 			</div>
 		</Modal>
