@@ -5,7 +5,7 @@ import type { SessionEntriesResult } from "../src/session-types.ts";
 import type { Message } from "../src/shared.ts";
 
 const repeated: Message = { role: "user", content: [{ type: "text", text: "same prompt" }], timestamp: 1 };
-function entry(id: string, parentId: string | null): SessionEntriesResult["entries"][number] {
+function entry(id: string, parentId: string | null): Extract<SessionEntriesResult["entries"][number], { type: "message" }> {
 	return { type: "message", id, parentId, timestamp: "2026-11-23T00:00:00Z", message: repeated };
 }
 
@@ -42,4 +42,44 @@ test("a failed or unsaved latest submission cannot approve an older plan", () =>
 	assert.equal(submittedPlan([repeated, success, { ...success, isError: true }]), undefined);
 	assert.equal(submittedPlan([repeated, success, { ...success, details: { saved: false } }]), undefined);
 	assert.equal(submittedPlan([repeated, success, repeated]), undefined);
+});
+
+test("Pi's hidden failed attempts stay billable once, on the successful reply of the same branch", async () => {
+	const { SessionManager } = await import("@earendil-works/pi-coding-agent");
+	const { fauxAssistantMessage } = await import("@earendil-works/pi-ai");
+	const { assistantHistory } = await import("../src/renderer/turn-state.ts");
+	const { summarizeTurn } = await import("../src/renderer/transcript-presentation.ts");
+	const manager = SessionManager.inMemory();
+	const first = manager.appendMessage(repeated);
+	const retry = () => {
+		const failed = fauxAssistantMessage("do not display", { stopReason: "error" });
+		failed.usage = { ...failed.usage, input: 2, cost: { ...failed.usage.cost, total: 0.01 } };
+		const id = manager.appendMessage(failed);
+		manager.appendContextEdit(id, null);
+		return failed;
+	};
+	const other = retry();
+	manager.branch(first);
+	const prior = fauxAssistantMessage("prior");
+	const previousId = manager.appendMessage(prior);
+	const hidden = retry();
+	retry();
+	const success = fauxAssistantMessage("OK");
+	success.usage = { ...success.usage, input: 3, cost: { ...success.usage.cost, total: 0.02 } };
+	const id = manager.appendMessage(success);
+	const session = () => ({ entries: manager.getEntries(), leafId: manager.getLeafId() });
+	const visible = manager.buildSessionContext().messages;
+	const { ids, retryUsage } = assistantHistory(visible, session());
+	assert.deepEqual(ids, { 1: previousId, 2: id });
+	assert.deepEqual(retryUsage.get(2), [{ usage: hidden.usage }, { usage: hidden.usage }]);
+	assert.equal(retryUsage.size, 1);
+	assert.equal(summarizeTurn([success], () => retryUsage.get(2)).cost, 0.04);
+	// Until the renderer refreshes it may still show the failed attempts.
+	assert.equal(assistantHistory([repeated, prior, other, hidden, success], session()).retryUsage.size, 0);
+	retry();
+	manager.appendMessage(repeated);
+	manager.appendMessage(fauxAssistantMessage("new turn"));
+	const after = assistantHistory(manager.buildSessionContext().messages, session());
+	assert.equal(after.retryUsage.size, 1);
+	assert.equal(after.retryUsage.has(4), false);
 });

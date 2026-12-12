@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { copyText } from "./clipboard.ts";
-import { promptText, summarizeTurn, toolOutcome, type ToolOutcome } from "./transcript-presentation.ts";
+import { outputLimitNotice, promptText, summarizeTurn, toolOutcome, type ToolOutcome } from "./transcript-presentation.ts";
 import "./transcript.css";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -514,6 +514,8 @@ export function TranscriptView({
 	onRewindPrompt,
 	onForkPrompt,
 	onEditPrompt,
+	onContinueDraft,
+	retryUsage,
 	entryIds,
 	assistantEntryIds,
 	werewolfReviews,
@@ -546,6 +548,8 @@ export function TranscriptView({
 	onRewindPrompt?: (checkpointId: string) => void;
 	onForkPrompt?: (entryId: string) => void;
 	onEditPrompt?: (entryId: string) => void;
+	onContinueDraft?: (prompt: string) => void;
+	retryUsage?: ReadonlyMap<number, readonly { usage?: Assistant["usage"] }[]>;
 	entryIds?: Record<number, string>;
 	assistantEntryIds?: Record<number, string>;
 	werewolfReviews?: readonly WerewolfReview[];
@@ -811,7 +815,8 @@ export function TranscriptView({
 				const isStreaming = state.streamingIndex !== null && state.streamingIndex >= firstIndex && state.streamingIndex <= lastIndex;
 				const werewolfReview = !isStreaming && werewolfReviews?.length
 					? werewolfReviewForReply(werewolfReviews, last.timestamp, assistantEntryIds?.[lastIndex]) : undefined;
-				const usage = summarizeTurn(unit.messages);
+				const usage = summarizeTurn(unit.messages, message => retryUsage?.get(messageIndices.get(message) ?? -1));
+				const outputLimit = isStreaming ? undefined : outputLimitNotice(last);
 				const { error: errorMessage, aborted } = usage;
 				const reviewCost = werewolfReview?.costUsd ?? 0;
 				let end = lastIndex + 1;
@@ -869,6 +874,17 @@ export function TranscriptView({
 							</div>
 						)}
 						{aborted && <p className="cl-stopped">本次回复已停止。</p>}
+						{outputLimit && (
+							<div className="cc-output-limit">
+								<div role="status"><CircleAlert size={16} aria-hidden="true" />{outputLimit.text}</div>
+								{index === allUnits.length - 1 && onContinueDraft && (
+									<button type="button" className="cc-mini-btn" title="仅填入草稿，发送后可能产生费用"
+										onClick={() => onContinueDraft(outputLimit.prompt)}>
+										填入继续请求
+									</button>
+								)}
+							</div>
+						)}
 						{!isStreaming && werewolfReview?.status === "contradicted" && (
 							<WerewolfCalloutStrip
 								review={werewolfReview}

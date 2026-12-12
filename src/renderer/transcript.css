@@ -36,6 +36,35 @@
 	vertical-align: top;
 }
 
+.cl-transcript .cc-output-limit {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 12px;
+	margin-block: 8px;
+	padding: 10px 12px;
+	border-radius: var(--r-md);
+	background: var(--cl-amber-soft);
+	color: var(--cl-1);
+	font-size: 13px;
+	line-height: 1.55;
+}
+.cl-transcript .cc-output-limit [role="status"] {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	flex: 1 1 15rem;
+}
+.cl-transcript .cc-output-limit svg {
+	flex: none;
+	margin-top: 2px;
+	color: var(--cl-amber);
+}
+.cl-transcript .cc-output-limit button {
+	min-height: 28px;
+	margin-inline-start: auto;
+}
+
 /* Keep the prompt controls reachable after the pointer leaves during a copy. */
 .cl-transcript .cl-msg-user > .cc-user-actions {
 	background: transparent;

@@ -175,6 +175,7 @@ export function scoreTurn(
 	const outcomes = resultIndex(turnMessages);
 	let modelError = false;
 	let aborted = false;
+	let truncated = false;
 	let edited = false;
 	let latestWriteEnd = -Infinity;
 	const writes = new Set<string>();
@@ -185,6 +186,7 @@ export function scoreTurn(
 				// Retries share the same turn. A later response supersedes the attempt's terminal state.
 				modelError = message.stopReason === "error";
 				aborted = message.stopReason === "aborted";
+				truncated = message.stopReason === "length";
 				for (const call of message.content) {
 					if (call.type !== "toolCall") continue;
 						attempts.set(call.id, toolAttemptKey(call));
@@ -269,6 +271,8 @@ export function scoreTurn(
 	if (modelError) return result("problem", "有报错", "模型返回错误");
 	if (unresolvedErrors || checks.some((check) => ["failed", "stopped", "timed_out"].includes(check.status)))
 		return result("problem", "有检查未通过", "展开查看失败命令和工具记录");
+	// A dedicated notice offers continuation. Keep the check list, but do not badge an incomplete reply as verified.
+	if (truncated) return result("none", "", "回复已达到输出上限");
 	if (!signals.edited) return result("none", "", "本轮无代码改动");
 	if (verifyPassed && !checks.some((check) => check.status === "pending"))
 		return result("verified", `${checks.filter((check) => check.status === "passed").length} 项命令检查通过`, "这些检查在本轮最后一次编辑后完成");

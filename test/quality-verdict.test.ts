@@ -9,7 +9,7 @@ function at(): number {
 }
 
 function assistant(content: Message extends { role: "assistant" } ? never : unknown, opts?: {
-	stopReason?: "stop" | "error" | "aborted" | "toolUse";
+	stopReason?: Extract<Message, { role: "assistant" }>["stopReason"];
 	tools?: Array<{ id: string; name: string; arguments?: Record<string, unknown> }>;
 }): Message {
 	const tools = opts?.tools ?? [];
@@ -48,6 +48,16 @@ function bash(id: string, command: string): { id: string; name: string; argument
 test("conversation-only turn yields no omen", () => {
 	const v = scoreTurn([assistant(null)]);
 	assert.equal(v.omen, "none");
+});
+
+test("hitting the output limit keeps check results but cannot certify the whole turn", () => {
+	const turn = [assistant(null, { tools: [edit()] }), toolResult("e1", false), bashExec("npm test", 0),
+		assistant(null, { stopReason: "length" })];
+	const verdict = scoreTurn(turn);
+	assert.equal(verdict.checks[0].status, "passed");
+	assert.notEqual(verdict.omen, "verified");
+	assert.match(verdict.reason, /输出上限/);
+	assert.equal(scoreTurn([...turn, assistant(null)]).omen, "verified");
 });
 
 test("edit + passing verify (agent Bash) = verified", () => {

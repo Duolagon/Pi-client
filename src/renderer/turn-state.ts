@@ -4,6 +4,7 @@ import type { Message } from "../shared.ts";
 
 type AnchoredRole = "user" | "assistant";
 type AnchoredMessage = Extract<Message, { role: AnchoredRole }>;
+type RetryCharge = Pick<Extract<Message, { role: "assistant" }>, "usage">;
 
 function sameMessage(message: AnchoredMessage, candidate: AnchoredMessage): boolean {
 	if (message.timestamp !== candidate.timestamp) return false;
@@ -11,16 +12,34 @@ function sameMessage(message: AnchoredMessage, candidate: AnchoredMessage): bool
 }
 
 /** Pair the visible transcript with Pi's active native branch, including repeated prompts. */
-function matchMessageEntries(messages: Message[], session: SessionEntriesResult, role: AnchoredRole): Record<number, string> {
+function matchMessageEntries(messages: Message[], session: SessionEntriesResult, role: AnchoredRole, hidden?: Map<string, RetryCharge[]>): Record<number, string> {
 	const entries = new Map(session.entries.map((entry) => [entry.id, entry]));
 	const branch: { id: string; message: AnchoredMessage }[] = [];
 	const visited = new Set<string>();
+	const edits = new Map<string, boolean>();
+	let nextAssistant: string | undefined;
 	for (let id = session.leafId; id;) {
 		if (visited.has(id)) return {};
 		visited.add(id);
 		const entry = entries.get(id);
 		if (!entry) return {};
-		if (entry.type === "message" && entry.message.role === role) branch.push({ id, message: entry.message });
+		// Walk only this leaf's ancestors. The most recent edit determines visibility.
+		if (entry.type === "context_edit" && !edits.has(entry.targetId))
+			edits.set(entry.targetId, entry.replacement === null);
+		if (entry.type === "compaction" || entry.type === "branch_summary" || (entry.type === "message" && entry.message.role === "user"))
+			nextAssistant = undefined;
+		if (entry.type === "message" && entry.message.role === role) {
+			if (!edits.get(id)) {
+				branch.push({ id, message: entry.message });
+				if (role === "assistant") nextAssistant = id;
+			} else if (hidden && nextAssistant && entry.message.role === "assistant" && entry.message.stopReason === "error") {
+				// Pi omits a failed attempt from context on retry. Keep only its usage,
+				// never the omitted message body or the results of its tools.
+				const charges = hidden.get(nextAssistant) ?? [];
+				charges.push({ usage: entry.message.usage });
+				hidden.set(nextAssistant, charges);
+			}
+		}
 		id = entry.parentId;
 	}
 	branch.reverse();
@@ -44,6 +63,17 @@ export function matchUserEntries(messages: Message[], session: SessionEntriesRes
 
 export function matchAssistantEntries(messages: Message[], session: SessionEntriesResult): Record<number, string> {
 	return matchMessageEntries(messages, session, "assistant");
+}
+
+export function assistantHistory(messages: Message[], session: SessionEntriesResult) {
+	const hidden = new Map<string, RetryCharge[]>();
+	const ids = matchMessageEntries(messages, session, "assistant", hidden);
+	const retryUsage = new Map<number, RetryCharge[]>();
+	for (const [index, id] of Object.entries(ids)) {
+		const charges = hidden.get(id);
+		if (charges) retryUsage.set(Number(index), charges.reverse());
+	}
+	return { ids, retryUsage };
 }
 
 export function checkpointByEntry(checkpoints: GitCheckpoint[]): Map<string, GitCheckpoint> {

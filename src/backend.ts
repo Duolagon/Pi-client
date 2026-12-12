@@ -337,6 +337,8 @@ interface SessionRuntime {
 	userQueue?: QueuedPrompts;
 	loading?: Promise<void>;
 	lastError?: string;
+	/** A network retry can succeed while its reply still hits the output cap. */
+	outputTruncated?: boolean;
 	stopping: boolean;
 	replacing?: boolean;
 	stopHookRanThisTurn?: boolean;
@@ -8736,6 +8738,7 @@ export class DesktopService {
 		}
 		if (event.type === "agent_start") {
 			runtime.busy = true;
+			runtime.outputTruncated = false;
 			if (runtime.codingTierFile && !runtime.runningTier) {
 				// Notifications can start an agent turn without going through the composer.
 				runtime.runningTier = this.configuredTier(conversationId);
@@ -8785,6 +8788,7 @@ export class DesktopService {
 		// Results deferred while an idle parent compacted are sent once compaction ends.
 		if (event.type === "compaction_end" && !runtime.busy) void this.flushNotifications(conversationId, "auto");
 		if (event.type === "message_end" && event.message.role === "assistant") {
+			runtime.outputTruncated = event.message.stopReason === "length";
 			if (event.message.stopReason === "error")
 				runtime.lastError = event.message.errorMessage ?? "模型请求失败。";
 			if (task && ["running", "waiting_for_input"].includes(task.status) && event.message.usage) {
@@ -8811,7 +8815,8 @@ export class DesktopService {
 			if (runtime.state) runtime.state.isStreaming = false;
 			runtime.pendingUI.clear();
 			this.syncTaskPendingApprovals(runtime, task);
-			runtime.settling = this.finishRuntime(runtime, event.aborted, runtime.lastError);
+			const error = runtime.outputTruncated ? "模型已达到输出上限，回复不完整。" : runtime.lastError;
+			runtime.settling = this.finishRuntime(runtime, event.aborted, error);
 			// Settlement is emitted after host cleanup; allocate its delivery sequence at that point.
 			const turn = this.turnSnapshot(runtime);
 			void runtime.settling.finally(() => {

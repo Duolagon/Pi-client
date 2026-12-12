@@ -99,3 +99,22 @@ test("stats include independent reports once, skip pending/expired/foreign data 
 	assert.deepEqual(report.reviewCosts, { werewolf: 0.01, grail: budget.spent, legacy: 1, skipped: 0 });
 	assert.ok(Math.abs(report.totals.cost - 0.010035) < 1e-10);
 });
+
+test("length-limited replies cannot complete a background task or goal, even after retry", async () => {
+	for (const retried of [false, true]) {
+		const runtime = { conversationId: "c", liveTranscript: { tools: {} }, pendingUI: new Map(), transcriptRevision: 0 };
+		const outcomes: (string | undefined)[] = [];
+		const host = Object.assign(Object.create(DesktopService.prototype), {
+			options: {}, eventSequence: 0, store: { tasks: [] },
+			emit() {}, onConversationSettled() {}, syncTaskPendingApprovals() {}, turnSnapshot() {},
+			async finishRuntime(_runtime: unknown, _aborted: boolean, error?: string) { outcomes.push(error); },
+		});
+		const send = (event: unknown) => host.onEvent(runtime, event);
+		if (retried) send({ type: "message_end", message: fauxAssistantMessage("", { stopReason: "error" }) });
+		send({ type: "message_end", message: fauxAssistantMessage("partial", { stopReason: "length" }) });
+		if (retried) send({ type: "auto_retry_end", success: true, attempt: 1 });
+		send({ type: "agent_settled", aborted: false });
+		await Promise.resolve();
+		assert.match(outcomes[0] ?? "", /输出上限/);
+	}
+});

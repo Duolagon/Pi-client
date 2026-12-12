@@ -112,7 +112,7 @@ import { SlidingTabList } from "./SegmentedTabs.tsx";
 import "./grail-theme.css";
 import "./task-flow.css";
 import "./motion-and-polish.css";
-import { checkpointByEntry, checkpointSummary, checkpointTitle, completionCheckpoint, matchAssistantEntries, matchUserEntries, submittedPlan } from "./turn-state.ts";
+import { assistantHistory, checkpointByEntry, checkpointSummary, checkpointTitle, completionCheckpoint, matchUserEntries, submittedPlan } from "./turn-state.ts";
 import { runLabels } from "./run-status.ts";
 import { TaskAttention, type AttentionItem } from "./TaskAttention.tsx";
 import { fileReferences, formatFileReference } from "../file-references.ts";
@@ -531,10 +531,16 @@ function Desktop({ api }: { api: DesktopAPI }) {
 			if (next) setFlash(next.enabled ? "已为当前会话启用自动核验" : "已为当前会话停用自动核验");
 		}).catch(app.fail);
 	};
-	const confrontWerewolfPrompt = (promptText: string) => {
-		if (!promptText.trim()) return;
-		app.setDraft(app.draft.trim() ? `${app.draft}\n\n${promptText}` : promptText);
-		app.setNotice("已追加到草稿，尚未发送。发送后将在新检查点复测可执行用例。");
+	const appendSuggestedPrompt = (promptText: string, notice: string) => {
+		if (!promptText.trim() || app.draftLoading) return;
+		const duplicate = app.draft.trimEnd().endsWith(promptText);
+		const next = app.draft.trim() ? `${app.draft}\n\n${promptText}` : promptText;
+		if (!duplicate && next.length > maximumPromptLength) {
+			app.setNotice("追加后会超过草稿长度上限，请先缩短草稿。");
+			return;
+		}
+		if (!duplicate) app.setDraft(next);
+		app.setNotice(duplicate ? "这段请求已在草稿中，尚未发送。" : notice);
 		requestAnimationFrame(() => {
 			const input = composerInputRef.current;
 			if (!input) return;
@@ -542,6 +548,10 @@ function Desktop({ api }: { api: DesktopAPI }) {
 			input.setSelectionRange(input.value.length, input.value.length);
 		});
 	};
+	const confrontWerewolfPrompt = (text: string) =>
+		appendSuggestedPrompt(text, "已追加到草稿，尚未发送。发送后将在新检查点复测可执行用例。");
+	const continueDraft = (text: string) =>
+		appendSuggestedPrompt(text, "已添加继续请求，发送后可能产生费用。");
 	const activeConversationRef = useRef(activeConversationId);
 	activeConversationRef.current = activeConversationId;
 	const kaggleSelection = activeConversationId ? kaggleSelections[activeConversationId] : undefined;
@@ -1648,8 +1658,10 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	};
 	const currentTurnData = turnData?.conversationId === snapshot?.active?.id ? turnData : undefined;
 	const entryIds = useMemo(() => currentTurnData ? matchUserEntries(history.messages, currentTurnData.entries) : {}, [history.messages, currentTurnData]);
-	const assistantEntryIds = useMemo(() => currentTurnData && werewolf?.reviews.length ? matchAssistantEntries(history.messages, currentTurnData.entries) : undefined,
-		[history.messages, currentTurnData, werewolf?.reviews.length]);
+	const hasContextEdits = useMemo(() => currentTurnData?.entries.entries.some(entry => entry.type === "context_edit"), [currentTurnData]);
+	const needsAssistantHistory = hasContextEdits || Boolean(werewolf?.reviews.length);
+	const assistantData = useMemo(() => currentTurnData && needsAssistantHistory ? assistantHistory(history.messages, currentTurnData.entries) : undefined,
+		[history.messages, currentTurnData, needsAssistantHistory]);
 	const checkpointsByEntry = useMemo(() => checkpointByEntry(currentTurnData?.checkpoints ?? []), [currentTurnData]);
 	const checkpointIds = useMemo(() => Object.fromEntries(Array.from(checkpointsByEntry, ([entry, point]) => [entry, point.id])), [checkpointsByEntry]);
 	const lastUserIndex = history.messages.findLastIndex((message) => message.role === "user");
@@ -3037,7 +3049,9 @@ function Desktop({ api }: { api: DesktopAPI }) {
 											onStopTask={(id, kind) => void stopSubagent(id, kind)}
 											onOpenFile={openInEditor}
 											entryIds={entryIds}
-											assistantEntryIds={assistantEntryIds}
+											assistantEntryIds={assistantData?.ids}
+											retryUsage={assistantData?.retryUsage}
+											onContinueDraft={!blocked && !app.draftLoading ? continueDraft : undefined}
 											werewolfReviews={werewolf?.reviews}
 											onReplayWerewolf={activeConversationId && api.werewolf?.replay ? (reviewId, claimId) => api.werewolf.replay(activeConversationId, reviewId, claimId) : undefined}
 											onConfrontWerewolf={confrontWerewolfPrompt}

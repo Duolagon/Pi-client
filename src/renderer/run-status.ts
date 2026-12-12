@@ -22,13 +22,17 @@ export function toolPhase(name: string, args: unknown): "editing" | "testing" | 
 	return "running";
 }
 
+function failedReply(message: Message | undefined): boolean {
+	return message?.role === "assistant" && (message.stopReason === "error" || message.stopReason === "length");
+}
+
 export function phaseFromSnapshot(messages: Message[], tools: Record<string, ToolProgress>, running: boolean): RunPhase | undefined {
 	if (running) {
 		const current = Object.values(tools).findLast((tool) => tool.status === "running");
 		return current ? toolPhase(current.name, current.args) : "running";
 	}
 	const last = messages.findLast((message) => message.role === "assistant");
-	if (last?.stopReason === "error") return "failed";
+	if (failedReply(last)) return "failed";
 	if (last?.stopReason === "aborted") return "stopped";
 	if (last?.stopReason === "stop") return "completed";
 }
@@ -39,12 +43,13 @@ export function phaseFromEvent(previous: RunPhase | undefined, event: DesktopEve
 			return ["confirm", "select", "input", "editor"].includes(event.method) ? "approval" : previous;
 		case "agent_start": return "running";
 		case "auto_retry_start": return "retrying";
-		case "auto_retry_end": return event.success ? "running" : "failed";
+		// A transport retry may succeed with a truncated assistant message.
+		case "auto_retry_end": return event.success && previous !== "failed" ? "running" : "failed";
 		case "compaction_start": return "compacting";
 		case "compaction_end": return event.errorMessage ? "failed" : event.aborted ? "stopped" : event.willRetry ? "running" : "completed";
 		case "tool_execution_start": return toolPhase(event.toolName, event.args);
 		case "tool_execution_end": return "running";
-		case "message_end": return event.message.role === "assistant" && event.message.stopReason === "error" ? "failed" : previous;
+		case "message_end": return failedReply(event.message) ? "failed" : previous;
 		case "desktop_error": return "failed";
 		case "agent_settled": return event.aborted ? "stopped" : previous === "failed" ? "failed" : "completed";
 		default: return previous;
