@@ -541,6 +541,42 @@ async function verifyClient() {
 		await appWindow.evaluate((win, [w, h]) => win.setSize(w, h), [width, originalHeight]);
 		await page.waitForFunction((w) => window.innerWidth === w, width);
 	};
+	await appWindow.evaluate(win => win.setSize(780, 620));
+	await page.waitForFunction(() => innerWidth === 780 && innerHeight === 620);
+	await page.locator(".cc-starter-card").first().waitFor();
+	await page.getByRole("button", { name: "更多工具", exact: true }).click();
+	await until(() => page.evaluate(() => {
+		const items = [...document.querySelectorAll(".cc-more-item:not([disabled])")];
+		return items.length > 0 && items.every(item => {
+			const r = item.getBoundingClientRect();
+			return [r.left + 5, r.left + r.width / 2, r.right - 5].every(x =>
+				item.contains(document.elementFromPoint(x, r.top + r.height / 2)));
+		});
+	}), "menu items above starter cards and composer");
+	await page.keyboard.press("Escape");
+	const sandboxButton = page.getByRole("button", { name: "命令沙箱设置", exact: true });
+	await sandboxButton.click();
+	assert.equal(await sandboxButton.getAttribute("aria-expanded"), "true");
+	await page.keyboard.press("Escape");
+	await input.fill("保留我的草稿");
+	assert.equal(await page.locator(".cc-starter-card").count(), 0);
+	await openMore("会话分支树");
+	await page.getByRole("dialog").waitFor();
+	await page.keyboard.press("Escape");
+	assert.equal(await input.inputValue(), "保留我的草稿");
+	await input.fill("");
+	const taskLauncher = page.getByRole("button", { name: "后台任务与 Worktree", exact: true });
+	const taskPrompt = page.getByLabel("新建后台任务指令", { exact: true });
+	await taskLauncher.click();
+	await taskPrompt.fill("保留任务指令");
+	await page.keyboard.press("Escape");
+	await taskPrompt.waitFor({ state: "hidden" });
+	await taskLauncher.click();
+	assert.equal(await taskPrompt.inputValue(), "保留任务指令");
+	await taskPrompt.fill("");
+	await page.keyboard.press("Escape");
+	await resizeWindow(originalWidth);
+	checks.push("minimum window menu hit targets, sandbox, composer and task drafts");
 	await submit("请实现问候函数，并运行测试确认中文问候语正确。");
 	for (const name of ["write", "bash"]) {
 		await page.getByRole("region", { name: name === "write" ? "允许写入文件？" : "允许运行命令？", exact: true }).waitFor();

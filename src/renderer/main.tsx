@@ -3106,7 +3106,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 												</div>
 											)}
 											{snapshot.active && snapshot.models.length ? (
-												<div className="cc-starter-grid">
+												!app.draftLoading && !app.draft && !app.attachments.length && <div className="cc-starter-grid">
 													<button
 														type="button"
 														className="cc-starter-chip cc-starter-card"

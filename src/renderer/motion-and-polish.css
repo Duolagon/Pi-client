@@ -253,6 +253,9 @@ body.cc-resizing .cc-terminal-track {
 
 /* De-cluttered, borderless airy Topbar */
 .cl-top {
+	/* backdrop-filter creates a stacking context. Lift the entire header above the composer. */
+	position: relative;
+	z-index: 40;
 	height: 48px;
 	background: color-mix(in srgb, var(--cl-bg) 88%, transparent);
 	backdrop-filter: blur(12px);
@@ -692,6 +695,7 @@ button:not(:disabled):active {
 /* Use the same row structure before and during a reply. */
 .cc-dock-toolbar {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
 	justify-content: space-between;
 	gap: 8px;
@@ -703,9 +707,10 @@ button:not(:disabled):active {
 	display: flex;
 	align-items: center;
 	gap: 4px;
-	flex-wrap: nowrap;
+	flex-wrap: wrap;
+	max-width: 100%;
 	min-width: 0;
-	flex: 1 1 auto;
+	flex: 1 0 auto;
 }
 
 .cc-dock-left > :not(.cc-dock-model),
@@ -713,8 +718,9 @@ button:not(:disabled):active {
 	flex-shrink: 0;
 }
 
-.cc-dock-model {
-	min-width: min(82px, 34%);
+.cc-dock-left > .cc-dock-model {
+	min-width: min(118px, 100%);
+	max-width: min(200px, 100%);
 }
 
 .cc-dock-model > .cc-select-trigger {
@@ -723,6 +729,10 @@ button:not(:disabled):active {
 
 .cc-dock-right {
 	display: flex;
+	flex-wrap: wrap;
+	max-width: 100%;
+	flex: 0 0 auto;
+	margin-inline-start: auto;
 	align-items: center;
 	justify-content: flex-end;
 	gap: 6px;
@@ -1212,7 +1222,7 @@ button:not(:disabled):active {
 	}
 }
 
-@container composer (max-width: 475px) {
+@container composer (max-width: 560px) {
 	.cc-dock-toolbar {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr);
@@ -2688,9 +2698,7 @@ button:not(:disabled):active {
 
 /* 12.5 Raycast-Grade Slash `/` & `@` Launcher Popover & Frosted Menus */
 .cc-slash-menu,
-.cc-select-menu,
-.cc-more-menu,
-.cc-ws-menu {
+.cc-select-menu {
 	backdrop-filter: blur(18px) saturate(160%);
 	background: color-mix(in srgb, var(--cl-surface) 92%, transparent);
 }

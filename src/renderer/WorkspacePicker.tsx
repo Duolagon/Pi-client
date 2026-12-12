@@ -48,6 +48,7 @@ export function WorkspacePicker({
 		};
 	}, [open]);
 
+	const context = activeProject ? `当前工作目录：${activeProject.path}${gitBranch ? ` · 分支 ${gitBranch}` : ""}` : "选择工作目录";
 	const triggerLabel = variant === "topbar" ? "切换工作目录" : "工作目录";
 
 	return (
@@ -59,7 +60,8 @@ export function WorkspacePicker({
 				aria-haspopup="menu"
 				aria-expanded={open}
 				disabled={disabled}
-				title={activeProject ? `当前工作目录：${activeProject.path}` : "选择工作目录"}
+				title={context}
+				aria-description={context}
 				onClick={() => setOpen((prev) => !prev)}
 			>
 				<Folder size={13} className="cc-ws-icon" />
@@ -84,7 +86,7 @@ export function WorkspacePicker({
 						<span className="cc-ws-menu-title">工作目录</span>
 						{activeProject && (
 							<code className="cc-ws-menu-path" title={activeProject.path}>
-								{shortenPath(activeProject.path)}
+								{activeProject.path}{gitBranch && <><br />分支 {gitBranch}</>}
 							</code>
 						)}
 					</div>
