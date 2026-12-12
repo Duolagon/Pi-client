@@ -614,6 +614,41 @@ async function verifyClient() {
 	await input.fill("");
 	checks.push("reasoning-only and partial output limits survive reload and offer a draft without sending");
 
+	// The SDK omits a recoverable length stop before it knows if a retry can run.
+	// Exercise that persisted projection independently of the visible length stops above.
+	const previousConversation = (await snapshot()).active.id;
+	await page.getByRole("button", { name: "新建会话", exact: true }).click();
+	await until(async () => (await snapshot()).active?.id !== previousConversation, "isolated recovery session");
+	await ready();
+	await page.evaluate(() => window.pi.command({ type: "set_auto_compaction", enabled: true }));
+	await submit("写入后恢复截断验证");
+	await page.getByRole("region", { name: "允许写入文件？", exact: true }).waitFor();
+	await page.getByRole("button", { name: "仅本次允许", exact: true }).click();
+	await until(async () => (await snapshot()).messages.some(message => message.role === "toolResult"), "write before length stop");
+	await idle();
+	const nativeRecovery = await page.evaluate(() => window.pi.command({ type: "get_entries" }));
+	const attempts = nativeRecovery.entries.filter(e => e.type === "message" && e.message.role === "assistant");
+	assert.equal(attempts.length, 2);
+	assert.equal(attempts[1].message.stopReason, "length");
+	assert.ok(nativeRecovery.entries.some(e => e.type === "context_edit" && e.targetId === attempts[1].id && e.replacement === null));
+	const totalOutput = attempts.reduce((sum, e) => sum + e.message.usage.output, 0);
+	const partialReply = page.getByText("已写入，剩余验证未完成", { exact: true });
+	await partialReply.waitFor();
+	await page.reload();
+	await ready();
+	await partialReply.waitFor();
+	assert.equal(await partialReply.count(), 1);
+	await page.locator(".cc-output-limit").getByText("已达到输出上限，回复不完整。", { exact: true }).waitFor();
+	await page.locator(".cc-turn-meta").last().locator(`span[title*="本轮主任务 2 次"][title*="输出 ${totalOutput} ·"]`).waitFor();
+	await page.locator(".cc-werewolf-badge").getByText("未核验", { exact: true }).waitFor();
+	await continueDraft.click();
+	await until(async () => (await input.inputValue()).includes("从上次中断处继续"), "omitted reply continuation draft");
+	assert.equal(await userCount(), 1);
+	await input.fill("");
+	await page.evaluate(() => window.pi.command({ type: "set_auto_compaction", enabled: false }));
+	await rm(join(project, "truncated.txt"));
+	checks.push("a persisted length omission restores public text, both calls, skipped verification and a manual continuation after reload");
+
 	await page.getByRole("button", { name: "新建会话", exact: true }).click();
 	await ready();
 	const personalFile = join(project, "personal-notes.txt");

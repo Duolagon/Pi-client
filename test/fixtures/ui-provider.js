@@ -20,6 +20,11 @@ const fast = fauxProvider(options);
 const slow = fauxProvider({ ...options, tokensPerSecond: 30, tokenSize: { min: 1, max: 1 } });
 
 export default function uiProvider(pi) {
+	// Reproduce a provider length stop for which Pi omits the reply but cannot compact and retry.
+	pi.on("session_before_compact", (_event, ctx) => {
+		const latest = ctx.sessionManager.getBranch().findLast(entry => entry.type === "message" && entry.message.role === "user");
+		if (JSON.stringify(latest?.message.content ?? "").includes("写入后恢复截断验证")) return { cancel: true };
+	});
 	pi.registerCommand("demo-note", {
 		description: "将验证步骤放入输入框",
 		handler: async (_args, ctx) => ctx.ui.setEditorText("请继续完善测试。"),
@@ -71,7 +76,10 @@ export default function uiProvider(pi) {
 				return slow.provider.streamSimple(model, context, streamOptions);
 			}
 			let response;
-			if (prompt === "仅推理触顶验证" || (auxiliary && prompt.includes("验证侧问无正文截断"))) {
+			if (prompt.startsWith("写入后恢复截断验证")) {
+				response = results.length ? fauxAssistantMessage("已写入，剩余验证未完成", { stopReason: "length" }) :
+					fauxAssistantMessage(fauxToolCall("write", { path: "truncated.txt", content: "partial\n" }), { stopReason: "toolUse" });
+			} else if (prompt === "仅推理触顶验证" || (auxiliary && prompt.includes("验证侧问无正文截断"))) {
 				response = fauxAssistantMessage(fauxThinking("本地推理内容不能进入后续草稿。"), { stopReason: "length" });
 			} else if (prompt === "部分正文触顶验证" || (auxiliary && prompt.includes("验证侧问部分正文截断"))) {
 				response = fauxAssistantMessage("已返回的正文片段", { stopReason: "length" });

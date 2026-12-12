@@ -114,7 +114,7 @@ import { SlidingTabList } from "./SegmentedTabs.tsx";
 import "./grail-theme.css";
 import "./task-flow.css";
 import "./motion-and-polish.css";
-import { assistantHistory, checkpointByEntry, checkpointSummary, checkpointTitle, completionCheckpoint, matchUserEntries, submittedPlan } from "./turn-state.ts";
+import { checkpointByEntry, checkpointSummary, checkpointTitle, completionCheckpoint, displayTurnHistory, submittedPlan } from "./turn-state.ts";
 import { runLabels } from "./run-status.ts";
 import { TaskAttention, type AttentionItem } from "./TaskAttention.tsx";
 import { fileReferences, formatFileReference } from "../file-references.ts";
@@ -231,8 +231,8 @@ function SidebarConversationRow({
 function Desktop({ api }: { api: DesktopAPI }) {
 	const { confirm, confirmation } = useConfirmation();
 	const app = useDesktop(api);
-	const { snapshot, history, running, changing, bashBusy } = app;
-	const hasTranscript = history.messages.length > 0;
+	const { snapshot, history: rawHistory, running, changing, bashBusy } = app;
+	const hasTranscript = rawHistory.messages.length > 0;
 	const shellRecords = useBackgroundShells(api);
 	const activeShellRecords = useMemo(() => Object.values(shellRecords)
 		.filter((shell) => shell.conversationId === snapshot?.active?.id), [shellRecords, snapshot?.active?.id]);
@@ -496,11 +496,6 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		scroll.current?.scrollTo({ top: 0, behavior: "instant" });
 		setShowJump(false);
 	}, [hasTranscript]);
-	useLayoutEffect(() => {
-		if (hasTranscript && stickToEnd.current && scroll.current) {
-			scroll.current.scrollTop = scroll.current.scrollHeight;
-		}
-	}, [hasTranscript, history, running]);
 	// User-initiated judgement of the current wish. Verdicts live outside the Pi session.
 	const [grail, setGrail] = useState<GrailState | null>(null);
 	const [grailReportId, setGrailReportId] = useState<string | null>(null);
@@ -525,6 +520,19 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		setPreviewUrl(url);
 	}, [setPane, setPreviewUrl]);
 	const { state: werewolf, toggle: toggleWerewolf, configure: configureWerewolf, toggling: togglingWerewolf, setDisputed } = useWerewolf(api.werewolf, activeConversationId);
+	const currentTurnData = turnData?.conversationId === activeConversationId ? turnData : undefined;
+	const hasContextEdits = useMemo(() => currentTurnData?.entries.entries.some(entry => entry.type === "context_edit"), [currentTurnData]);
+	const needsAssistantHistory = hasContextEdits || Boolean(werewolf?.reviews.length);
+	const assistantData = useMemo(() => currentTurnData
+		? displayTurnHistory(rawHistory, currentTurnData.entries, { includeAssistants: needsAssistantHistory, running }) : undefined,
+		[rawHistory, currentTurnData, needsAssistantHistory, running]);
+	const history = assistantData?.transcript ?? rawHistory;
+	const entryIds = assistantData?.entryIds ?? {};
+	useLayoutEffect(() => {
+		if (hasTranscript && stickToEnd.current && scroll.current) {
+			scroll.current.scrollTop = scroll.current.scrollHeight;
+		}
+	}, [hasTranscript, history, running]);
 	const [activeWerewolfReportId, setActiveWerewolfReportId] = useState<string>();
 	const [werewolfExpandAll, setWerewolfExpandAll] = useState(false);
 	useEffect(() => {
@@ -1707,12 +1715,6 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		}
 		setDismissedTodoSig((prev) => ({ ...prev, [convId]: pinnedTodoState.sig }));
 	};
-	const currentTurnData = turnData?.conversationId === snapshot?.active?.id ? turnData : undefined;
-	const entryIds = useMemo(() => currentTurnData ? matchUserEntries(history.messages, currentTurnData.entries) : {}, [history.messages, currentTurnData]);
-	const hasContextEdits = useMemo(() => currentTurnData?.entries.entries.some(entry => entry.type === "context_edit"), [currentTurnData]);
-	const needsAssistantHistory = hasContextEdits || Boolean(werewolf?.reviews.length);
-	const assistantData = useMemo(() => currentTurnData && needsAssistantHistory ? assistantHistory(history.messages, currentTurnData.entries) : undefined,
-		[history.messages, currentTurnData, needsAssistantHistory]);
 	const checkpointsByEntry = useMemo(() => checkpointByEntry(currentTurnData?.checkpoints ?? []), [currentTurnData]);
 	const checkpointIds = useMemo(() => Object.fromEntries(Array.from(checkpointsByEntry, ([entry, point]) => [entry, point.id])), [checkpointsByEntry]);
 	const lastUserIndex = history.messages.findLastIndex((message) => message.role === "user");
@@ -1823,7 +1825,9 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const showPlanApproval = inPlanMode && !running && !changing;
 	const planReady = Boolean(planState && planDraft.trim() &&
 		(manualPlan || (planSubmission && planState.exists && planState.content === planSubmission.content)));
-	const activePhase = snapshot.active && app.runPhases[snapshot.active.id];
+	const lastMessage = history.messages.at(-1);
+	const activePhase = !running && lastMessage?.role === "assistant" && lastMessage.stopReason === "length"
+		? "failed" : snapshot.active && app.runPhases[snapshot.active.id];
 	const compaction = app.compactionCompletion;
 	const waitingForInput = app.requests.length > 0;
 	const activeRequest = app.requests[0];

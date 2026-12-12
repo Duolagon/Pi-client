@@ -5459,7 +5459,7 @@ export class DesktopService {
 		}
 	}
 
-	private async startWerewolfReview(runtime: SessionRuntime, checkpoint: GitCheckpoint): Promise<void> {
+	private async startWerewolfReview(runtime: SessionRuntime, checkpoint: GitCheckpoint, truncated = false): Promise<void> {
 		if (this.closed || !checkpoint.userEntryId || !runtime.agent ||
 			!(await this.werewolf.state(runtime.conversationId)).enabled) return;
 		const conversation = this.conversation(runtime.conversationId);
@@ -5483,6 +5483,9 @@ export class DesktopService {
 			await this.werewolf.recordSkipped(runtime.conversationId,
 				{ entryId: lastReply.id, timestamp: lastReply.message.timestamp, checkpointId: checkpoint.id }, reason);
 		};
+		// The last length stop may be absent from get_messages after Pi's recovery attempt.
+		// Anchor a zero-cost explanation to its native entry and never review an earlier reply.
+		if (truncated) return skip("本轮达到输出上限，回复不完整。");
 		// Capture the original owner. A later user resume must not re-enable this review.
 		const delegated = this.runGoal(conversation.id);
 		const owner = delegated && this.conversation(this.rootConversationId(conversation.id, false));
@@ -8342,6 +8345,7 @@ export class DesktopService {
 
 	private async finishRuntime(runtime: SessionRuntime, outcome: TurnOutcome): Promise<void> {
 		const { handled, aborted, error } = outcome;
+		const truncated = runtime.outputTruncated === true && Boolean(error);
 		// Consume once, before asynchronous checkpoint and accounting work. A shell command,
 		// duplicate settlement or later notification cannot reuse this run's goal result.
 		const turn = runtime.workingTurn;
@@ -8387,8 +8391,8 @@ export class DesktopService {
 			}
 			await this.syncState(runtime).catch(() => {});
 			await this.saveSessionLeaf(runtime).catch(() => {});
-			if (sealedCheckpoint && !handled && !aborted && !error && !this.cancellingRun(runtime) && runtime.workingTurn?.active === false)
-				await this.startWerewolfReview(runtime, sealedCheckpoint).catch((cause) =>
+			if (sealedCheckpoint && !handled && !aborted && (!error || truncated) && !this.cancellingRun(runtime) && runtime.workingTurn?.active === false)
+				await this.startWerewolfReview(runtime, sealedCheckpoint, truncated).catch((cause) =>
 					this.diagnostic("warn", "werewolf.capture.failed", runtime.conversationId, cause instanceof Error ? cause.message : String(cause)));
 			this.conversation(runtime.conversationId).updatedAt = Date.now();
 			const task = this.store.tasks.find((item) => item.conversationId === runtime.conversationId);
