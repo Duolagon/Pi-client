@@ -92,14 +92,16 @@ export function countEvidence(frame: Frame, records: HostEvidence): HostEvidence
 
 // Additional test predicates have distinct proof obligations. In particular,
 // "only A" is a conjunction. Verifying A alone can never discharge it.
-type Predicate = "pass" | "fail" | "allFailed" | "onlyPass" | "onlyFail" | "noFailures" | "nonePassed";
+type Predicate = "counts" | "pass" | "fail" | "allFailed" | "onlyPass" | "onlyFail" | "noFailures" | "nonePassed";
 interface TestStatement {
 	op: Predicate;
 	scope: Scope;
 	total?: number;
+	period?: Period;
+	tally?: { passed?: number; failed: number };
 }
 const expected: Record<Predicate, string> = {
-	pass: "测试通过", fail: "测试有失败", allFailed: "所有测试均失败", onlyPass: "仅指定文件通过", onlyFail: "仅指定文件失败",
+	counts: "测试通过和失败数", pass: "测试通过", fail: "测试有失败", allFailed: "所有测试均失败", onlyPass: "仅指定文件通过", onlyFail: "仅指定文件失败",
 	noFailures: "没有测试失败", nonePassed: "没有测试通过",
 };
 
@@ -107,9 +109,36 @@ function failurePredicate(text: string): Predicate {
 	return /(?:所有|全部|均|都|全|\ball\b)/i.test(text) ? "allFailed" : "fail";
 }
 
+/** Keep the subject, period, universal quantifier and any repeated runner
+ * counts together. A preceding invocation must name the very same file. */
+function fileCountStatement(text: string): TestStatement | undefined {
+	const period = periodOf(text);
+	const line = withoutPeriod(text, period).trim().replace(/^[，,]\s*/, "");
+	const subject = /^(?:(?:运行|执行)\s*\x60([^\x60]+)\x60\s*后[，,]\s*)?(\x60?[\w./-]+\x60?)\s*(?:中|的)?\s*(.+)$/u.exec(line);
+	if (!subject) return;
+	const [path] = fileNames(subject[2]);
+	if (!path || (subject[1] && singleTestFile(subject[1]) !== path)) return;
+	const scope = { type: "file" as const, path };
+	const pair = /^通过\s*(\d+)\s*个?[，,]\s*失败\s*(\d+)\s*个?$/u.exec(subject[3]);
+	if (pair) {
+		const tally = { passed: Number(pair[1]), failed: Number(pair[2]) };
+		if (Object.values(tally).every(Number.isSafeInteger)) return { scope, period, op: "counts", tally };
+		return;
+	}
+	const suffix = /(?:[（(]\s*pass\s+(\d+)\s*[，,]\s*fail\s+(\d+)\s*[）)]|[，,]\s*(\d+)\s*个?失败)$/iu.exec(subject[3]);
+	const count = universalTestCount(subject[3].slice(0, suffix?.index).trim());
+	if (!count?.named) return;
+	const tally = !suffix ? undefined : suffix[3] ? { failed: Number(suffix[3]) }
+		: { passed: Number(suffix[1]), failed: Number(suffix[2]) };
+	if (tally && !Object.values(tally).every(Number.isSafeInteger)) return;
+	return { scope, period, op: count.failed ? "allFailed" : "pass", total: count.total, tally };
+}
+
 function parseTestStatement(line: string, frame: Frame, testContext = false): TestStatement[] | undefined {
 	if (line.length > 650 || nonAssertiveCheck(line)) return;
 	const text = line.replace(/[。！.!;；]$/, "").replace(/\*\*/g, "").trim();
+	const quantified = fileCountStatement(text);
+	if (quantified) return [quantified];
 	const paths = fileNames(text);
 	const suite: Scope = { type: "suite" };
 	const named = (path: string): Scope => ({ type: "file", path });
@@ -181,10 +210,20 @@ function evaluateTest(statement: TestStatement, a: PassAssertion, evidence: Host
 	if (run.uncertainty || stale(run, selected.evidence)) return pending(op, run.uncertainty ?? "测试后或同时可能有写入。");
 	const tests = run.tests;
 	if (!tests?.total) return pending(op, "缺少有效的测试计数。");
+	if (op === "counts" && statement.tally) {
+		if (tests.passed === undefined || tests.failed === undefined) return pending(op, "缺少通过或失败计数。");
+		const { passed, failed } = statement.tally;
+		return { ...observation(op, run, tests.passed === passed && tests.failed === failed, "按指定文件核对通过和失败数。"),
+			expected: `通过 ${passed} 项，失败 ${failed} 项` };
+	}
 	const allPassed = tests.passed === tests.total && run.exitCode === 0;
 	if (total !== undefined && (op === "pass" || op === "allFailed")) {
 		const full = a.scope.type === "file" || run.scope === "full";
+		const tally = statement.tally;
+		const conflict = tally && (tally.failed !== (op === "allFailed" ? total : 0) ||
+			(tally.passed !== undefined && tally.passed !== (op === "pass" ? total : 0)));
 		const status = compareUniversalCount(run, total, op === "allFailed", full);
+		if (conflict) return observation(op, run, false, "声明中的通过或失败数与全称结论矛盾。");
 		const detail = status === "verified" ? "总数和结果与测试记录一致。" :
 			status === "unverified" ? "缺少声明范围内每个用例的结果。" :
 			full && total !== tests.total ? "声明的测试总数与完整记录不符。" : "测试记录中存在与声明相反的用例。";
@@ -229,7 +268,7 @@ export function* reportAssertions(block: ReportBlock, frame: Frame, evidence: Ho
 		if (typed) {
 			for (const [index, statement] of typed.entries()) {
 				const quote = separate ? parts[index] : sentence;
-				const a = bind({ kind: "test", period: "current", scope: statement.scope, universal: statement.op !== "fail", quote }, frame);
+				const a = bind({ kind: "test", period: statement.period ?? "current", scope: statement.scope, universal: statement.op !== "fail", quote }, frame);
 				yield { a, result: evaluateTest(statement, a, evidence) };
 			}
 			continue;

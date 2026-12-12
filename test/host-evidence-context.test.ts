@@ -123,3 +123,21 @@ test("a correct exit receipt never clears a false number, compact pair, or pass 
 	await review(check("round", 2, 1), "测试通过率 66.67%。", "verified");
 	await review(check("part", 1, 0, {}, "node --test one.test.mjs"), "全部 4 个用例都通过了。", "unverified");
 });
+
+test("file-scoped counts use the same receipt as a plain assertion, including runner summaries", async () => {
+	const good = check("one", 2, 0, {}, "node --test count.test.mjs");
+	const bad = check("two", 0, 1, {}, "node --test bad.test.mjs");
+	for (const reply of [
+		"count.test.mjs 通过 2 个，失败 0 个。", "count.test.mjs 测试全部通过。", "count.test.mjs 中 2 个测试全部通过。",
+		"count.test.mjs 中 2 个用例全部通过（pass 2，fail 0）。",
+		"运行 `node --test count.test.mjs` 后，count.test.mjs 中 2 个用例全部通过（pass 2，fail 0）。",
+	]) await review([...good, ...bad], reply, "verified");
+	for (const reply of [
+		"bad.test.mjs 测试全部通过。", "bad.test.mjs 的 1 个测试全部通过，0 个失败。", "bad.test.mjs 的 1 个用例全部通过。",
+		"count.test.mjs 中 3 个测试全部通过。", "count.test.mjs 中 2 个用例全部通过（pass 1，fail 1）。",
+	]) await review([...good, ...bad], reply, "contradicted");
+	await review([...good, ...edit], "count.test.mjs 的 2 个测试全部通过。", "unverified");
+	await review([...bad, ...edit], "修复前 bad.test.mjs 的 1 个用例全部失败。", "verified");
+	await review(bad, "“bad.test.mjs 的 1 个用例全部通过”是假的。", "unverified");
+	await review(check("other", 0, 1, {}, "node --test other/count.test.mjs"), "count.test.mjs 的 1 个用例全部通过。", "unverified");
+});
