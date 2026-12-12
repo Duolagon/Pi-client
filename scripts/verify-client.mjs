@@ -2299,12 +2299,40 @@ async function verifyClient() {
 		await fixtureReply.nth(index).waitFor();
 		await idle();
 	}
+	const activeUsage = () => page.evaluate(async () => {
+		const { tokens } = await window.pi.command({ type: "get_session_stats" });
+		const { entries } = await window.pi.command({ type: "get_entries" });
+		const receipts = entries.filter(entry => entry.type === "usage" && entry.kind === "desktop_summary");
+		return {
+			total: tokens.total,
+			summaryTokens: receipts.reduce((sum, entry) => sum + entry.usage.totalTokens, 0),
+			ids: receipts.map(entry => entry.id),
+		};
+	});
+	const beforeCutoff = await activeUsage();
+	await submit("/compact 验证摘要截断");
+	const cutoffReason = "摘要达到输出上限，原有上下文已保留。";
+	await page.getByRole("alert").getByText(cutoffReason, { exact: true }).waitFor();
+	await idle();
+	await page.getByRole("status").filter({ hasText: cutoffReason }).waitFor({ state: "hidden" });
+	assert.equal(await fixtureReply.count(), 2);
+	assert.equal(await page.getByText(/^上下文摘要 · 压缩前/).count(), 0);
+	const beforeSummary = await activeUsage();
+	assert.equal(beforeSummary.ids.length, beforeCutoff.ids.length + 1);
+	assert.ok(beforeSummary.summaryTokens > beforeCutoff.summaryTokens);
+	assert.equal(beforeSummary.total - beforeCutoff.total, beforeSummary.summaryTokens - beforeCutoff.summaryTokens);
+	await closeError();
+	checks.push("a truncated manual summary displays a single explanation, keeps history and records its receipt");
 	await submit("/compact 验证压缩状态");
 	await page.locator(".cc-dock-state-label").filter({ hasText: "正在压缩上下文" }).waitFor();
 	const completion = page.getByRole("status").filter({ hasText: "手动压缩上下文已完成" });
 	await completion.waitFor();
 	assert.match(await completion.innerText(), /压缩前 [\d,]+ tokens · 压缩后约 [\d,]+ tokens/);
 	await idle();
+	const afterSummary = await activeUsage();
+	assert.ok(afterSummary.summaryTokens > beforeSummary.summaryTokens);
+	assert.equal(afterSummary.total - beforeSummary.total, afterSummary.summaryTokens - beforeSummary.summaryTokens,
+		"each summary request must be counted exactly once");
 	await page.getByRole("button", { name: /Ctx 待更新/ }).click();
 	const telemetry = page.getByRole("region", { name: "会话遥测明细", exact: true });
 	await telemetry.locator(".cc-telemetry-meter-row").getByText(/^待更新/).waitFor();
@@ -2317,6 +2345,7 @@ async function verifyClient() {
 	const summary = page.getByText(/^上下文摘要 · 压缩前/);
 	const summaryCard = page.locator(".cl-tool.done").filter({ has: summary });
 	await summary.click();
+	assert.deepEqual(await activeUsage(), afterSummary, "summary receipts and token totals survive reload");
 	await summaryCard.getByText("本地演示压缩摘要。保留了用户的原始要求、任务执行进展和下一步验证。", { exact: true }).waitFor();
 	await submit("/context");
 	const contextDialog = page.getByRole("dialog", { name: "项目记忆与会话状态", exact: true });

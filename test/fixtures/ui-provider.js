@@ -33,6 +33,10 @@ export default function uiProvider(pi) {
 			const user = context.messages[index];
 			const prompt = typeof user?.content === "string" ? user.content : (user?.content.filter((block) => block.type === "text").map((block) => block.text).join("\n") ?? "");
 			const results = context.messages.slice(index + 1).filter((message) => message.role === "toolResult");
+			if (prompt.includes("Additional focus: 验证摘要截断")) {
+				fast.setResponses([fauxAssistantMessage("不能替换历史的部分摘要", { stopReason: "length" })]);
+				return fast.provider.streamSimple(model, context, streamOptions);
+			}
 			if (prompt.includes("Additional focus: 验证压缩状态")) {
 				const summary = prompt.startsWith("# Conversation")
 					? "本地演示续接摘要。保留当前回合已经完成的工作。"
