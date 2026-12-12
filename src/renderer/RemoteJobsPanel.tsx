@@ -124,8 +124,8 @@ export function RemoteJobsPanel({ conversationId, jobs, fail }: {
 					</label>
 					<label>
 						<span>{notebook ? "版本号" : "提交编号"}</span>
-						<input inputMode="numeric" value={identifier} onChange={(event) => setIdentifier(event.target.value)}
-							pattern="[1-9][0-9]*" required maxLength={16} />
+						<input inputMode={notebook ? "numeric" : undefined} value={identifier} onChange={(event) => setIdentifier(event.target.value)}
+							pattern={notebook ? "[1-9][0-9]*" : undefined} required maxLength={32} />
 					</label>
 					<label className="live-setting-toggle cc-remote-job-credentials">
 						<input type="checkbox" checked={projectCredentials} onChange={(event) => setProjectCredentials(event.target.checked)} />
