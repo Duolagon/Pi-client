@@ -729,7 +729,7 @@ export class DesktopService {
 			isUserBackgrounded: (id) => this.userBackgroundedTasks.has(id),
 			flushNotifications: (owner) => this.flushNotifications(owner, "auto"),
 		});
-		this.git = new GitSnapshots(join(options.dataDir, "checkpoints"));
+		this.git = new GitSnapshots(join(options.dataDir, "checkpoints"), id => this.external.hasTask(id));
 		const runtimeDir =
 			options.runtimeDir ?? (options.entry ? dirname(dirname(dirname(options.entry))) : options.dataDir);
 		this.workflows = new WorkflowService({
@@ -870,7 +870,7 @@ export class DesktopService {
 				try { this.assertPathAvailable(task.workingDirectory, undefined, task.id); return true; } catch { return false; }
 			},
 			beginCheckpoint: async (task) => {
-				const checkpoint = await this.git.begin(task.workingDirectory, task.id, `${task.title} · 第 ${task.turn} 轮`);
+				const checkpoint = await this.git.begin(task.workingDirectory, task.id, `${task.title} · 第 ${task.turn} 轮`, undefined, task.turn);
 				return async () => {
 					await this.git.finish(task.workingDirectory, checkpoint.id, { conversationId: task.id });
 					// The checkpoint covers untracked files too, so new files appear in the summary.

@@ -491,3 +491,49 @@ test("sealing prunes checkpoints beyond the cap and collects unreferenced blobs"
 		await cleanup();
 	}
 });
+
+test("external task endpoints survive interleaved history pruning, restart and blob collection", async () => {
+	const { project, data, cleanup } = await fixture();
+	try {
+		const retained = new Set(["worker", "other"]);
+		const service = new GitSnapshots(data, id => retained.has(id));
+		const first = await service.begin(project, "worker", "first", undefined, 1);
+		await writeFile(join(project, "tracked.txt"), "worker revision\n");
+		await service.finish(project, first.id);
+		const other = await service.begin(project, "other", "other · 第 1 轮");
+		await service.finish(project, other.id);
+		const { utimes } = await import("node:fs/promises");
+		const dir = join(data, "git-snapshots", "blobs");
+		for (const name of await readdir(dir)) await utimes(join(dir, name), 1, 1);
+		let last = first;
+		for (let turn = 2; turn <= 31; turn++) {
+			last = await service.begin(project, "worker", String(turn), undefined, turn);
+			if (turn === 31) await writeFile(join(project, "last.txt"), "last\n");
+			await service.finish(project, last.id);
+		}
+		const reloaded = new GitSnapshots(data, id => retained.has(id));
+		const diff = await reloaded.diffTaskChanges(project, last.id, "worker");
+		assert.deepEqual(diff.files.map(file => file.path), ["last.txt", "tracked.txt"]);
+		assert.match(diff.files[1].diff, /-user's unstaged work/);
+		assert.deepEqual((await reloaded.diff(project, last.id)).files.map(file => file.path), ["last.txt"]);
+		assert.equal((await reloaded.list(project, "other"))[0].id, other.id);
+		retained.clear();
+		const next = await reloaded.begin(project, "chat");
+		await reloaded.finish(project, next.id);
+		assert.equal((await reloaded.list(project)).length, 30);
+		await assert.rejects(reloaded.diffTaskChanges(project, last.id, "worker"), /首轮检查点已丢失/);
+	} finally {
+		await cleanup();
+	}
+});
+
+test("a legacy task missing its first turn refuses incomplete cumulative review", async () => {
+	const { project, service, cleanup } = await fixture();
+	try {
+		const start = await service.begin(project, "old", "Legacy · 第 4 轮");
+		await service.finish(project, start.id);
+		await assert.rejects(service.diffTaskChanges(project, start.id, "old"), /首轮检查点已丢失/);
+	} finally {
+		await cleanup();
+	}
+});

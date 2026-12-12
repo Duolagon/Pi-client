@@ -34,7 +34,7 @@ const exec = promisify(execFile);
 export const MAX_CHECKPOINT_FILE_BYTES = 64 * 1024 * 1024;
 const maxSnapshotBytes = 512 * 1024 * 1024;
 const maxEntries = 50000;
-/** Sealed checkpoints kept per project; older ones are pruned at seal time. */
+/** Rolling history per project, in addition to retained external task endpoints; older ones are pruned at seal time. */
 const maxManifestsPerProject = 30;
 /** A blob must be unreferenced and at least this old before garbage collection. */
 const blobGraceMs = 60 * 60 * 1000;
@@ -44,6 +44,8 @@ type Entry =
 	| { kind: "excluded" }
 	| { kind: "file" | "symlink"; mode: number; hash: string; size: number; binary: boolean };
 interface Manifest {
+	/** External task turn, independent of the display label (which can be truncated). */
+	taskTurn?: number;
 	/** User-discarded paths in this sealed task result. The historical turn stays immutable. */
 	discardedTaskPaths?: string[];
 	version: 1;
@@ -51,6 +53,12 @@ interface Manifest {
 	before: Record<string, Entry>;
 	after?: Record<string, Entry>;
 }
+function externalTurn(manifest: Manifest): number | undefined {
+	// Older clients only recorded the turn in the checkpoint label.
+	const legacy = / · 第 ([1-9]\d*) 轮$/.exec(manifest.checkpoint.label);
+	return manifest.taskTurn ?? (legacy ? Number(legacy[1]) : undefined);
+}
+
 type SealedCheckpoint = Manifest & { after: NonNullable<Manifest["after"]> };
 interface ReviewDirectories {
 	selected: string;
@@ -74,12 +82,15 @@ export class GitSnapshots {
 	private dataDir: string;
 	private operations = new Map<string, Promise<void>>();
 
-	constructor(dataDir: string) {
+	private readonly retainTask?: (id: string) => boolean;
+
+	constructor(dataDir: string, retainTask?: (id: string) => boolean) {
+		this.retainTask = retainTask;
 		this.dataDir = resolve(dataDir, "git-snapshots");
 	}
 
 	/** Capture all tracked and nonignored untracked paths before a task starts. */
-	async begin(project: string, conversationId: string, label = "任务前快照", discardPath?: string): Promise<GitCheckpoint> {
+	async begin(project: string, conversationId: string, label = "任务前快照", discardPath?: string, taskTurn?: number): Promise<GitCheckpoint> {
 		const root = await this.projectRoot(project);
 		return this.serialize(root, async () => {
 			const createdAt = Date.now();
@@ -102,7 +113,7 @@ export class GitSnapshots {
 				restoredPaths: [],
 			};
 			checkpoint.excludedFiles = excludedPaths(before).size || undefined;
-			await this.save({ version: 1, checkpoint, before });
+			await this.save({ version: 1, checkpoint, before, taskTurn });
 			return structuredClone(checkpoint);
 		});
 	}
@@ -162,10 +173,23 @@ export class GitSnapshots {
 			const manifest = await this.load(root, id).catch(() => undefined);
 			if (manifest) manifests.push(manifest);
 		}
-		const removable = manifests
-			.filter((manifest) => manifest.after)
-			.sort((a, b) => b.checkpoint.createdAt - a.checkpoint.createdAt)
-			.slice(maxManifestsPerProject);
+		const sealed = manifests.filter((manifest) => manifest.after)
+			.sort((a, b) => b.checkpoint.createdAt - a.checkpoint.createdAt);
+		if (sealed.length <= maxManifestsPerProject) return;
+		// A task can be continued after other conversations fill the rolling history.
+		// Preserve both its original baseline and the latest reviewable result.
+		const endpoints = new Map<string, { first: Manifest; last: Manifest }>();
+		for (const item of sealed) {
+			const { conversationId, kind } = item.checkpoint;
+			if (kind || (this.retainTask ? !this.retainTask(conversationId) : !externalTurn(item))) continue;
+			const pair = endpoints.get(conversationId);
+			if (!pair) endpoints.set(conversationId, { first: item, last: item });
+			else pair.first = item;
+		}
+		const removable = sealed.slice(maxManifestsPerProject).filter(item => {
+			const pair = endpoints.get(item.checkpoint.conversationId);
+			return item !== pair?.first && item !== pair?.last;
+		});
 		if (!removable.length) return;
 		for (const manifest of removable)
 			await unlink(join(this.directory(root), `${manifest.checkpoint.id}.json`)).catch(() => {});
@@ -811,6 +835,9 @@ export class GitSnapshots {
 				candidate.checkpoint.createdAt < baseline.checkpoint.createdAt)
 				baseline = candidate;
 		}
+		// Never apply, discard or review a partial patch as if it covered the full task.
+		if ((externalTurn(baseline) ?? 1) > 1)
+			throw new Error("任务首轮检查点已丢失，无法确认完整差异。请在 Git 中核对工作区。");
 		const sealed = { ...selected, after: selected.after };
 		if (!selected.discardedTaskPaths?.length)
 			return baseline === selected ? sealed : this.withBaseline(sealed, baseline);
@@ -988,6 +1015,7 @@ function validateManifest(input: unknown, project: string, id: string): Manifest
 	const value = input as Partial<Manifest>;
 	if (
 		value.version !== 1 ||
+		(value.taskTurn !== undefined && (!Number.isSafeInteger(value.taskTurn) || value.taskTurn < 1)) ||
 		!value.checkpoint ||
 		value.checkpoint.id !== id ||
 		value.checkpoint.project !== project ||

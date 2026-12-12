@@ -256,6 +256,7 @@ export class ExternalAgents {
 			(["running", "waiting_for_input"].includes(task.status) || this.runtimes.get(task.id)?.executing) &&
 			overlaps(path, task.workingDirectory));
 	}
+	hasTask(id: string): boolean { return this.tasks.has(id); }
 	list(owner?: string): ExternalTask[] { return structuredClone([...this.tasks.values()].map(({ task }) => task).filter((task) => !owner || task.parentConversationId === owner).reverse()); }
 	/** True while any task of this owner is queued/running or still shutting down after a cancel. */
 	hasActive(owner: string): boolean {
