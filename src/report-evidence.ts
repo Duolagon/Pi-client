@@ -1,5 +1,5 @@
 import { fileNames, nonAssertiveCheck, passClaimSentences, periodOf, reportSentences, withoutPeriod, type PassAssertion } from "./check-assertions.ts";
-import { judgeAssertion, preEditEvidence, selectRun, singleTestFile, type HostEvidence, type HostRun, type PassClaimResult } from "./host-evidence.ts";
+import { compareUniversalCount, judgeAssertion, preEditEvidence, selectRun, singleTestFile, universalTestCount, type HostEvidence, type HostRun, type PassClaimResult } from "./host-evidence.ts";
 import type { ReportBlock } from "./report-blocks.ts";
 import type { WerewolfClaim, WerewolfFact } from "./werewolf-types.ts";
 
@@ -107,7 +107,7 @@ function failurePredicate(text: string): Predicate {
 	return /(?:所有|全部|均|都|全|\ball\b)/i.test(text) ? "allFailed" : "fail";
 }
 
-function parseTestStatement(line: string, frame: Frame): TestStatement[] | undefined {
+function parseTestStatement(line: string, frame: Frame, testContext = false): TestStatement[] | undefined {
 	if (line.length > 650 || nonAssertiveCheck(line)) return;
 	const text = line.replace(/[。！.!;；]$/, "").replace(/\*\*/g, "").trim();
 	const paths = fileNames(text);
@@ -116,6 +116,9 @@ function parseTestStatement(line: string, frame: Frame): TestStatement[] | undef
 	// Match the entire statement. A missing qualifier must not turn into a positive finding.
 	const clean = text.replace(/\x60/g, "");
 	if (!paths.length) {
+		const count = universalTestCount(clean);
+		if (count && (count.named || frame.file || testContext))
+			return [{ op: count.failed ? "allFailed" : "pass", total: count.total, scope: suite }];
 		if (/^(?:没有(?:任何)?测试(?:用例)?失败|测试(?:用例)?(?:没有|无)(?:任何)?失败|no tests? failed|none of the tests failed)$/i.test(clean))
 			return [{ op: "noFailures", scope: suite }];
 		const none = /^(?:(?:所有|全部|两(?:个|项)|(\d+)\s*(?:个|项))?测试(?:用例)?(?:均|都)未通过|没有(?:任何)?测试通过|no tests? passed|none of the tests passed)$/i.exec(clean);
@@ -152,7 +155,7 @@ function observation(op: Predicate, run: HostRun, agrees: boolean, summary: stri
 
 function evaluateTest(statement: TestStatement, a: PassAssertion, evidence: HostEvidence): PassClaimResult {
 	const { op, total } = statement;
-	if (op === "pass") return judgeAssertion(a, evidence);
+	if (op === "pass" && total === undefined) return judgeAssertion(a, evidence);
 	if (a.scope.type === "unbound") return pending(op, "无法唯一确定测试范围或时点。");
 	const exclusive = op === "onlyPass" || op === "onlyFail";
 	const selected = selectRun(a, evidence, op === "allFailed" || op === "nonePassed" ? "passed" : "failed");
@@ -179,6 +182,15 @@ function evaluateTest(statement: TestStatement, a: PassAssertion, evidence: Host
 	const tests = run.tests;
 	if (!tests?.total) return pending(op, "缺少有效的测试计数。");
 	const allPassed = tests.passed === tests.total && run.exitCode === 0;
+	if (total !== undefined && (op === "pass" || op === "allFailed")) {
+		const full = a.scope.type === "file" || run.scope === "full";
+		const status = compareUniversalCount(run, total, op === "allFailed", full);
+		const detail = status === "verified" ? "总数和结果与测试记录一致。" :
+			status === "unverified" ? "缺少声明范围内每个用例的结果。" :
+			full && total !== tests.total ? "声明的测试总数与完整记录不符。" : "测试记录中存在与声明相反的用例。";
+		return { ...observation(op, run, status === "verified", detail), status,
+			expected: `${total} 项测试全部${op === "pass" ? "通过" : "失败"}` };
+	}
 	if (exclusive) {
 		if (op === "onlyPass" ? tests.failed : allPassed)
 			return observation(op, run, false, "指定文件本身的结果与原话矛盾。");
@@ -205,13 +217,15 @@ function evaluateTest(statement: TestStatement, a: PassAssertion, evidence: Host
 
 export function* reportAssertions(block: ReportBlock, frame: Frame, evidence: HostEvidence) {
 	const ordinary: string[] = [];
+	const testContext = block.context.some(label => /测试|用例|\btests?\b/i.test(label)) ||
+		(evidence.runs.length > 0 && evidence.runs.every(run => run.kind === "test") && !/审批|投票|候选|表决/.test(block.text));
 	for (const sentence of reportSentences(block.text)) {
 		if (!sentence || nonAssertiveCheck(sentence)) continue;
 		const parts = sentence.split(/[，,]/u).map(clause => clause.trim());
 		const perFile = parts.length > 1 && parts.every(part => fileNames(part).length === 1)
 			? parts.map(part => parseTestStatement(part, frame)) : [];
 		const separate = perFile.length > 0 && perFile.every(items => items?.length === 1);
-		const typed = separate ? perFile.flatMap(items => items ?? []) : parseTestStatement(sentence, frame);
+		const typed = separate ? perFile.flatMap(items => items ?? []) : parseTestStatement(sentence, frame, testContext);
 		if (typed) {
 			for (const [index, statement] of typed.entries()) {
 				const quote = separate ? parts[index] : sentence;

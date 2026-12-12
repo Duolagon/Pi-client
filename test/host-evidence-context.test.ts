@@ -78,6 +78,38 @@ test("all means every reported case passed, including runners with non-failing i
 	}
 });
 
+test("numbered universal statements require the right total, coverage and direction", async () => {
+	const allFailed = check("all-red", 0, 4);
+	for (const [reply, agrees, opposite] of [
+		["全部 4 项通过。", green, allFailed],
+		["4 项测试全部通过。", green, allFailed],
+		["4 项测试全部失败。", allFailed, green],
+		["所有 4 个测试用例都失败了。", allFailed, green],
+	] as const) {
+		await review(red, reply, "contradicted");
+		await review(agrees, reply, "verified");
+		await review(opposite, reply, "contradicted");
+		await review([...agrees, ...edit], reply, "unverified");
+		await review(agrees, reply.replace("4", "3"), "contradicted");
+	}
+	for (const incomplete of ["skipped", "todo", "cancelled"]) {
+		await review(check("s", 0, 3, { [incomplete]: 1 }), "4 项测试全部失败。", "unverified");
+		await review(check("s", 3, 0, { [incomplete]: 1 }), "全部 4 项通过。", "unverified");
+	}
+	await review(green, "node --test 退出码 0，4 项测试全部通过。", "verified");
+	await review(allFailed, "node --test 退出码 1，4 项测试全部失败。", "verified");
+	await review(check("s", 3, 0, { skipped: 1 }), "node --test 退出码 0，4 项测试全部通过。", "unverified");
+	const part = check("part", 0, 1, {}, "node --test one.test.mjs");
+	await review(part, "1 项测试全部失败。", "unverified");
+	await review(part, "全部 3 项通过。", "contradicted");
+	const evidence = collectHostEvidence(green);
+	for (const reply of ["审批结果：全部 3 项通过。", "本次投票。全部 3 项通过。", "4 项测试全部失败吗？", "假设 4 项测试全部失败。"]) {
+		const claims = await evaluateWerewolfPlan({ requirements: [], receipts: evidence.runs, evidence, reply },
+			'{"claims":[]}', tmpdir(), AbortSignal.timeout(3000));
+		assert.equal(claims.length, 0, reply);
+	}
+});
+
 test("a correct exit receipt never clears a false number, compact pair, or pass percentage", async () => {
 	for (const reply of [
 		"node --test 退出码 1，2 过 2 败。", "node --test 退出码 1，测试通过率 100%。",

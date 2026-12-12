@@ -7,7 +7,8 @@ import { runObjectiveChecks, scriptEnvironment, gradeVerdict } from "../src/grai
 import { collectHostEvidence, type EvidenceMessage } from "../src/host-evidence.ts";
 import { scoreTurn } from "../src/renderer/quality-verdict.ts";
 import type { Message } from "../src/shared.ts";
-import { isVerifyCommand } from "../src/verification-command.ts";
+import { isVerifyCommand, shellMayWrite } from "../src/verification-command.ts";
+import { checkUncertainty } from "../src/verification-observation.ts";
 import { evaluateWerewolfPlan, werewolfVerdict } from "../src/werewolf.ts";
 
 function observe(command: string, output: string, extra: Record<string, unknown> = {}) {
@@ -88,6 +89,46 @@ test("a script with an intact exit, warnings or quoted pattern data still report
 	const lint = observe("npm run lint", "✖ 2 problems (0 errors, 2 warnings)");
 	assert.equal(lint.run.uncertainty, undefined);
 	assert.equal(await lint.review("lint 通过。"), "verified");
+});
+
+test("a package receipt can narrow coverage without turning ordinary read-only checks into writes", async () => {
+	const counts = "\nℹ tests 1\nℹ pass 1\nℹ fail 0";
+	for (const script of ["node --test ok.test.mjs", "node --test --test-name-pattern=ok", "vitest run auth", "jest parser"]) {
+		const output = "\x1b[32m> @app/pkg@1.0.0 test\x1b[0m\r\n> " + script + counts;
+		const { run, review } = observe("npm test", output);
+		assert.equal(shellMayWrite("npm test", output), false);
+		assert.equal(run.scope, "subset");
+		assert.equal(await review("全量测试全部通过。"), "unverified");
+	}
+	const full = "> app@2.0.0 test /tmp/project\n> node --test" + counts;
+	const hidden = observe("npm test", counts);
+	assert.equal(hidden.run.scope, "subset");
+	assert.equal(await hidden.review("全量测试全部通过。"), "unverified");
+	assert.equal(await hidden.review("npm test 退出码 0。"), "verified");
+	assert.equal(observe("pnpm test", full).run.scope, "full");
+	assert.equal(observe("npm test -- --filter foo", full).run.scope, "subset");
+	assert.equal(shellMayWrite("npm test", full), false);
+	assert.equal(shellMayWrite("npm test", full, true), true);
+	assert.equal(shellMayWrite("npm run check", "> check\n> tsc --noEmit"), false);
+	assert.equal(shellMayWrite("npm run check", "> check\n> node update.mjs"), true);
+	const pretest = "> pretest\n> node update.mjs\n" + full;
+	assert.equal(shellMayWrite("npm test", pretest), true);
+	assert.equal(await observe("npm test", pretest).review("全量测试全部通过。"), "verified");
+	for (const output of [full + "\n> posttest\n> node update.mjs", full + "\n> posttest", "> test\n> node --test && node update.mjs" + counts]) {
+		assert.equal(shellMayWrite("npm test", output), true);
+		assert.equal(await observe("npm test", output).review("全量测试全部通过。"), "unverified");
+	}
+});
+
+test("a frozen custom Grail check is attributable only to its own script, never an unrelated task or a later write", () => {
+	const command = "npm run lint";
+	const output = "> lint\n> node lint.mjs";
+	const check = { command, output, exitCode: 0 };
+	assert.equal(shellMayWrite("npm run check", "> check\n> node --check src/add.mjs"), false);
+	assert.ok(checkUncertainty(check));
+	assert.equal(checkUncertainty({ ...check, scriptBody: "node lint.mjs" }), undefined);
+	assert.ok(checkUncertainty({ ...check, scriptBody: "node another.mjs" }));
+	assert.ok(checkUncertainty({ ...check, scriptBody: "node lint.mjs", output: output + "\n> postlint\n> node update.mjs" }));
 });
 
 test("inconsistent counts and clipped tool output preserve only the command receipt", async () => {

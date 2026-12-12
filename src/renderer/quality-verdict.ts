@@ -75,11 +75,21 @@ function bashCommandOf(call: Extract<Assistant["content"][number], { type: "tool
 
 type ToolCall = Extract<Assistant["content"][number], { type: "toolCall" }>;
 
+function resultText(result: ToolResult): string {
+	return Array.isArray(result.content)
+		? result.content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n")
+		: String(result.content ?? "");
+}
+
 function possibleWrite(call: ToolCall, result: ToolResult | undefined): boolean {
 	if (!result || isUserDenial(result)) return false;
 	if (EDIT_TOOLS.has(toolName(call))) return !result.isError;
 	const command = bashCommandOf(call);
-	return command !== null && shellMayWrite(command);
+	if (command === null) return false;
+	// A launch acknowledgement is not the background process's output.
+	const background = (call.arguments as { run_in_background?: boolean }).run_in_background === true ||
+		(result.details as { background?: boolean } | undefined)?.background === true;
+	return shellMayWrite(command, background ? "" : resultText(result), shortenedOutput(result.details));
 }
 
 function resultIndex(messages: readonly Message[]): Map<string, ToolResult> {
@@ -132,7 +142,7 @@ export function collectVerificationEvidence(messages: readonly Message[], monito
 				const result = results.get(call.id);
 				if (result && possibleWrite(call, result)) writeTimes.push(result.timestamp);
 			}
-		} else if (message.role === "bashExecution" && shellMayWrite(message.command)) {
+		} else if (message.role === "bashExecution" && shellMayWrite(message.command, message.output, message.truncated)) {
 			writeTimes.push(message.timestamp);
 		}
 	}
@@ -186,28 +196,37 @@ export function scoreTurn(
 	const runningChecks = new Map<string, { check: VerificationCheck; version: number; background?: boolean; startedAt?: number }>();
 	for (const message of turnMessages) {
 		switch (message.role) {
-			case "assistant":
+			case "assistant": {
 				// Retries share the same turn. A later response supersedes the attempt's terminal state.
 				modelError = message.stopReason === "error";
 				aborted = message.stopReason === "aborted";
 				truncated = message.stopReason === "length";
+				const writingChecks: string[] = [];
 				for (const call of message.content) {
 					if (call.type !== "toolCall") continue;
-						attempts.set(call.id, toolAttemptKey(call));
+					attempts.set(call.id, toolAttemptKey(call));
 					const command = bashCommandOf(call);
 					if (command && isVerifyCommand(command)) {
+						if (possibleWrite(call, outcomes.get(call.id))) writingChecks.push(call.id);
 						runningChecks.set(call.id, {
 							check: { id: call.id, command, status: "pending" },
 							version: editVersion,
 							background: (call.arguments as { run_in_background?: unknown }).run_in_background === true,
 						});
-						} else if (possibleWrite(call, outcomes.get(call.id))) {
+					} else if (possibleWrite(call, outcomes.get(call.id))) {
 						editVersion++;
 						writes.add(call.id);
 						edited ||= EDIT_TOOLS.has(toolName(call));
 					}
 				}
+				// A package task can be both a check and a writer. Calls in
+				// one batch can race in either order. Exclude only its own write.
+				if (writingChecks.length) {
+					editVersion++;
+					if (writingChecks.length === 1) runningChecks.get(writingChecks[0])!.version++;
+				}
 				break;
+			}
 			case "toolResult": {
 				const entry = runningChecks.get(message.toolCallId);
 				if (!entry) {
@@ -225,22 +244,17 @@ export function scoreTurn(
 					} else {
 						entry.check.exitCode = exitCodeOf(details?.exitCode);
 						entry.check.status = exitStatus(entry.check.exitCode, message.isError);
-						const output = Array.isArray(message.content)
-							? message.content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n")
-							: String(message.content ?? "");
-						inspectSuccess(entry.check, output, shortenedOutput(details));
+						inspectSuccess(entry.check, resultText(message), shortenedOutput(details));
 					}
 				}
 				break;
 			}
 			case "bashExecution": {
-				if (!isVerifyCommand(message.command)) {
-					if (shellMayWrite(message.command)) {
-						editVersion++;
-						latestWriteEnd = Math.max(latestWriteEnd, message.timestamp);
-					}
-					break;
+				if (shellMayWrite(message.command, message.output, message.truncated)) {
+					editVersion++;
+					latestWriteEnd = Math.max(latestWriteEnd, message.timestamp);
 				}
+				if (!isVerifyCommand(message.command)) break;
 				const id = `shell-${message.timestamp}-${runningChecks.size}`;
 				const exitCode = exitCodeOf(message.exitCode);
 				const status = message.cancelled ? "stopped" : exitStatus(exitCode, false);

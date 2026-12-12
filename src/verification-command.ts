@@ -23,13 +23,7 @@ export function isVerifyCommand(command: string): boolean {
 const READ_ONLY_COMMAND = /^(?:pwd|cd|ls|cat|head|tail|wc|rg|grep|find|echo|printf|true|false|git\s+(?:status|diff|log|show|ls-files|rev-parse|stash\s+list))(?:\s|$)/;
 const WRITING_OPTION = /(?:^|\s)["']?(?:-exec(?:dir)?|-ok(?:dir)?|-delete|-fprint\w*|--pre|--ext-diff|--output)["']?(?:\s|$|=)/;
 
-/**
- * Shared freshness policy for the transcript and host evidence. A script
- * can change files even on failure. Without per-command file snapshots we
- * only preserve a previous run across recognized checks and simple reads.
- * This is not a permission check or an instruction to execute anything.
- */
-export function shellMayWrite(command: string): boolean {
+function shellWrites(command: string, inScript: boolean): boolean {
 	if (/\x60|\$\(/.test(command)) return true;
 	const text = command
 		.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, literal => literal.replace(/[<>;&|]/g, " "))
@@ -37,8 +31,57 @@ export function shellMayWrite(command: string): boolean {
 	if (/[<>]|(?<!&)&(?!&)/.test(text)) return true;
 	return text.split(/&&|\|\||[;|\n]/).some(segment => {
 		const part = segment.trim();
-		if (!part || isVerifyCommand(part)) return false;
+		if (!part) return false;
+		// Nested package tasks and builds can in turn launch arbitrary scripts.
+		const runner = part.replace(ASSIGNMENTS, "");
+		if (/^node\s+(?:--check|-c)\s+[^\s-]\S*$/.test(runner)) return false;
+		if (inScript && packageCommand.test(runner) && VERIFY_TASK.test(runner)) return true;
+		if (inScript && /^tsc(?:\s|$)/i.test(runner.replace(RUNNER_WRAPPER, "")) && !/\s--noEmit(?:\s|$)/i.test(runner)) return true;
+		if (isVerifyCommand(part)) return false;
 		if (/^(?:tee|git\s+(?:checkout\s+-b|switch\s+-c)\s+[\w./-]+)$/.test(part)) return false;
 		return !READ_ONLY_COMMAND.test(part) || WRITING_OPTION.test(part);
 	});
+}
+
+const packageCommand = /^(npm|pnpm|yarn|bun|deno)\s+(?:run\s+)?([\w:-]+)(?:\s|$)/i;
+const printedScript = /^>[ \t]+(?:\S+@\S*[ \t]+)?([\w:-]+)(?:[ \t]+[^\r\n]*)?\r?\n>[ \t]+([^\r\n]+)/gm;
+
+/**
+ * A task name is not a description of its side effects or coverage. Inspect
+ * npm/pnpm lifecycle banners from this receipt only, never the current
+ * package.json or a command supplied in the reply. Output can only downgrade
+ * trust. A pre-hook can invalidate older runs, a post-hook also affects this one.
+ */
+export function packageObservation(command: string, output: string, options: { truncated?: boolean; frozenBody?: string } = {}) {
+	const match = packageCommand.exec(command.trim().replace(ASSIGNMENTS, ""));
+	if (!match) return;
+	const [, manager, task] = match;
+	const text = output.replace(/\x1b\[[0-9;]*m/g, "");
+	const scripts = [...text.matchAll(printedScript)];
+	const main = scripts.filter(([, name]) => name === task);
+	const body = main.length === 1 ? main[0][2].trim() : undefined;
+	// A silent npm configuration can hide both filters and hooks. Totals
+	// still describe this invocation, but cannot prove project-wide coverage.
+	const hiddenTest = !body && /^(?:npm|pnpm)$/i.test(manager) && /^tests?(?:$|[:_-])/i.test(task);
+	const incomplete = (scripts.length > 0 && !body) || (text.match(/^>[ \t]+/gm)?.length ?? 0) !== scripts.length * 2;
+	const writers = scripts.filter(([, , script]) => shellWrites(script, true));
+	const mayWrite = options.truncated || incomplete || (hiddenTest && Boolean(output.trim())) ||
+		/^build\b/i.test(task) || writers.length > 0 ||
+		(!body && /^check(?:$|[:_-])/i.test(task));
+	const postWrite = writers.some(([, name]) => name === "post" + task);
+	// Grail explicitly runs the declared script on its frozen snapshot.
+	// A matching body is the check it requested, including custom lint
+	// scripts. Hooks and nested tasks still have independent effects.
+	const frozen = options.frozenBody?.trim();
+	const opaque = writers.some(([, name, script]) => name !== "pre" + task && (name !== task || script.trim() !== frozen));
+	const uncertainty = postWrite ? "检查结束后的脚本可能改写文件，需重新核对当前结果。" :
+		frozen && body && frozen !== body ? "实际执行的脚本与冻结的检查脚本不一致。" :
+		incomplete || opaque ? "脚本内容无法对应到单一检查，无法确认当前结果。" : undefined;
+	return { mayWrite, body, hiddenTest, uncertainty };
+}
+
+/** Shared freshness policy for the transcript and host evidence. A script
+ * can change files even on failure. This is not an execution permission. */
+export function shellMayWrite(command: string, output = "", truncated = false): boolean {
+	return shellWrites(command, false) || Boolean(packageObservation(command, output, { truncated })?.mayWrite);
 }

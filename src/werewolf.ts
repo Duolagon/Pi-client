@@ -206,7 +206,7 @@ export function hostPassClaims(input: WerewolfInput, claims: WerewolfClaim[], bl
 				...(match ?? { id: "", description }), ...at, quote, status, evidence,
 			});
 		}
-		const reports = testCountReports(block.text, countEvidence(frame, input.evidence))
+		const reports = testCountReports(block.text, countEvidence(frame, input.evidence), { deferUniversalStatements: true })
 			.filter(({ quote }) => assertedInReply(block.text, quote, true));
 		for (const { quote, result } of reports)
 			record(quote, result, "宿主核对测试计数", [result.source, result.expected], "counts");
@@ -225,6 +225,9 @@ export function hostPassClaims(input: WerewolfInput, claims: WerewolfClaim[], bl
 			}
 		}
 		for (const { a, result } of reportAssertions(block, frame, input.evidence)) {
+			// An exit receipt with a quantified result already covers the
+			// whole statement, including the pass/fail predicate.
+			if (a.kind === "test" && reports.some(r => r.universal && r.quote === a.quote)) continue;
 			if (!assertedInReply(block.text, a.quote, true)) continue;
 			const description = result.expected.endsWith("通过") && !result.expected.startsWith("仅")
 				? "宿主核对：回复声称检查已通过。" : "宿主核对测试结果";

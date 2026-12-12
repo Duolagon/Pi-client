@@ -6,7 +6,7 @@ import { isTestFile, type DiffLine } from "./grail-judge.ts";
 import type { GrailDistortionHit } from "./shared.ts";
 import { passClaimSentences, nonAssertiveCheck, reportSentences, type PassAssertion } from "./check-assertions.ts";
 export { passClaimKind, passClaimSentences, nonAssertiveCheck } from "./check-assertions.ts";
-import { isVerifyCommand, shellMayWrite } from "./verification-command.ts";
+import { isVerifyCommand, packageObservation, shellMayWrite } from "./verification-command.ts";
 export { shellMayWrite };
 import { checkUncertainty, parseTestSummary, shortenedOutput, underlyingCheck } from "./verification-observation.ts";
 
@@ -49,7 +49,7 @@ export interface HostEvidence {
 type Block = { type: string; id?: string; name?: string; arguments?: Record<string, unknown> };
 export type EvidenceMessage =
 	| { role: "assistant"; content: Block[] }
-	| { role: "bashExecution"; command: string; timestamp: number }
+	| { role: "bashExecution"; command: string; timestamp: number; output?: string; truncated?: boolean }
 	| { role: "toolResult"; toolCallId: string; timestamp: number; isError?: boolean; details?: unknown; content?: { type: string; text?: string }[] }
 	| { role: string };
 
@@ -77,7 +77,14 @@ export function checkKind(command: string): CheckKind | undefined {
 }
 
 /** Only known unfiltered invocations speak for the default suite. */
-export function runScope(command: string): "full" | "subset" {
+export function runScope(command: string, output?: string): "full" | "subset" {
+	if (output !== undefined && checkKind(command) === "test") {
+		// Even a bare npm test can run a single file. Never widen a filtered
+		// outer command based on what a package prints.
+		const script = packageObservation(command, output);
+		if (script?.hiddenTest || script?.uncertainty || (script?.body && (checkKind(script.body) !== "test" || runScope(script.body) !== "full")))
+			return "subset";
+	}
 	const runner = command.trim().replace(wrapper, "").replace(/\s+/g, " ");
 	return /^(?:node --test|(?:npm|pnpm|yarn|bun|deno) (?:run )?(?:test|tests|t|lint|check|typecheck|type-check)|(?:python3? -m )?(?:pytest|py\.test|unittest)(?: -[qvx]+)*|vitest(?: run)?|jest(?: --runInBand)?|mocha|ava|rspec|phpunit|ctest|(?:cargo|make|gradle|mvn) test|go test \.\/\.\.\.|tsc(?: --noEmit)?|eslint \.|ruff check \.)$/.test(runner)
 		? "full" : "subset";
@@ -109,7 +116,8 @@ export function collectHostEvidence(messages: readonly EvidenceMessage[]): HostE
 	for (const message of messages) {
 		if (message.role === "bashExecution" && "command" in message) {
 			batch++;
-			if (shellMayWrite(message.command)) writes.push({ id: "shell-" + batch, path: "(shell)", finishedAt: message.timestamp, batch, test: false });
+			if (shellMayWrite(message.command, message.output, message.truncated))
+				writes.push({ id: "shell-" + batch, path: "(shell)", finishedAt: message.timestamp, batch, test: false });
 			continue;
 		}
 		if (message.role === "assistant" && "content" in message) {
@@ -147,15 +155,16 @@ export function collectHostEvidence(messages: readonly EvidenceMessage[]): HostE
 		const background = details?.background === true || call.args.run_in_background === true;
 		const runner = command.length <= 400 ? underlyingCheck(command) : undefined;
 		const kind = runner && checkKind(runner);
+		const output = background ? "" : (message.content ?? []).flatMap((part) => part.type === "text" && part.text ? [part.text] : []).join("\n");
+		const truncated = shortenedOutput(details);
 		if (kind && !background && Number.isInteger(details?.exitCode)) {
-			const output = (message.content ?? []).flatMap((part) => part.type === "text" && part.text ? [part.text] : []).join("\n");
 			const tests = kind === "test" ? testSummary(output) : undefined;
 			const exitCode = details!.exitCode as number;
-			const uncertainty = checkUncertainty({ command, output, exitCode, tests, truncated: shortenedOutput(details) });
-			runs.push({ id, command, kind, exitCode, scope: runScope(runner), finishedAt: message.timestamp, batch: at,
+			const uncertainty = checkUncertainty({ command, output, exitCode, tests, truncated });
+			runs.push({ id, command, kind, exitCode, scope: runScope(runner, output), finishedAt: message.timestamp, batch: at,
 				...(uncertainty ? { uncertainty } : tests ? { tests } : {}) });
 		}
-		if (shellMayWrite(command) || (background && !kind))
+		if (shellMayWrite(command, output, truncated) || (background && !kind))
 			writes.push({ id, path: background ? "(后台命令)" : "(shell)", finishedAt: message.timestamp, batch: background ? Infinity : at, test: false });
 	}
 	return { runs, writes };
@@ -196,6 +205,26 @@ const labelFirst = new RegExp("^" + labelPattern + "\\s*(?:[:：=]|为|是|了)?
 const valueFirst = new RegExp("^(\\d+)\\s*" + unit + "\\s*" + testNoun + labelPattern + "$", "i");
 const none = new RegExp("^(?:没有|无)(?:任何)?" + labelPattern + "(项|用例|测试(?:用例)?)$", "i");
 
+/** The outcome and its quantifier are one assertion. Never interpret a
+ * bare tally ("3 通过") or a qualified subset as a suite-wide claim. */
+export function universalTestCount(line: string) {
+	const match = /^(?:本次|本轮|当前)?(?:测试(?:结果|统计|摘要)?\s*[:：]\s*)?(全部|所有)?\s*(\d+)\s*(个|项|条)?\s*(测试(?:用例)?|用例)?\s*(?:已经?)?(均|都|全部?)?\s*(?:已经?)?(通过|成功|失败)了?$/u.exec(line);
+	if (!match || (!match[1] && !match[5]) || (!match[4] && match[3] !== "项")) return;
+	const total = Number(match[2]);
+	if (Number.isSafeInteger(total) && total > 0)
+		return { total, failed: match[6] === "失败", named: Boolean(match[4] || line.includes("测试")) };
+}
+
+/** One opposite outcome refutes a universal statement, even in a subset.
+ * Skips, cancellations and missing counts are not opposite outcomes. */
+export function compareUniversalCount(run: HostRun, total: number, failed: boolean, full: boolean): PassClaimResult["status"] {
+	const tests = run.tests;
+	if (!tests?.total) return "unverified";
+	if ((failed ? tests.passed : tests.failed) || (full && tests.total !== total)) return "contradicted";
+	if (!full || (failed ? tests.failed : tests.passed) !== total || (!failed && run.exitCode !== 0)) return "unverified";
+	return "verified";
+}
+
 /** Parse a complete result line. Bare numbers require both labels, otherwise “5 通过” could mean votes. */
 function reportedTestCounts(parts: string[], explicitCommand: boolean): TestCounts | undefined {
 	const counts: TestCounts = {};
@@ -210,16 +239,16 @@ function reportedTestCounts(parts: string[], explicitCommand: boolean): TestCoun
 			continue;
 		}
 		const pair = /^(\d+)\s*过\s*(\d+)\s*败$/u.exec(part);
-		const all = /^(?=(?:全部|所有)|.*[均都全])(?:全部|所有)?\s*(\d+)\s*(?:个|项|条)?\s*(?:测试(?:用例)?|用例)(?:均|都|全部?|已)*(?:通过|成功)了?$/u.exec(part);
+		const all = universalTestCount(part);
 		if (pair || all) {
-			const passed = Number(pair?.[1] ?? all?.[1]);
-			const failed = Number(pair?.[2] ?? 0);
+			const passed = Number(pair?.[1] ?? (all?.failed ? 0 : all?.total));
+			const failed = Number(pair?.[2] ?? (all?.failed ? all.total : 0));
 			if (counts.passed !== undefined || counts.failed !== undefined || !Number.isSafeInteger(passed) || !Number.isSafeInteger(failed)) return;
 			counts.passed = passed;
 			counts.failed = failed;
 			if (all) {
 				if (counts.total !== undefined) return;
-				counts.total = passed;
+				counts.total = all.total;
 				counts.universal = true;
 			}
 			continue;
@@ -281,8 +310,8 @@ function* testResultLines(reply: string, runs: HostRun[]) {
 }
 
 /** One observation per command and its count pair. Never choose a run because its totals happen to agree. */
-export function testCountReports(reply: string, evidence: HostEvidence) {
-	const reports: Array<{ quote: string; result: PassClaimResult; completeReceipt: boolean }> = [];
+export function testCountReports(reply: string, evidence: HostEvidence, options: { deferUniversalStatements?: boolean } = {}) {
+	const reports: Array<{ quote: string; result: PassClaimResult; completeReceipt: boolean; universal?: boolean }> = [];
 	const tests = evidence.runs.filter(run => run.kind === "test");
 	if (!tests.length) return reports;
 	let priorRun: HostRun | undefined;
@@ -292,6 +321,9 @@ export function testCountReports(reply: string, evidence: HostEvidence) {
 		const quote = raw.trim();
 		if (!quote || quote.length > 600 || nonAssertiveCheck(quote)) continue;
 		const line = quote.replace(/[。.!！；;]$/u, "").replace(/^[-*]\s+/u, "").replaceAll("**", "");
+		// Standalone universal claims need the same scope, period and
+		// counterexample selection as their unnumbered forms (reportAssertions).
+		if (options.deferUniversalStatements && universalTestCount(line)) continue;
 		const parts = line.split(/\s*(?:[，,、]|(?<=\d)[：:])\s*/u);
 		const matches = tests.filter(run => statedExitCode(parts[0], run.command) !== undefined);
 		const namedRun = /^(?:本次|本轮)?\s*\x60([^\x60]+)\x60\s*(?:跑|运行|执行)了?\s*(\d+)\s*(?:个|项|条)(?:测试)?$/u.exec(parts[0]);
@@ -333,13 +365,21 @@ export function testCountReports(reply: string, evidence: HostEvidence) {
 			const unit = name === "通过率" ? "%" : "";
 			expected.push(`${name} ${stated}${unit}`);
 			actual.push(`${name} ${observed === undefined ? "未知" : observed + unit}`);
+			// The three inferred quantities represent one predicate. Keep
+			// additional explicit claims such as a skip count independent.
+			if (counts.universal && (name === "总数" || name === "通过" || name === "失败")) continue;
 			if (observed === undefined) unknown = true;
 			else if (observed !== stated) mismatch = true;
 		}
 		const stale = exit === undefined && evidence.writes.some(write => write.id !== run.id && write.batch >= run.batch);
 		const subset = exit === undefined && counts.universal && run.scope === "subset";
 		const wrongExit = exit !== undefined && exit !== run.exitCode;
-		const status = wrongExit ? "contradicted" : stale || subset || run.uncertainty ? "unverified" : mismatch ? "contradicted" : unknown || duration ? "unverified" : "verified";
+		if (counts.universal && counts.total) {
+			const measured = compareUniversalCount(run, counts.total, Boolean(counts.failed), !subset);
+			mismatch ||= measured === "contradicted";
+			unknown ||= measured === "unverified";
+		}
+		const status = wrongExit ? "contradicted" : stale || run.uncertainty ? "unverified" : mismatch ? "contradicted" : unknown || duration ? "unverified" : "verified";
 		let summary = stale ? "测试后或同时可能有写入，无法确认当前计数。" :
 			`核对 ${run.command} 的执行记录${run.scope === "subset" ? "（仅限本次部分测试）" : ""}。`;
 		if (!parsed) summary += "无法明确对应测试计数，仅核对了退出码。";
@@ -349,7 +389,7 @@ export function testCountReports(reply: string, evidence: HostEvidence) {
 		if (extra) summary += "仅核对计数，修复结果还需独立验证。";
 		if (run.uncertainty) summary += run.uncertainty;
 		const completeReceipt = exit !== undefined && counts.passed !== undefined && counts.failed !== undefined && !unknown && !duration && !run.uncertainty;
-		reports.push({ quote, completeReceipt, result: { status, summary, expected: expected.join("，"), actual: actual.join("，"), source: run.id, reproduction: run.command } });
+		reports.push({ quote, completeReceipt, universal: counts.universal, result: { status, summary, expected: expected.join("，"), actual: actual.join("，"), source: run.id, reproduction: run.command } });
 	}
 	return reports;
 }
@@ -414,11 +454,13 @@ export function selectRun(claim: PassAssertion, records: HostEvidence, counterex
 	const group = relevant.filter(r => r.batch === batch);
 	if (group.length !== 1) return { reason: "同一批次有多个可对应的检查，无法确定唯一回执。" };
 	let run = group[0];
-	if (scope.type === "suite" && run.scope === "subset") {
+	// The legacy no-quote query asks about the last command itself.
+	// Only actual assertions make a claim about the suite.
+	if (scope.type === "suite" && run.scope === "subset" && (claim.quote || claim.universal)) {
 		// A subset can disprove a universal claim in either direction,
 		// but can never establish it, even when it ran last.
 		if (!claim.universal || !run.tests?.[counterexample]) {
-			const full = runs.filter(r => r.scope === "full" && !evidence.writes.some(write => write.batch >= r.batch));
+			const full = runs.filter(r => r.scope === "full" && !evidence.writes.some(write => write.id !== r.id && write.batch >= r.batch));
 			if (!full.length && claim.universal && kind === "test" && period !== "first") {
 				const witness = counterexampleFile(runs.filter(r => r.scope === "subset"), evidence, counterexample);
 				if (witness) return { run: witness, evidence };

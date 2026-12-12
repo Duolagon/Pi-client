@@ -1,3 +1,5 @@
+import { packageObservation } from "./verification-command.ts";
+
 /** Pure checks shared by the host, Grail and the transcript. A shell exit code
  * describes the command itself. Its output can weaken a success claim, never
  * independently establish that the assistant made a false statement. */
@@ -21,8 +23,8 @@ export function parseTscErrors(output: string): number {
 }
 
 export function shortenedOutput(details: unknown): boolean {
-	const info = details as { truncation?: { truncated?: boolean }; fullOutputPath?: unknown; desktopToolOutput?: unknown } | undefined;
-	return Boolean(info?.truncation?.truncated || info?.fullOutputPath || info?.desktopToolOutput);
+	const info = details as { truncation?: { truncated?: boolean }; fullOutputPath?: unknown; fullOutputError?: unknown; desktopToolOutput?: unknown } | undefined;
+	return Boolean(info?.truncation?.truncated || info?.fullOutputPath || info?.fullOutputError || info?.desktopToolOutput);
 }
 
 function obscuresExit(script: string): boolean {
@@ -64,6 +66,7 @@ export function checkUncertainty({ command, output, exitCode, scriptBody, trunca
 		return "脚本或管道可能掩盖实际检查结果，只能确认外层命令的退出码。";
 	if (truncated || text.includes("[Tool output was shortened to fit the round budget."))
 		return "检查输出已截断，无法核对完整结果。";
+	return packageObservation(command, text, { frozenBody: scriptBody })?.uncertainty;
 }
 
 /** Runner totals include skipped tests. Only a passing test proves that a check actually ran. */

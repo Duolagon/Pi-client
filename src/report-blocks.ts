@@ -28,6 +28,9 @@ function label(text: string) {
 
 const file = /(?<![\w./@-])[\w./@-]+\.(?:[cm]?[jt]sx?|py|rs|go|java|rb|php|kt|swift|cs)\b/i;
 const files = new RegExp(file.source, "gi");
+const fileColumn = /^(?:文件(?:名|路径)?|测试文件|路径|file(?:name)?|path|test file)$/i;
+const phaseColumn = /^(?:(?:测试|执行)?(?:阶段|时点|轮次|版本)|(?:test )?(?:phase|stage|period|revision|version))$/i;
+const scopeColumn = /^(?:(?:测试)?(?:用例|场景|子项|范围|筛选|过滤|模块)(?:名|名称|条件|编号)?|(?:test )?(?:case|name|scenario|scope|filter|module)(?: name| id)?)$/i;
 const period = /^(?:(?:改动|修改|更改|变更|更新|修复|修正|调整|编辑|补丁)(?:之)?[前后]|第[一二三四五六七八九十\d]+[轮次]|首次|最初|本轮|本次|(?:before|after) (?:the |this )?(?:change|fix|patch|edit)s?|initially|(?:on the )?(?:first|second|last) run)(?:的?(?:测试)?结果)?$/i;
 // A standalone bold result can itself contain a claim. It must not be
 // consumed as a heading for an unrelated result that follows it.
@@ -84,16 +87,22 @@ export function reportBlocks(reply: string): ReportBlock[] {
 	function table(node: Table, context: string[], ignored: boolean) {
 		const [header, ...rows] = node.children;
 		const columns = header.children.map(cell => label(content(cell).text));
-		const keys = columns.flatMap((name, index) =>
-			/^(?:文件(?:名|路径)?|路径|file(?:name)?|path|test file)$/i.test(name) ? [index] : []);
+		const keys = columns.flatMap((name, index) => fileColumn.test(name) ? [index] : []);
+		const qualifiers = columns.flatMap((name, index) => phaseColumn.test(name) || scopeColumn.test(name) ? [index] : []);
 		for (const row of rows) {
 			const cells = row.children.map(content);
 			// Use a named file column even if it isn't first. Without one,
 			// keep all possible file keys so an ambiguous row stays ambiguous.
 			const names = new Set(keys.length ? keys : cells.flatMap(({ text }, index) =>
 				file.test(text) && looseHeading(text) ? [index] : []));
+			for (const index of qualifiers) names.add(index);
 			if (!names.size && cells.length > 1) names.add(0);
-			const labels = Array.from(names, index => label(cells[index]?.text ?? "")).filter(Boolean);
+			const labels = Array.from(names, index => {
+				const value = label(cells[index]?.text ?? "");
+				// A case called "current" or "测试" must not silently become
+				// a neutral heading. A file-level receipt cannot resolve it.
+				return value && scopeColumn.test(columns[index]) ? `${columns[index]}：${value}` : value;
+			}).filter(Boolean);
 			cells.forEach((cell, index) => {
 				if (names.has(index)) return;
 				emit(cell, [...context, columns[index], ...labels].filter(Boolean),
