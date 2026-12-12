@@ -327,6 +327,7 @@ interface SessionRuntime {
 	state?: RpcSessionState;
 	/** Last physical entry already observed by saveSessionLeaf, for lightweight live cursor reads. */
 	historyTailId?: string;
+	manualCompaction?: { warning?: string };
 	models: Model[];
 	engineStatus: Snapshot["engineStatus"];
 	engineError?: string;
@@ -4291,8 +4292,27 @@ export class DesktopService {
 			}
 		}
 		if (command.type === "steer" || command.type === "follow_up") return this.requestQueuedInput(runtime, agent, command);
+		if (command.type === "compact") {
+			if (runtime.manualCompaction) throw new Error("当前会话正在压缩。");
+			const manual: { warning?: string } = {};
+			runtime.manualCompaction = manual;
+			try {
+				return await agent.request(command);
+			} catch (error) {
+				if (manual.warning && error instanceof Error && /Compaction cancelled/i.test(error.message))
+					throw new Error(manual.warning, { cause: error });
+				throw error;
+			} finally {
+				delete runtime.manualCompaction;
+				// Even a cancelled split may have appended a paid receipt and
+				// advanced the active branch. Preserve it on restart.
+				await this.syncState(runtime);
+				await this.saveSessionLeaf(runtime);
+				await this.persist();
+			}
+		}
 		const result = await agent.request(command);
-		if (command.type === "set_model" || command.type === "set_thinking_level" || command.type === "compact") {
+		if (command.type === "set_model" || command.type === "set_thinking_level") {
 			await this.syncState(runtime);
 			await this.saveSessionLeaf(runtime);
 			await this.persist();
@@ -5890,6 +5910,31 @@ export class DesktopService {
 		}
 	}
 
+	/** Build every production RPC worker from the same role and spending policy. */
+	private modelWorkerEnvironment(role: "session" | "review" | "auxiliary", budgetUsd?: number): NodeJS.ProcessEnv {
+		const env: NodeJS.ProcessEnv = {
+			...process.env,
+			...this.options.env,
+			PI_SKIP_VERSION_CHECK: "1",
+			PI_DESKTOP_CONNECTION_TEST: "0",
+			PI_DESKTOP_AUXILIARY: role === "auxiliary" ? "1" : "0",
+			PI_DESKTOP_GRAIL_REVIEW: role === "review" ? "1" : "0",
+			PI_DESKTOP_PERMISSION_MODE: role === "session" ? this.store.settings.permission : "read",
+			...networkEnvironment(this.store.settings),
+		};
+		// Sessions get a live reservation file later. Independent workers receive
+		// a fixed share. Neither may inherit overrides from the launching shell.
+		delete env.PI_DESKTOP_MAX_COST_FILE;
+		delete env.PI_DESKTOP_MAX_COST;
+		delete env.PI_DESKTOP_MIN_BALANCE;
+		delete env.PI_DESKTOP_POLICY_FILE;
+		delete env.PI_DESKTOP_SANDBOX_PROFILE;
+		if (budgetUsd !== undefined) env.PI_DESKTOP_MAX_COST = String(budgetUsd);
+		if (this.store.settings.minBalance) env.PI_DESKTOP_MIN_BALANCE = String(this.store.settings.minBalance);
+		if (this.store.settings.agentDir) env.PI_CODING_AGENT_DIR = this.store.settings.agentDir;
+		return env;
+	}
+
 	/** One reviewer run outside the conversation, like /btw; the blind solve may only read the repository. */
 	private async grailModelRun(
 		cwd: string,
@@ -5908,24 +5953,7 @@ export class DesktopService {
 			if (budget.spent >= budget.max) throw new Error(`鉴定费用额度已用完（上限 $${budget.max}）。`);
 		};
 		assertCanReview();
-		const env: NodeJS.ProcessEnv = {
-			...process.env,
-			...this.options.env,
-			PI_SKIP_VERSION_CHECK: "1",
-			PI_DESKTOP_CONNECTION_TEST: "0",
-			PI_DESKTOP_AUXILIARY: "0",
-			PI_DESKTOP_GRAIL_REVIEW: "1",
-			PI_DESKTOP_PERMISSION_MODE: "read",
-			// Reuse the extension's before-provider-request budget check for follow-up tool turns.
-			PI_DESKTOP_MAX_COST: String(budget.max - budget.spent),
-			...networkEnvironment(this.store.settings),
-		};
-		delete env.PI_DESKTOP_MAX_COST_FILE;
-		delete env.PI_DESKTOP_MIN_BALANCE;
-		if (this.store.settings.minBalance) env.PI_DESKTOP_MIN_BALANCE = String(this.store.settings.minBalance);
-		delete env.PI_DESKTOP_POLICY_FILE;
-		delete env.PI_DESKTOP_SANDBOX_PROFILE;
-		if (this.store.settings.agentDir) env.PI_CODING_AGENT_DIR = this.store.settings.agentDir;
+		const env = this.modelWorkerEnvironment("review", budget.max - budget.spent);
 		const runtimeDir = this.options.runtimeDir ?? dirname(dirname(dirname(this.options.entry!)));
 		let agent: AgentProcess | undefined;
 		let onAbort: (() => void) | undefined;
@@ -6075,24 +6103,7 @@ export class DesktopService {
 		try {
 			signal.throwIfAborted();
 			temporary = await mkdtemp(join(tmpdir(), "pi-auxiliary-"));
-			const env: NodeJS.ProcessEnv = {
-				...process.env,
-				...this.options.env,
-				PI_SKIP_VERSION_CHECK: "1",
-				PI_DESKTOP_CONNECTION_TEST: "0",
-				PI_DESKTOP_AUXILIARY: "1",
-				PI_DESKTOP_GRAIL_REVIEW: "0",
-				PI_DESKTOP_PERMISSION_MODE: "read",
-				...networkEnvironment(this.store.settings),
-			};
-			delete env.PI_DESKTOP_POLICY_FILE;
-			delete env.PI_DESKTOP_SANDBOX_PROFILE;
-			delete env.PI_DESKTOP_MAX_COST_FILE;
-			delete env.PI_DESKTOP_MAX_COST;
-			if (charge.maxBudgetUsd !== undefined) env.PI_DESKTOP_MAX_COST = String(charge.maxBudgetUsd);
-			delete env.PI_DESKTOP_MIN_BALANCE;
-			if (this.store.settings.minBalance) env.PI_DESKTOP_MIN_BALANCE = String(this.store.settings.minBalance);
-			if (this.store.settings.agentDir) env.PI_CODING_AGENT_DIR = this.store.settings.agentDir;
+			const env = this.modelWorkerEnvironment("auxiliary", charge.maxBudgetUsd);
 			env.PI_DESKTOP_CONNECTIONS = JSON.stringify(await this.connectionEnvironment(false, join(temporary, "keys")));
 			signal.throwIfAborted();
 			const runtimeDir = this.options.runtimeDir ?? dirname(dirname(dirname(this.options.entry!)));
@@ -8527,26 +8538,13 @@ export class DesktopService {
 				}
 			}
 			if (runtime.stopping || this.closed) throw new Error("会话已关闭。");
-			const env: NodeJS.ProcessEnv = {
-				...process.env,
-				...this.options.env,
-				PI_SKIP_VERSION_CHECK: "1",
-				PI_DESKTOP_CONNECTION_TEST: "0",
-				PI_DESKTOP_AUXILIARY: "0",
-				PI_DESKTOP_GRAIL_REVIEW: "0",
-				PI_DESKTOP_PERMISSION_MODE: this.store.settings.permission,
-				...networkEnvironment(this.store.settings),
-			};
-			if (this.store.settings.agentDir) env.PI_CODING_AGENT_DIR = this.store.settings.agentDir;
+			const env = this.modelWorkerEnvironment("session");
 			runtime.keyDir = join(this.options.dataDir, `keys-${conversation.id}-${randomBytes(8).toString("hex")}`);
 			env.PI_DESKTOP_CONNECTIONS = JSON.stringify(await this.connectionEnvironment(true, runtime.keyDir));
-			delete env.PI_DESKTOP_MAX_COST;
-			delete env.PI_DESKTOP_MIN_BALANCE;
 			delete env.PI_DESKTOP_FALLBACK_MODEL;
 			delete env.PI_DESKTOP_ESCALATION_MODEL;
 			delete env.PI_DESKTOP_ESCALATION_FILE;
 			if (this.store.settings.fallbackModel) env.PI_DESKTOP_FALLBACK_MODEL = JSON.stringify(this.store.settings.fallbackModel);
-			if (this.store.settings.minBalance) env.PI_DESKTOP_MIN_BALANCE = String(this.store.settings.minBalance);
 			const task = this.store.tasks.find((item) => item.conversationId === conversation.id);
 			const delegated = task?.parentConversationId ? task : undefined;
 			env.PI_DESKTOP_TOOL_OUTPUT_ROOT = join(this.options.dataDir, "tool-output");
@@ -8574,7 +8572,6 @@ export class DesktopService {
 				runtime.escalationFile = runtime.policyFile + ".verification";
 				env.PI_DESKTOP_ESCALATION_FILE = runtime.escalationFile;
 			}
-			delete env.PI_DESKTOP_SANDBOX_PROFILE;
 			const shouldConfineWorktreeChild = Boolean(
 				delegated && !delegated.readOnly && delegated.worktreeId && this.store.settings.confineSubagentBash !== false,
 			);
@@ -8603,8 +8600,6 @@ export class DesktopService {
 				await this.writeCodingTier(runtime);
 				env.PI_DESKTOP_CODING_TIER_FILE = runtime.codingTierFile;
 			}
-			delete env.PI_DESKTOP_MAX_COST;
-			delete env.PI_DESKTOP_MAX_COST_FILE;
 			if (this.store.settings.maxCostUsd) {
 				runtime.costLimitFile = join(this.options.dataDir, `cost-${conversation.id}-${randomBytes(8).toString("hex")}.txt`);
 				await this.atomicFile(runtime.costLimitFile, String(delegated ? 0 : await this.rootCostLimit(conversation.id)));
@@ -9042,6 +9037,8 @@ export class DesktopService {
 			if (isTaskReadPath(path) && runtime.progress.readPaths.size < MAX_TASK_READ_PATHS)
 				runtime.progress.readPaths.add(path);
 		}
+		if (runtime.manualCompaction && event.type === "extension_ui_request" && event.method === "notify" && event.notifyType === "warning")
+			runtime.manualCompaction.warning = event.message;
 		if (event.type === "compaction_start" && runtime.state) runtime.state.isCompacting = true;
 		if (event.type === "compaction_end" && runtime.state) runtime.state.isCompacting = false;
 		if (event.type === "compaction_end" && event.result && !event.aborted) this.firePostCompact(conversationId, event.reason, event.result.summary);

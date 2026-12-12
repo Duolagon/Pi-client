@@ -16,7 +16,9 @@ import type { ExtensionAPI, ExtensionContext, ModelRegistry, ProviderModelConfig
 import type { ConnectionMode, ConnectionProtocol, Provider } from "./shared.ts";
 import { connectionDefaults, connectionMode } from "./model-connections.ts";
 import { providerModels } from "./provider-presets.ts";
-import { BALANCE_PROVIDER_NAMES, balanceFor, fetchBalance, formatBalance, validBalanceTarget } from "./provider-balance.ts";
+import { registerSpendingGuard } from "./model-spending.ts";
+import { registerSummaryRequests } from "./summary-requests.ts";
+export { sessionCost } from "./model-usage.ts";
 import { evaluatePermission, loadRuntimePermissionPolicy, observedWorkspaceReadPath, redactSearchOutput } from "./permission-policy.ts";
 import { piWorkerReadTools, piWorkerWriteTools, type RuntimePermissionPolicy } from "./permission-types.ts";
 import { isStatusOnlyRequest } from "./remote-operation.ts";
@@ -405,21 +407,6 @@ function verificationExit(value: unknown): value is number {
 }
 
 const verificationWrites = new Set(["edit", "write", "NotebookEdit"]);
-
-/** Session spend in USD from the entries Pi records, including subagent usage entries. */
-export function sessionCost(entries: readonly unknown[]): number {
-	let total = 0;
-	const add = (usage: unknown) => {
-		const value = (usage as { cost?: { total?: unknown } } | undefined)?.cost?.total;
-		if (typeof value === "number" && Number.isFinite(value) && value > 0) total += value;
-	};
-	for (const entry of entries as Array<{ type?: string; usage?: unknown; message?: { role?: string; usage?: unknown } }>) {
-		if (entry.type === "usage" || entry.type === "compaction" || entry.type === "branch_summary") add(entry.usage);
-		else if (entry.type === "message" && (entry.message?.role === "assistant" || entry.message?.role === "toolResult"))
-			add(entry.message.usage);
-	}
-	return total;
-}
 
 export default function permissions(pi: ExtensionAPI) {
 	// This JSON is supplied by the desktop host, separate from the user's Pi files.
@@ -1042,161 +1029,12 @@ export default function permissions(pi: ExtensionAPI) {
 			};
 		}
 	});
-	const maxCostRaw = Number(process.env.PI_DESKTOP_MAX_COST);
-	const maxCost = Number.isFinite(maxCostRaw) && maxCostRaw > 0 ? maxCostRaw : 0;
-	const costFile = process.env.PI_DESKTOP_MAX_COST_FILE;
-	if (maxCost > 0 || costFile) {
-		const readMaximumCost = async () => {
-			if (!costFile) return maxCost;
-			const value = Number(await readFile(costFile, "utf8").catch(() => ""));
-			return Number.isFinite(value) && value > 0 ? value : 0;
-		};
-		const costNotice = (spent: number, limit: number) =>
-			isChild
-				? `子 Agent 已用完会话剩余的费用额度（$${spent.toFixed(2)}），已自动停止。`
-				: `会话费用额度已用完或已预留，已自动停止。当前对话已用 $${spent.toFixed(4)}，分配上限 $${limit.toFixed(4)}。子任务、独立评审、侧问和提交说明共用会话额度。`;
-		let costStopped = false;
-		let noticeShown = false;
-		pi.on("input", async (_event, ctx) => {
-			const spent = sessionCost(ctx.sessionManager.getEntries());
-			const limit = await readMaximumCost();
-			if (limit - spent > 1e-12) return { action: "continue" };
-			ctx.ui.notify(costNotice(spent, limit), "warning");
-			return { action: "handled" };
-		});
-		pi.on("before_agent_start", () => {
-			costStopped = false;
-		});
-		// Wakeups and follow-ups that bypass `input` are stopped before any paid request.
-		pi.on("before_provider_request", async (_event, ctx) => {
-			const spent = sessionCost(ctx.sessionManager.getEntries());
-			const limit = await readMaximumCost();
-			if (limit - spent > 1e-12) {
-				noticeShown = false;
-				return undefined;
-			}
-			if (!noticeShown) {
-				noticeShown = true;
-				ctx.ui.notify(costNotice(spent, limit), "warning");
-			}
-			costStopped = true;
-			ctx.abort();
-			return undefined;
-		});
-		pi.on("turn_end", async (_event, ctx) => {
-			if (costStopped) return;
-			const spent = sessionCost(ctx.sessionManager.getEntries());
-			const limit = await readMaximumCost();
-			if (limit - spent > 1e-12) return;
-			costStopped = true;
-			ctx.abort();
-			return {
-				continue: false,
-				entries: [{ type: "custom_message", customType: "desktop_max_cost", content: costNotice(spent, limit), display: true }],
-			};
-		});
-	}
-	const minBalanceRaw = Number(process.env.PI_DESKTOP_MIN_BALANCE);
-	const minBalance = Number.isFinite(minBalanceRaw) && minBalanceRaw > 0 ? minBalanceRaw : 0;
-	// Independent reviewers also spend from the account. Only the explicit connection test is exempt.
-	if (minBalance > 0 && !connectionTest) {
-		type BalanceState = { at: number; low: boolean; notice: string; unavailable?: boolean };
-		const cache = new Map<string, BalanceState>();
-		const pending = new Map<string, Promise<BalanceState | undefined>>();
-		const FRESH_MS = 30000;
-		/** The guard waits at most this long; a slower provider is treated like a failed lookup. */
-		const LOOKUP_TIMEOUT_MS = 5000;
-		const fresh = (state: BalanceState | undefined) => state !== undefined && Date.now() - state.at < FRESH_MS;
-		/**
-		 * Queries the active connection's balance; undefined when it has no balance API.
-		 * A failed lookup is cached as "not low" for FRESH_MS so it neither blocks work nor
-		 * makes every message wait on the timeout again.
-		 */
-		const refresh = (ctx: { model?: { provider: string }; modelRegistry: ModelRegistry }) => {
-			const model = ctx.model;
-			const provider = model?.provider.startsWith("desktop-") ? model.provider.slice(8) : undefined;
-			const target = provider ? validBalanceTarget(connections[provider as Provider]?.balance) : undefined;
-			if (!model || !provider || !target) return Promise.resolve(undefined);
-			const running = pending.get(provider);
-			if (running) return running;
-			const task = (async () => {
-				try {
-					const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model as never);
-					if (!auth.ok || !auth.apiKey) return undefined;
-					const result = await fetchBalance(target, auth.apiKey, { signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS) });
-					const item = balanceFor(result, target.currency);
-					const floor = formatBalance({ currency: item?.currency ?? target.currency, amount: minBalance });
-					const name = BALANCE_PROVIDER_NAMES[target.kind];
-					const low = !result.available || (item !== undefined && item.amount <= minBalance);
-					const state: BalanceState = {
-						at: Date.now(),
-						low,
-						notice: !result.available
-							? `${name} 账户余额已不足以调用模型，已自动停止。充值后再继续。`
-							: `${name} 账户余额 ${item ? formatBalance(item) : ""} 已到底线 ${floor}，已自动停止。可充值，或在设置中调低余额底线。`,
-					};
-					cache.set(provider, state);
-					return state;
-				} catch {
-					const state: BalanceState = { at: Date.now(), low: false, notice: "", unavailable: true };
-					cache.set(provider, state);
-					return state;
-				} finally {
-					pending.delete(provider);
-				}
-			})();
-			pending.set(provider, task);
-			return task;
-		};
-		const cached = (ctx: { model?: { provider: string } }) => {
-			const provider = ctx.model?.provider.startsWith("desktop-") ? ctx.model.provider.slice(8) : undefined;
-			return provider ? cache.get(provider) : undefined;
-		};
-		// Share an input preflight with its immediately following request. A new prompt or
-		// a completed tool turn can change the balance even within the network backoff.
-		const checkBalance = async (ctx: ExtensionContext, boundary: boolean) => {
-			const known = cached(ctx);
-			if (fresh(known) && (!boundary || known?.unavailable)) return known;
-			return refresh(ctx);
-		};
-		let balanceStopped = false;
-		let balanceNoticeShown = false;
-		pi.on("input", async (_event, ctx) => {
-			const state = await checkBalance(ctx, true);
-			if (!state?.low) return { action: "continue" };
-			ctx.ui.notify(state.notice, "warning");
-			return { action: "handled" };
-		});
-		pi.on("before_agent_start", () => {
-			balanceStopped = false;
-		});
-		// Wakeups and model switches may bypass input. Wait for the first lookup in that case.
-		pi.on("before_provider_request", async (_event, ctx) => {
-			const state = await checkBalance(ctx, false);
-			if (!state?.low) {
-				balanceNoticeShown = false;
-				return undefined;
-			}
-			if (!balanceNoticeShown) {
-				balanceNoticeShown = true;
-				ctx.ui.notify(state.notice, "warning");
-			}
-			balanceStopped = true;
-			ctx.abort();
-			return undefined;
-		});
-		pi.on("turn_end", async (_event, ctx) => {
-			if (balanceStopped) return;
-			const state = await checkBalance(ctx, true);
-			if (!state?.low) return;
-			balanceStopped = true;
-			ctx.abort();
-			return {
-				continue: false,
-				entries: [{ type: "custom_message", customType: "desktop_min_balance", content: state.notice, display: true }],
-			};
-		});
-	}
+	const spending = registerSpendingGuard(pi, {
+		child: isChild,
+		ephemeral: testingConnection,
+		connectionTest,
+		target: provider => connections[provider as Provider]?.balance,
+	});
 	const supportsEscalation = !testingConnection && !isChild;
 	const escalationFile = supportsEscalation ? process.env.PI_DESKTOP_ESCALATION_FILE : undefined;
 	const escalations = supportsEscalation ? escalationModels(process.env.PI_DESKTOP_ESCALATION_MODEL) : [];
@@ -1389,8 +1227,7 @@ export default function permissions(pi: ExtensionAPI) {
 			};
 		});
 	}
-	pi.on("session_before_compact", async (event) => {
-		if (testingConnection) return;
+	registerSummaryRequests(pi, spending, testingConnection, async event => {
 		const hook = await callHost(
 			"/hook",
 			{
@@ -1401,7 +1238,7 @@ export default function permissions(pi: ExtensionAPI) {
 			},
 			event.signal,
 		).catch(() => undefined);
-		if (hook?.blocked) return { cancel: true };
+		return !hook?.blocked;
 	});
 	pi.on("agent_before_settle", async (event) => {
 		if (testingConnection || event.outcome !== "completed") return;

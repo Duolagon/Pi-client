@@ -53,6 +53,7 @@ await Promise.all([
 		...common,
 		entryPoints: ["src/permission-extension.ts"],
 		outfile: "dist/permission-extension.mjs",
+		external: ["@earendil-works/pi-coding-agent"],
 		platform: "node",
 		format: "esm",
 		target: "node22",

@@ -9,8 +9,16 @@ import { DesktopService } from "../src/backend.ts";
 import { createCoreFixture } from "./fixtures/core-fixture.ts";
 
 /** Exercise the real Pi RPC worker and desktop permission extension against loopback only. */
-async function setup(t: TestContext, promptTokens = 11) {
+async function setup(t: TestContext, promptTokens = 11, options: {
+	auto?: boolean;
+	respond?: (request: number) => { length?: boolean; tokens?: number; output?: number };
+	balance?: (checks: number) => string;
+} = {}) {
 	const fixture = await createCoreFixture();
+	await writeFile(resolve(fixture.agentDir, "settings.json"), JSON.stringify({
+		defaultProvider: "desktop-test", defaultModel: "desktop-test-1", retry: { enabled: false },
+		compaction: { enabled: !!options.auto, keepRecentTokens: 1, ...(options.auto ? { reserveTokens: 999700 } : {}) },
+	}));
 	const requests: { messages: unknown[]; max_tokens?: number; max_completion_tokens?: number; tools?: unknown[] }[] = [];
 	const pending = Promise.withResolvers<void>();
 	let checks = 0;
@@ -18,7 +26,7 @@ async function setup(t: TestContext, promptTokens = 11) {
 		if (request.url === "/user/balance") {
 			checks++;
 			response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
-				is_available: true, balance_infos: [{ currency: "CNY", total_balance: "5.00" }],
+				is_available: true, balance_infos: [{ currency: "CNY", total_balance: options.balance?.(checks) ?? "5.00" }],
 			}));
 			return;
 		}
@@ -29,13 +37,14 @@ async function setup(t: TestContext, promptTokens = 11) {
 			pending.resolve();
 			return;
 		}
-		const cut = body.includes("TEST_LENGTH") || body.includes("Conventional Commit");
+		const reply = options.respond?.(requests.length);
+		const cut = reply?.length || body.includes("TEST_LENGTH") || body.includes("Conventional Commit");
 		const delta = body.includes("TEST_BLANK") ? { reasoning_content: "private" } : { content: cut ? "partial" : "complete" };
 		response.writeHead(200, { "content-type": "text/event-stream" });
 		for (const chunk of [
 			{ choices: [{ index: 0, delta }] },
 			{ choices: [{ index: 0, delta: {}, finish_reason: cut ? "length" : "stop" }],
-				usage: { prompt_tokens: promptTokens, completion_tokens: 7 } },
+				usage: { prompt_tokens: reply?.tokens ?? promptTokens, completion_tokens: reply?.output ?? 7 } },
 		]) response.write(`data: ${JSON.stringify({ id: "local-" + requests.length, ...chunk })}\n\n`);
 		response.end("data: [DONE]\n\n");
 	});
@@ -46,14 +55,15 @@ async function setup(t: TestContext, promptTokens = 11) {
 	const address = server.address();
 	assert.ok(address && typeof address !== "string");
 	const origin = "http://127.0.0.1:" + address.port;
-	const service = new DesktopService({
+	const serviceOptions = {
 		dataDir: fixture.dataDir, executable: process.execPath, entry: fixture.entry,
 		historyEntry: resolve(import.meta.dirname, "../src/session-history-entry.ts"),
 		permissionExtension: resolve(import.meta.dirname, "../src/permission-extension.ts"),
 		env: { ...fixture.env, HOME: fixture.root }, initialProject: fixture.project,
 		providerBaseUrls: { deepseek: origin }, balanceOrigin: origin,
-		encrypt: value => Buffer.from(value).toString("base64"), decrypt: value => Buffer.from(value, "base64").toString(),
-	});
+		encrypt: (value: string) => Buffer.from(value).toString("base64"), decrypt: (value: string) => Buffer.from(value, "base64").toString(),
+	};
+	let service = new DesktopService(serviceOptions);
 	let closing: Promise<void> | undefined;
 	const close = () => closing ??= service.close();
 	t.after(async () => {
@@ -73,7 +83,16 @@ async function setup(t: TestContext, promptTokens = 11) {
 	const { active } = await service.saveSettings({ permission: "ask", theme: "light", provider: "deepseek", apiKey: "fixture-only" });
 	assert.ok(active);
 	await service.setWerewolfEnabled(active.id, false);
-	return { service, requests, id: active.id, checks: () => checks, pending: pending.promise, close, dataDir: fixture.dataDir };
+	return {
+		service, requests, id: active.id, checks: () => checks, pending: pending.promise, close, dataDir: fixture.dataDir,
+		async restart() {
+			await close();
+			closing = undefined;
+			service = new DesktopService({ ...serviceOptions, initialProject: undefined });
+			assert.equal((await service.initialize()).active?.id, active.id);
+			return service;
+		},
+	};
 }
 
 test("a side question submitted during a switch stays with the original session", { timeout: 30000 }, async t => {
@@ -162,4 +181,109 @@ test("a charge write failure is surfaced even on a fallback commit draft", { tim
 	await writeFile(resolve(dataDir, "commit"), "unwritable ledger directory");
 	await assert.rejects(service.draftCommitMessage(id), /用量记录失败/);
 	assert.equal(requests.length, 1);
+});
+
+async function prompt(service: DesktopService, id: string, message: string) {
+	const settled = Promise.withResolvers<void>();
+	const off = service.subscribe(({ conversationId, event }) => {
+		if (conversationId === id && event.type === "agent_settled") settled.resolve();
+	});
+	try {
+		const result = await service.command({ type: "prompt", message }, id);
+		assert.notEqual((result as { disposition?: string })?.disposition, "handled");
+		await settled.promise;
+	} finally {
+		off();
+	}
+}
+
+test("manual compaction cannot bypass a balance floor or a lowered session limit", { timeout: 45000 }, async t => {
+	const { service, requests, id, checks } = await setup(t, 40_000);
+	await prompt(service, id, "seed");
+	await service.saveSettings({ permission: "ask", theme: "light", minBalance: 5 });
+	await assert.rejects(service.command({ type: "compact" }, id), /底线/);
+	assert.ok(checks() > 0);
+	assert.equal(requests.length, 1);
+	await service.saveSettings({ permission: "ask", theme: "light", minBalance: null, maxCostUsd: 0.01 });
+	await assert.rejects(service.command({ type: "compact" }, id), /费用/);
+	assert.equal(requests.length, 1);
+});
+
+// Reproduce both truncated summary shapes using only token counts, with
+// synthetic prompts and a loopback provider. Neither run may append a summary.
+for (const scenario of [
+	{ name: "single", turns: 1, receipts: [[245, 1]], expected: 246 },
+	{ name: "split", turns: 2, receipts: [[329, 215], [241, 1]], expected: 786 },
+]) {
+	test(`a failed ${scenario.name} summary keeps every receipt once through restart and retry`, { timeout: 45000 }, async t => {
+		const { service, requests, id, restart } = await setup(t, 11, { respond: n => {
+			const index = n - scenario.turns - 1;
+			const [tokens, output] = scenario.receipts[index] ?? [];
+			return { tokens, output, length: index === scenario.receipts.length - 1 };
+		} });
+		for (let i = 0; i < scenario.turns; i++) await prompt(service, id, "seed " + i);
+		const before = (await service.usageStats()).totals.tokens;
+		await assert.rejects(service.command({ type: "compact" }, id), /摘要达到输出上限/);
+		assert.equal(requests.length, scenario.turns + scenario.receipts.length);
+		const verify = async (host: DesktopService, retried = false) => {
+			const stats = await host.command({ type: "get_session_stats" }, id) as { tokens: { total: number }; cost: number };
+			const totals = (await host.usageStats()).totals;
+			assert.equal(stats.tokens.total - before, scenario.expected + (retried ? 18 * scenario.receipts.length : 0));
+			assert.equal(totals.tokens, stats.tokens.total);
+			assert.ok(stats.cost > 0 && Math.abs(stats.cost - totals.cost) < 1e-12);
+			assert.equal(totals.messages, scenario.turns);
+			const { entries } = await host.command({ type: "get_entries" }, id) as { entries: { type: string; kind?: string }[] };
+			assert.equal(entries.filter(e => e.type === "compaction").length, retried ? 1 : 0);
+			assert.equal(entries.filter(e => e.type === "usage" && e.kind === "desktop_summary").length,
+				scenario.receipts.length * (retried ? 2 : 1));
+		};
+		await verify(service);
+		const next = await restart();
+		await verify(next);
+		await next.command({ type: "compact" }, id);
+		assert.equal(requests.length, scenario.turns + 2 * scenario.receipts.length);
+		await verify(next, true);
+	});
+}
+
+test("a first summary that consumes the budget blocks the second request", { timeout: 45000 }, async t => {
+	const { service, requests, id } = await setup(t, 11, { respond: n => ({ tokens: n === 3 ? 40_000 : 11 }) });
+	await prompt(service, id, "first");
+	await prompt(service, id, "second");
+	await service.saveSettings({ permission: "ask", theme: "light", maxCostUsd: 0.01 });
+	await assert.rejects(service.command({ type: "compact" }, id), /费用/);
+	assert.equal(requests.length, 3);
+	assert.equal((await service.usageStats()).totals.tokens, 40_043);
+	await assert.rejects(service.askBtw("blocked", id), /费用额度/);
+});
+
+test("automatic compaction checks balance again at the threshold", { timeout: 45000 }, async t => {
+	const { service, requests, id, checks } = await setup(t, 500, {
+		auto: true, balance: n => n <= 2 ? "10.00" : "4.00",
+	});
+	await service.saveSettings({ permission: "ask", theme: "light", minBalance: 5 });
+	await prompt(service, id, "threshold");
+	assert.equal(requests.length, 1);
+	assert.ok(checks() >= 3);
+	assert.equal((await service.usageStats()).totals.tokens, 507);
+});
+
+test("a balance change between summary requests stops the split and keeps its first receipt", { timeout: 45000 }, async t => {
+	const { service, requests, id, checks } = await setup(t, 11, { balance: n => n === 1 ? "6.00" : "4.00" });
+	await prompt(service, id, "first");
+	await prompt(service, id, "second");
+	await service.saveSettings({ permission: "ask", theme: "light", minBalance: 5 });
+	await assert.rejects(service.command({ type: "compact" }, id), /已到底线/);
+	assert.equal(checks(), 2);
+	assert.equal(requests.length, 3);
+	assert.equal((await service.usageStats()).totals.tokens, 54);
+});
+
+test("successful automatic compaction records one separate receipt and no extra reply", { timeout: 45000 }, async t => {
+	const { service, requests, id } = await setup(t, 500, { auto: true });
+	await prompt(service, id, "threshold");
+	assert.equal(requests.length, 2);
+	const totals = (await service.usageStats()).totals;
+	assert.equal(totals.tokens, 1014);
+	assert.equal(totals.messages, 1);
 });

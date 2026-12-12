@@ -436,12 +436,17 @@ export function useDesktop(api: DesktopAPI) {
 		}
 	};
 	const command = async (value: Command) => {
+		const owner = activeId.current;
 		setError("");
 		try {
-			await api.command(value, activeId.current);
+			await api.command(value, owner);
 			await refresh();
 		} catch (cause) {
-			fail(cause);
+			if (owner !== activeId.current) return;
+			const message = (cause instanceof Error ? cause.message : String(cause)).replace(/^Error invoking remote method .*?: Error: /, "");
+			// A cancelled manual summary reports the same reason as a warning and an RPC rejection.
+			if (value.type === "compact") setNotice(current => current === message ? "" : current);
+			fail(message);
 		}
 	};
 	const send = async (value: Prompt, input?: ComposerDraft, delivery?: Prompt["streamingBehavior"]) => {

@@ -17,6 +17,12 @@
 
 外部 Codex／Claude Code／Kimi Code 使用用户本机安装的官方 CLI。Claude SDK core 被单独打包为约 950 KiB 的 helper；其可选平台 CLI 不进入应用资源。锁文件包含 SDK 的 peer/optional 解析记录，不包含实际依赖目录或原生二进制。许可保留在 NOTICE 与 runtime/licenses；升级 SDK 或原生协议时需同步验证握手、审批 hook、取消和连续会话。
 
+## 摘要计费兼容性
+
+Pi 1.5.2 的内置摘要调用独立于普通对话请求。桌面扩展通过 `session_before_compact` 和 `session_before_tree` 调用上游 `compact` 与 `generateBranchSummary`，在每次模型请求前检查额度、返回后单独写入用量。扩展上下文声明为只读视图，当前运行时实际提供原生 `SessionManager.appendUsage`。若缺少该方法则取消摘要，避免发起无法记账的请求。
+
+升级时请复核该能力、扩展取消语义、摘要分段及重试行为，并运行 `test/auxiliary-rpc.test.ts` 与打包版验收。新旧版本的会话统计都应只计入每份回执一次。
+
 ## 安装与构建
 
 开发环境需要 Node.js 22.19.0 或更新版本、npm、Git 和 C 编译器。依赖生命周期脚本默认跳过；构建所需的原生 PTY helper 由本仓库的显式构建步骤编译。

@@ -190,6 +190,12 @@ test("the minimum-balance guard blocks input and stops turns once the balance re
 		assert.deepEqual(await run("input"), { action: "handled" });
 		assert.ok(notices.some((notice) => notice.includes("底线")));
 
+		// Losing the balance endpoint cannot clear a known low balance.
+		server.set(503, "down");
+		assert.deepEqual(await run("input"), { action: "handled" });
+		assert.match(notices.at(-1)!, /无法确认/);
+		for (const handler of handlers.get("cache_warming_decision") ?? [])
+			assert.deepEqual(await handler({ action: "warm", warmCost: 0.0001 }, ctx), { action: "stop" });
 		server.set(200, deepseekBody("10"));
 		assert.deepEqual(await run("input"), { action: "continue" });
 		server.set(200, deepseekBody("5"));
@@ -217,7 +223,7 @@ test("the minimum-balance guard blocks input and stops turns once the balance re
 		delete process.env.PI_DESKTOP_GRAIL_REVIEW;
 		handlers.clear();
 
-		// A failed lookup never blocks work.
+		// An explicit floor requires a usable balance, even for a new worker.
 		const fresh = new Map<string, Handler[]>();
 		permissions({
 			registerTool() {},
@@ -234,11 +240,15 @@ test("the minimum-balance guard blocks input and stops turns once the balance re
 			const value = await handler({ type: "input", text: "hi", source: "interactive" }, ctx);
 			if (value !== undefined) result = value;
 		}
-		assert.deepEqual(result, { action: "continue" });
-		// The failure is cached, so the next message does not wait on the provider again.
+		assert.deepEqual(result, { action: "handled" });
 		const afterFailure = server.requests.length;
-		for (const handler of fresh.get("input") ?? []) await handler({ type: "input", text: "again", source: "interactive" }, ctx);
-		assert.equal(server.requests.length, afterFailure);
+		server.set(200, deepseekBody("10"));
+		for (const handler of fresh.get("input") ?? []) {
+			const value = await handler({ type: "input", text: "again", source: "interactive" }, ctx);
+			if (value !== undefined) result = value;
+		}
+		assert.equal(server.requests.length, afterFailure + 1);
+		assert.deepEqual(result, { action: "continue" });
 	} finally {
 		Date.now = realNow;
 		for (const [key, name] of [

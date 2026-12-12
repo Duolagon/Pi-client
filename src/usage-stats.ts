@@ -6,6 +6,7 @@
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { createInterface } from "node:readline";
+import { BRANCH_USAGE, SUMMARY_USAGE } from "./model-usage.ts";
 import type { UsageBucket, UsageStatsReport } from "./shared.ts";
 
 /** One usage sample, keyed for de-duplication across forked copies. */
@@ -59,7 +60,9 @@ export function usageRecordFromLine(line: string): UsageRecord | undefined {
 	// Pi bills summaries and cache refreshes separately. Other usage entries and
 	// tool receipts may mirror child-session messages already counted elsewhere.
 	const cacheWarm = record.type === "usage" && record.kind === "cache_warm";
-	const standalone = record.type === "compaction" || record.type === "branch_summary" || cacheWarm;
+	const summary = record.type === "usage" && record.kind === SUMMARY_USAGE;
+	const branch = record.type === "usage" && record.kind === BRANCH_USAGE;
+	const standalone = record.type === "compaction" || record.type === "branch_summary" || cacheWarm || summary || branch;
 	const source = standalone ? record : record.type === "message" ? record.message : undefined;
 	if (!source || typeof source !== "object") return undefined;
 	const message = source as {
@@ -86,7 +89,7 @@ export function usageRecordFromLine(line: string): UsageRecord | undefined {
 	const cacheWrite = count(usage.cacheWrite);
 	if (!input && !output && !cacheRead && !cacheWrite && !cost) return undefined;
 	if (standalone) {
-		const label = cacheWarm ? "缓存预热" : record.type === "compaction" ? "上下文压缩" : "分支摘要";
+		const label = cacheWarm ? "缓存预热" : summary || record.type === "compaction" ? "上下文压缩" : "分支摘要";
 		const key = `${record.type}|${text(record.id, 100) ?? ""}|${at}`;
 		const model = `${text(message.provider) ?? "Pi"}/${text(message.model) ?? label}`;
 		return { key, day: localDay(at), model, input, output, cacheRead, cacheWrite, cost, samples: 0 };
