@@ -326,7 +326,26 @@ article.cl-msg-ai[data-ww-spotlight="true"] {
 	}
 }
 
+.cc-review-disclosure {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	flex-wrap: wrap;
+	gap: 4px 10px;
+	font-size: var(--fs-sm);
+	color: var(--cl-2);
+}
+.cc-review-disclosure span, .cc-ww-usage {
+	overflow-wrap: anywhere;
+}
+.cc-review-disclosure button {
+	color: inherit;
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
 .cc-werewolf-popover {
+	max-height: calc(100dvh - 60px);
+	overflow: auto;
 	position: absolute;
 	top: calc(100% + 8px);
 	right: 0;

@@ -270,7 +270,7 @@ export function scoreTurn(
 		return result("problem", "有检查未通过", "展开查看失败命令和工具记录");
 	if (!signals.edited) return result("none", "", "本轮无代码改动");
 	if (verifyPassed && !checks.some((check) => check.status === "pending"))
-		return result("verified", "检查通过", "这些检查在本轮最后一次编辑后完成");
+		return result("verified", `${checks.filter((check) => check.status === "passed").length} 项命令检查通过`, "这些检查在本轮最后一次编辑后完成");
 	if (checks.some((check) => check.status === "stale"))
 		return result("unverified", "改动后待验证", "最近的成功检查早于本轮最后一次编辑");
 	if (checks.some((check) => check.shellId && check.status === "pending"))

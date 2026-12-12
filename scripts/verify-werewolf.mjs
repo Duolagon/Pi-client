@@ -98,7 +98,7 @@ export async function verifyWerewolf(executable, screenshot, inspect = false) {
 		};
 		assert.equal((await page.evaluate((id) => window.pi.werewolf.state(id), conversationId)).enabled, true);
 		await page.getByRole("button", { name: "更多工具", exact: true }).click();
-		await page.getByRole("menuitem", { name: "停用狼人核验", exact: true }).click();
+		await page.getByRole("menuitem", { name: "停用自动核验", exact: true }).click();
 		await waitFor(() => page.evaluate(async (id) => !(await window.pi.werewolf.state(id)).enabled, conversationId), "werewolf opt-out");
 		await page.reload();
 		assert.equal((await page.evaluate((id) => window.pi.werewolf.state(id), conversationId)).enabled, false);
@@ -106,16 +106,16 @@ export async function verifyWerewolf(executable, screenshot, inspect = false) {
 		await page.locator("article.cl-msg-ai").getByText("旧轮已记录。", { exact: true }).waitFor();
 		await waitFor(() => page.evaluate(async () => !(await window.pi.snapshot()).state?.isStreaming), "the unsupervised reply to finish");
 		await page.getByRole("button", { name: "更多工具", exact: true }).click();
-		await page.getByRole("menuitem", { name: "启用狼人核验", exact: true }).click();
+		await page.getByRole("menuitem", { name: "启用自动核验", exact: true }).click();
 		await waitFor(() => page.evaluate(async (id) => (await window.pi.werewolf.state(id)).enabled, conversationId), "werewolf opt-in");
 		await submit(requirement);
 		const currentReply = page.locator("article.cl-msg-ai").filter({ hasText: falseReply });
-		await currentReply.getByRole("button", { name: "核验中", exact: true }).waitFor();
+		await currentReply.getByRole("button", { name: "声明核验中", exact: true }).waitFor();
 		releaseReview();
 		await waitFor(() => page.evaluate(async (id) => (await window.pi.werewolf.state(id)).reviews.some((review) => review.status !== "pending"), conversationId), "the werewolf result");
-		const verdict = currentReply.getByRole("button", { name: /狼人 · 与证据矛盾/ });
+		const verdict = currentReply.getByRole("button", { name: /声明与证据矛盾/ });
 		await verdict.click();
-		const dialog = page.getByRole("dialog", { name: "狼人核验", exact: true });
+		const dialog = page.getByRole("dialog", { name: "自动核验报告", exact: true });
 		await dialog.getByText(falseReply, { exact: true }).waitFor();
 		await dialog.getByText("幻觉率", { exact: true }).waitFor();
 		await dialog.getByText("声明核验覆盖率", { exact: true }).waitFor();
@@ -134,7 +134,7 @@ export async function verifyWerewolf(executable, screenshot, inspect = false) {
 
 		await page.reload();
 		await verdict.waitFor();
-		assert.equal(await page.locator("article.cl-msg-ai").filter({ hasText: "旧轮已记录。" }).getByRole("button", { name: /狼人/ }).count(), 0);
+		assert.equal(await page.locator("article.cl-msg-ai").filter({ hasText: "旧轮已记录。" }).getByRole("button", { name: /声明与证据矛盾/ }).count(), 0);
 		assert.deepEqual(pageErrors, []);
 		if (inspect && process.stdin.isTTY) {
 			await verdict.click();

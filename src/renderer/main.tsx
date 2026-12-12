@@ -521,11 +521,14 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		setActiveWerewolfReportId(undefined);
 		setWerewolfExpandAll(false);
 	}, [activeConversationId]);
-	const werewolfToggleLabel = werewolf?.enabled ? "停用狼人核验" : "启用狼人核验";
+	const reviewRoute = snapshot?.settings.modelRouting?.review;
+	const reviewModel = reviewRoute && snapshot?.models.some((item) => item.provider === reviewRoute.provider && item.id === reviewRoute.id)
+		? reviewRoute.id : snapshot?.state?.model?.id;
+	const werewolfToggleLabel = werewolf?.enabled ? "停用自动核验" : "启用自动核验";
 	const werewolfHelp = "在有 Git 检查点的回复结束后独立核对关键承诺，会额外调用核验模型。";
 	const changeWerewolf = () => {
 		void toggleWerewolf().then((next) => {
-			if (next) setFlash(next.enabled ? "已为当前会话启用狼人核验" : "已为当前会话停用狼人核验");
+			if (next) setFlash(next.enabled ? "已为当前会话启用自动核验" : "已为当前会话停用自动核验");
 		}).catch(app.fail);
 	};
 	const confrontWerewolfPrompt = (promptText: string) => {
@@ -2495,6 +2498,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 						</div>
 						{snapshot.active && api.werewolf && (
 							<WerewolfRadarControl
+								model={reviewModel}
 								state={werewolf}
 								toggling={togglingWerewolf}
 								disabled={changing}
@@ -3095,6 +3099,12 @@ function Desktop({ api }: { api: DesktopAPI }) {
 													{snapshot.state?.model?.id && <span>({snapshot.state.model.name || snapshot.state.model.id})</span>}
 												</div>
 											)}
+											{snapshot.active && snapshot.models.length > 0 && werewolf?.enabled && (
+												<div className="cc-review-disclosure">
+													<span>自动核验可能额外调用模型{reviewModel && ` · ${reviewModel}`}</span>
+													<button type="button" disabled={togglingWerewolf} onClick={changeWerewolf}>关闭自动核验</button>
+												</div>
+											)}
 											{snapshot.active && snapshot.models.length ? (
 												<div className="cc-starter-grid">
 													<button
@@ -3552,6 +3562,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 										{grailText.start}
 									</button>
 								)}
+								{!grail?.running && !blocked && grail?.hasDiff && !grail.readinessReason && <small className="subtle-note">可选 · 可能产生模型费用</small>}
 								{!grail?.running && !blocked && grail?.readinessReason && <small className="subtle-note">{grail.readinessReason}</small>}
 								{grail?.running && (
 									<button type="button" className="cc-mini-btn" onClick={cancelGrail}>

@@ -16,14 +16,14 @@ import {
 import "./werewolf.css";
 
 const REVIEW_LABELS = {
-	pending: "核验中",
-	verified: "好人 · 局部核实",
-	contradicted: "狼人 · 与证据矛盾",
-	unverified: "待核验",
+	pending: "声明核验中",
+	verified: "部分声明已核实",
+	contradicted: "声明与证据矛盾",
+	unverified: "声明待核验",
 } satisfies Record<WerewolfReview["status"], string>;
 
 const HERO_SUBTITLES = {
-	pending: "预言家正在隔离快照中比对承诺原话、回执与可执行探针…",
+	pending: "正在隔离快照中比对承诺原话、回执与可执行探针…",
 	verified: "所有已检验的客观承诺均与实测快照及命令回执吻合，未发现伪造结论。",
 	contradicted: "独立沙箱探针或宿主回执推翻了回复中的事实声明，请审阅下方破绽证据。",
 	unverified: "部分声明暂缺可直接绑定的确定性探针，或属于待补充的验收项。",
@@ -65,7 +65,7 @@ export function WerewolfBadge({ review, onOpen }: { review: WerewolfReview; onOp
 		return (
 			<button type="button" className="cc-werewolf-badge pending" aria-haspopup="dialog" onClick={onOpen}>
 				<ReviewIcon status="pending" size={13} />
-				<span>核验中</span>
+				<span>声明核验中</span>
 			</button>
 		);
 	}
@@ -74,7 +74,7 @@ export function WerewolfBadge({ review, onOpen }: { review: WerewolfReview; onOp
 			type="button"
 			className={`cc-werewolf-badge ${review.status}`}
 			aria-haspopup="dialog"
-			title={`${REVIEW_LABELS[review.status]} · 点击打开独立证据审判庭`}
+			title={`${REVIEW_LABELS[review.status]} · 查看核验证据`}
 			onClick={onOpen}
 		>
 			<ReviewIcon status={review.status} size={13} />
@@ -130,6 +130,7 @@ export function WerewolfCalloutStrip({
 
 /** Topbar Night-Watch radar pill & interactive session dossier popover. */
 export function WerewolfRadarControl({
+	model,
 	state,
 	toggling,
 	disabled = false,
@@ -137,6 +138,7 @@ export function WerewolfRadarControl({
 	onJumpToReview,
 	onOpenReview,
 }: {
+	model?: string;
 	state?: WerewolfState;
 	toggling: boolean;
 	disabled?: boolean;
@@ -182,18 +184,18 @@ export function WerewolfRadarControl({
 			<button
 				type="button"
 				className={`cc-top-btn cc-werewolf-radar-btn tone-${tone} ${open ? "active" : ""}`.trim()}
-				aria-label="预言家守夜台"
+				aria-label="自动核验"
 				aria-expanded={open}
 				aria-haspopup="dialog"
 				disabled={disabled}
 				title={
 					!state.enabled
-						? "独立证据核验已停用（点击打开守夜台）"
+						? "独立证据核验已停用（点击查看设置）"
 						: summary.pendingCount > 0
 							? `正在后台核验 ${summary.pendingCount} 条回复…`
 							: summary.wolfTurns > 0
-								? `本会话揪出 ${summary.wolfTurns} 轮矛盾破绽 · 点击查看守夜台`
-								: "预言家守夜开启中 · 自动查验每轮代码承诺"
+								? `本会话有 ${summary.wolfTurns} 轮声明与证据矛盾 · 查看核验记录`
+								: "自动核验已开启 · 可能额外调用模型"
 				}
 				onClick={() => setOpen((v) => !v)}
 			>
@@ -207,7 +209,7 @@ export function WerewolfRadarControl({
 					<MoonWatchIcon size={14} />
 				)}
 				<span className="cc-ww-radar-label">
-					{!state.enabled ? "未守夜" : tone === "pending" ? "夜查中" : "守夜"}
+					{!state.enabled ? "核验已关" : tone === "pending" ? "核验中" : "自动核验"}
 				</span>
 				{state.enabled && (summary.wolfTurns > 0 || summary.villagerTurns > 0 || summary.pendingCount > 0) && (
 					<em className={`cc-top-count ${summary.wolfTurns > 0 ? "danger" : summary.pendingCount > 0 ? "warn" : "ok"}`.trim()}>
@@ -217,12 +219,12 @@ export function WerewolfRadarControl({
 			</button>
 			<SurfacePresence show={open} direction="down">
 				{(popRef) => (
-					<div ref={popRef} className="cc-werewolf-popover" role="dialog" aria-label="预言家守夜台面板">
+					<div ref={popRef} className="cc-werewolf-popover" role="dialog" aria-label="自动核验面板">
 						<div className="cc-ww-pop-head">
 							<div className="cc-ww-pop-title">
 								<MoonWatchIcon size={15} />
 								<div>
-									<strong>预言家守夜台</strong>
+									<strong>自动核验</strong>
 									<small>{state.enabled ? "自动在检查点回复后独立取证" : "当前会话已暂停自动取证"}</small>
 								</div>
 							</div>
@@ -239,13 +241,14 @@ export function WerewolfRadarControl({
 							</button>
 						</div>
 
+						<small className="cc-ww-usage">开启后，受信任项目中带 Git 检查点的回复可能额外调用 {model || "当前模型"}，产生模型费用。</small>
 						<div className="cc-ww-pop-stats">
 							<div className="cc-ww-stat-box crimson">
-								<span>识破破绽</span>
+								<span>声明矛盾</span>
 								<strong>{summary.wolfTurns} 轮</strong>
 							</div>
 							<div className="cc-ww-stat-box emerald">
-								<span>金水通过</span>
+								<span>已核实</span>
 								<strong>{summary.villagerTurns} 轮</strong>
 							</div>
 							<div className="cc-ww-stat-box indigo">
@@ -304,8 +307,8 @@ export function WerewolfRadarControl({
 						) : (
 							<p className="cc-ww-pop-empty">
 								{state.enabled
-									? "尚无查验记录。当模型产生带代码检查点的回复后，预言家将自动在隔离快照中取证核实。"
-									: "开启右上角开关后，预言家将在每轮代码修改后独立抽检事实承诺。"}
+									? "尚无查验记录。当模型产生带代码检查点的回复后，系统将自动在隔离快照中取证核实。"
+									: "开启右上角开关后，系统将在每轮代码修改后独立抽检事实承诺。"}
 							</p>
 						)}
 					</div>
@@ -522,7 +525,7 @@ export function WerewolfReportDialog({
 	const actionableCount = counts.contradicted + counts.gap;
 
 	return (
-		<Modal title="狼人核验" close={close} wide className="cc-werewolf-modal">
+		<Modal title="自动核验报告" close={close} wide className="cc-werewolf-modal">
 			<div className="simple-dialog cc-werewolf-report">
 				{/* 1. Identity Tarot Reveal Hero */}
 				<div className={`cc-werewolf-hero status-${review.status}`}>

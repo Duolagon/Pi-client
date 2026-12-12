@@ -73,6 +73,7 @@ DeepSeek 默认使用 `deepseek-flash`，并提供 `deepseek-v4-pro`；模型与
 - 工具清单、工具与细粒度权限管理弹窗：支持全局／项目／会话作用域启停、恢复继承以及 `allow / ask / deny` 规则增删。
 - MCP 服务器管理（`/mcp`）：读写用户 `~/.pi/agent/mcp.json` 与项目 `.pi/mcp.json`，支持 stdio/HTTP 增删、启停和描述；保存后重启当前项目会话，已启用的 HTTP 服务器可从管理面板打开 OAuth 登录终端，凭据由 Pi 保存。
 - 项目信任：打开含 `.pi/settings.json`、`.pi/mcp.json`、`.pi/agents`、`.claude/agents`、`.pi/extensions`、`.pi/skills`、`.pi/prompts`、`.pi/SYSTEM.md` 或祖先 `.agents/skills` 的项目时显示信任横幅与资源清单；未信任时不加载这些项目配置，信任后重启会话生效，顶栏可随时更改。`跳过确认（危险）` 模式有常驻风险提示。
+- 自动核验默认启用，受信任项目中带 Git 检查点的回复可能额外调用模型。可在新会话首页或顶栏关闭。回复下方分别显示命令检查结果和回复声明核验状态，质量鉴定由用户另行发起。
 - 模型主动 `Agent` 委派、前台等待／后台结果回传、只读 Explore／Plan 与 Worktree 编码子任务；后台任务与 Worktree 弹窗支持查看详情、子任务审批、停止、快进合并与安全清理。新建外部任务和方案对比会读取所选执行器的模型清单，每个候选只显示对应模型支持的思考强度。模型未公布强度时可使用执行器默认值。
 - 「任务与子 Agent」默认列出当前会话的任务。切换到「全部会话」可查看其他会话和独立任务。未提交的任务指令和选项按来源会话暂存，关闭任务窗口后可恢复，重载客户端后清除。手动启动 Pi 任务会创建独立会话并切换到全部列表。只读和计划模式下使用共享目录，并保留任务的只读限制。「停止全部后台任务」仅在当前会话视图提供，覆盖该会话的后台子任务及运行中的监控。清单暂停时停止显示倒计时，估时不全时单列待估项。
 - 自定义 Agent（`/agents`）：兼容读取 `.claude/agents` 与 `.pi/agents`（项目级需项目信任），支持名称、描述、提示词、工具白名单 / `disallowedTools`、模型/别名（`sonnet`/`opus`/`haiku`/`inherit`）、思考强度（`effort`/`thinkingLevel`）、`permissionMode`（含 `dontAsk`）、`maxTurns`、预加载 `skills`、`memory`（`agent-memory`）、`isolation`/`background` 与作用域 `hooks`；`Agent` 工具可按名称委派，支持 `fork: true` 继承父会话上下文快照，只读定义自动共享、可写定义默认 Worktree。
