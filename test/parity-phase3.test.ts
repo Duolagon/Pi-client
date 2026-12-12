@@ -362,7 +362,9 @@ test("DesktopService and IPC expose plan files, context report, hooks, skills, b
 
 		// /btw works without mutating main conversation transcript
 		const beforeCount = (await service.snapshot()).messages.length;
-		const btwRes = await invoke<BtwResult>("pi:btw", "What does seed.txt contain?");
+		assert.throws(() => invoke("pi:btw", "missing target"), /标识符/);
+		assert.throws(() => invoke("pi:btw", "invalid target", "../other"), /标识符/);
+		const btwRes = await invoke<BtwResult>("pi:btw", "What does seed.txt contain?", snap.active!.id);
 		assert.ok(btwRes.answer.length > 0);
 		assert.equal((await service.snapshot()).messages.length, beforeCount);
 	} finally {

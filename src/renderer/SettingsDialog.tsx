@@ -1356,7 +1356,7 @@ export function SettingsDialog({
 								disabled={pending || busy}
 								onChange={(event) => setMaxCostText(event.target.value)}
 							/>
-							<small>按模型返回的用量和价格累计，包含子 Agent。达到上限后当前回合停止，之后的消息不再发送。服务商没有提供价格时无法统计，可改用下面的余额底线。</small>
+							<small>按模型返回的用量和价格累计，包含子 Agent、狼人核验、圣杯鉴定、侧问和提交说明。达到上限后停止后续请求。已发出的请求可能使总额超限，缺少价格时无法计费。</small>
 						</label>
 						<label className="field-label">
 							账户余额底线（可选）
@@ -1370,7 +1370,7 @@ export function SettingsDialog({
 								disabled={pending || busy}
 								onChange={(event) => setMinBalanceText(event.target.value)}
 							/>
-							<small>适用于 DeepSeek、OpenRouter（需给 Key 设额度）、Kimi 和硅基流动的官方地址。发送前和每轮结束后查询服务商余额，降到底线时停止。金额按服务商的结算币种计算（DeepSeek 一般为人民币）。服务商更新余额有延迟，属于事后止损；查询失败时不会拦截。</small>
+							<small>适用于 DeepSeek、OpenRouter（需给 Key 设额度）、Kimi 和硅基流动的官方地址。主对话、独立评审、侧问和提交说明都会检查余额。按服务商结算币种计算（DeepSeek 一般为人民币）。余额更新可能延迟，查询失败后 30 秒内不拦截，无法保证严格限额。</small>
 						</label>
 						<label className="live-setting-toggle">
 							<input

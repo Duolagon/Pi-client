@@ -214,7 +214,7 @@ const api: DesktopAPI = {
 	deleteMemoryRule: (relativePath, id) => ipcRenderer.invoke("pi:workspace:delete-memory-rule", relativePath, id),
 	readPlan: (conversationId) => ipcRenderer.invoke("pi:plan:read", conversationId),
 	writePlan: (content, conversationId) => ipcRenderer.invoke("pi:plan:write", content, conversationId),
-	btw: (question) => ipcRenderer.invoke("pi:btw", question),
+	btw: (question, conversationId) => ipcRenderer.invoke("pi:btw", question, conversationId),
 	checkPreview: (url, mobile) => ipcRenderer.invoke("pi:preview:check", url, mobile),
 	probePreview: (url) => ipcRenderer.invoke("pi:preview:probe", url),
 	defaultPreviewUrl: (conversationId) => ipcRenderer.invoke("pi:preview:default", conversationId),
@@ -237,6 +237,7 @@ const api: DesktopAPI = {
 	exportConversation: () => ipcRenderer.invoke("pi:export"),
 	searchConversations: (query) => ipcRenderer.invoke("pi:session:search-content", query),
 	onMenuAction: (listener) => listen("pi:menu:action", listener),
+	onAuxiliaryCosts: (listener) => listen("pi:auxiliary-costs", listener),
 	onEvent: (listener) => listen("pi:event", listener),
 };
 contextBridge.exposeInMainWorld("pi", api);

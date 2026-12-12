@@ -160,7 +160,8 @@ import { MAX_SUMMARY_FILES, summarizeCheckpoint } from "./external-changes.ts";
 import { DEFAULT_OUTPUT_STYLE, discoverOutputStyles, findOutputStyle, outputStylePromptSection, validOutputStyleName } from "./output-styles.ts";
 import { EDITOR_CHOICES, type EditorChoice } from "./editor-open.ts";
 import { UsageStatsCollector, localDay } from "./usage-stats.ts";
-import { addReviewUsage, readReviewUsage, type ReviewBudget } from "./review-usage.ts";
+import { addReviewUsage, auxiliaryFile, readAuxiliaryLedger, readReviewUsage, ReviewLedger, type AuxiliarySource, type ReviewBudget, type ReviewCharge } from "./review-usage.ts";
+import type { AuxiliaryCosts } from "./shared.ts";
 import { ToolSettingsStore } from "./tool-settings.ts";
 import { evaluatePermission, validatePermissionRule } from "./permission-policy.ts";
 import type { PermissionRule, RuntimePermissionPolicy } from "./permission-types.ts";
@@ -293,6 +294,8 @@ const DEFAULT_GRAIL_TIMEOUT_SEC = 900;
 /** Desktop-side record of a conversation's wishes; stored in <dataDir>/grail, never in the Pi session. */
 interface GrailRecord {
 	version: 1;
+	spentUsd?: number;
+	archivedUsage?: ReviewCharge[];
 	/** Seal times; wish N starts after sealedAt[N - 1]. */
 	sealedAt: number[];
 	baselineId?: string;
@@ -300,6 +303,9 @@ interface GrailRecord {
 }
 interface GrailRun {
 	id: string;
+	budget: ReviewBudget;
+	releaseCost?: () => Promise<void>;
+	model?: string;
 	controller: AbortController;
 	step: GrailStep;
 	startedAt: number;
@@ -422,6 +428,7 @@ const SESSION_END_HOOK_WAIT_MS = 60000;
 type FlushMode = "auto" | "settled" | "startup" | "now";
 export interface ServiceOptions {
 	dataDir: string;
+	onAuxiliaryCosts?: (event: { conversationId: string; costs: AuxiliaryCosts }) => void;
 	tracing?: PiTracing;
 	runtimeDir?: string;
 	executable: string;
@@ -904,7 +911,7 @@ export class DesktopService {
 				if (this.store.settings.maxCostUsd && executor !== "claude")
 					throw new Error("此外部执行器无法执行其账号的美元费用上限。");
 			},
-			reserveBudget: (task) => this.reserveChildCost(task.parentConversationId, task.id),
+			reserveBudget: (task) => this.reserveModelCost(task.parentConversationId, task.id),
 			flushNotifications: (owner) => { void this.flushNotifications(owner, "auto"); },
 			onActivityChange: () => { void this.scheduleTasks(); },
 		});
@@ -1014,38 +1021,53 @@ export class DesktopService {
 		return result;
 	}
 
+	private async independentSpend(owner: string, includeChildren: boolean): Promise<number> {
+		const [grail, wolf, extra] = await Promise.all([
+			this.readGrail(owner), this.werewolf.state(owner), this.auxiliaryCosts(owner, includeChildren),
+		]);
+		return new ReviewLedger(grail.verdicts, grail).spentUsd + (wolf.spentUsd ?? 0) + extra.btw + extra.commit + (extra.delegated ?? 0);
+	}
+
 	/** The root's Pi session already includes usage from subagents that reported back. */
-	private rootCostLimit(owner: string): number {
+	private async rootCostLimit(owner: string, exclude?: string): Promise<number> {
 		const cap = this.store.settings.maxCostUsd ?? 0;
-		const reserved = [...this.costReservations.values()]
-			.filter((reservation) => reservation.owner === owner)
-			.reduce((sum, reservation) => sum + reservation.amount, 0);
+		if (!cap) return 0;
+		const independent = await this.independentSpend(owner, true);
+		let reserved = 0;
+		for (const [id, reservation] of this.costReservations)
+			if (id !== exclude && reservation.owner === owner) reserved += reservation.amount;
 		let undelivered = 0;
 		for (const task of this.store.tasks) {
-			if (!task.parentConversationId || this.rootConversationId(task.conversationId) !== owner) continue;
+			if (!task.parentConversationId || this.rootConversationId(task.conversationId, false) !== owner) continue;
 			undelivered += task.priorSilentCostUsd ?? 0;
 			for (const previous of task.undelivered ?? []) undelivered += finiteCount(previous.stats?.cost);
 			if (task.runInBackground && !this.costReservations.has(task.id) &&
 				!["queued", "running", "waiting_for_input"].includes(task.status) && task.notifiedTurn !== task.turn)
 				undelivered += finiteCount(task.stats?.cost);
 		}
-		return Math.max(0, cap - reserved - undelivered - this.external.measuredCostUsd(owner));
+		return Math.max(0, cap - independent - reserved - undelivered - this.external.measuredCostUsd(owner));
 	}
 
 	private async refreshRootCostLimit(owner: string): Promise<void> {
 		const file = this.runtimes.get(owner)?.costLimitFile;
-		if (file) await this.atomicFile(file, String(this.rootCostLimit(owner)));
+		if (file) await this.atomicFile(file, String(await this.rootCostLimit(owner)));
 	}
 
-	private reserveChildCost(parent: string, taskId: string): Promise<{ maxBudgetUsd: number; release(): Promise<void> } | undefined> {
+	private async availableModelCost(owner: string, exclude?: string): Promise<number> {
+		const root = this.runtimes.get(owner) ?? await this.ensureRuntime(this.conversation(owner));
+		const stats = await this.requireAgent(root).request<SessionStats>({ type: "get_session_stats" });
+		if (!Number.isFinite(stats.cost)) throw new Error("无法读取会话费用，已停止本次请求。");
+		const remaining = await this.rootCostLimit(owner, exclude) - finiteCount(stats.cost);
+		if (remaining <= 1e-12) throw new Error("会话的费用额度已用完或被运行中的任务预留。");
+		return remaining;
+	}
+
+	private reserveModelCost(parent: string, taskId: string, independent = false): Promise<{ maxBudgetUsd: number; release(): Promise<void> } | undefined> {
 		if (!this.store.settings.maxCostUsd) return Promise.resolve(undefined);
-		const owner = this.rootConversationId(parent);
+		const owner = this.rootConversationId(parent, false);
 		return this.serializeCost(async () => {
 			if (!this.store.settings.maxCostUsd) return undefined;
-			const root = this.runtimes.get(owner) ?? await this.ensureRuntime(this.conversation(owner));
-			const spent = finiteCount((await this.requireAgent(root).request<SessionStats>({ type: "get_session_stats" })).cost);
-			const remaining = this.rootCostLimit(owner) - spent;
-			if (remaining <= 0) throw new Error("父会话的费用额度已用完或被运行中的任务预留。");
+			const remaining = await this.availableModelCost(owner);
 			const usedSlots = [...this.costReservations.values()].filter((reservation) => reservation.owner === owner).length;
 			const slots = Math.max(2, (this.options.maxConcurrentTasks ?? 4) + 1 - usedSlots);
 			const amount = remaining / slots;
@@ -1053,12 +1075,125 @@ export class DesktopService {
 			this.costReservations.set(taskId, reservation);
 			try { await this.refreshRootCostLimit(owner); }
 			catch (error) { this.costReservations.delete(taskId); throw error; }
-			return { maxBudgetUsd: amount, release: () => this.serializeCost(async () => {
+			// A fair concurrency reserve must not discard a complete reply within the actual session limit.
+			return { maxBudgetUsd: independent ? remaining : amount, release: () => this.serializeCost(async () => {
 				if (this.costReservations.get(taskId) !== reservation) return;
 				this.costReservations.delete(taskId);
 				await this.refreshRootCostLimit(owner);
 			}) };
 		});
+	}
+
+	private auxiliaryRuns = new Map<string, { conversationId: string; controller: AbortController; finished: Promise<void> }>();
+	private childIndependentSpend = new Map<string, Promise<number>>();
+
+	private delegatedConversations(owner: string) {
+		const descendants = new Set<string>();
+		const children = new Map<string, string[]>();
+		for (const task of this.store.tasks) {
+			const parent = task.parentConversationId;
+			if (!parent) continue;
+			const ids = children.get(parent) ?? [];
+			ids.push(task.conversationId);
+			children.set(parent, ids);
+		}
+		const pending = [owner];
+		for (const parent of pending) {
+			for (const child of children.get(parent) ?? []) {
+				if (child === owner || descendants.has(child)) continue;
+				descendants.add(child);
+				pending.push(child);
+			}
+		}
+		return descendants;
+	}
+
+	private async auxiliaryCosts(id: string, includeChildren = true): Promise<AuxiliaryCosts> {
+		const [btw, commit] = await Promise.all([
+			readAuxiliaryLedger(this.options.dataDir, id, "btw"), readAuxiliaryLedger(this.options.dataDir, id, "commit"),
+		]);
+		const costs: AuxiliaryCosts = { btw: btw.spentUsd, commit: commit.spentUsd };
+		if (!includeChildren) return costs;
+		for (const child of this.delegatedConversations(id)) {
+			let pending = this.childIndependentSpend.get(child);
+			if (!pending) {
+				pending = this.independentSpend(child, false);
+				this.childIndependentSpend.set(child, pending);
+				void pending.catch(() => {
+					if (this.childIndependentSpend.get(child) === pending) this.childIndependentSpend.delete(child);
+				});
+			}
+			const spent = await pending;
+			if (spent) costs.delegated = (costs.delegated ?? 0) + spent;
+		}
+		return costs;
+	}
+
+	/** Re-read the current setting on settlement, including a cap enabled during a request. */
+	private async reserveIndependentCost(conversationId: string) {
+		const id = randomUUID();
+		const owner = this.rootConversationId(conversationId, false);
+		const reservation = await this.reserveModelCost(conversationId, id, true);
+		return {
+			maxBudgetUsd: reservation?.maxBudgetUsd,
+			refresh: (spent: number) => !this.store.settings.maxCostUsd ? Promise.resolve(Infinity) : this.serializeCost(async () => {
+				if (!this.store.settings.maxCostUsd) return Infinity;
+				const held = this.costReservations.get(id);
+				if (held && held.amount < spent) {
+					held.amount = spent;
+					await this.refreshRootCostLimit(owner);
+				}
+				return this.availableModelCost(owner, id);
+			}),
+			release: async () => {
+				this.childIndependentSpend.delete(conversationId);
+				if (reservation) await reservation.release();
+				else if (this.store.settings.maxCostUsd) await this.serializeCost(() => this.refreshRootCostLimit(owner));
+				if (owner !== conversationId && this.options.onAuxiliaryCosts && !this.closed)
+					this.options.onAuxiliaryCosts({ conversationId: owner, costs: await this.auxiliaryCosts(owner) });
+			},
+		};
+	}
+
+	private async beginAuxiliaryCharge(conversationId: string, source: AuxiliarySource, model: { provider: string; id: string }) {
+		if (this.closed) throw new Error("桌面服务已关闭。");
+		this.conversation(conversationId);
+		const id = randomUUID();
+		const controller = new AbortController();
+		let resolve!: () => void;
+		const finished = new Promise<void>(done => { resolve = done; });
+		this.auxiliaryRuns.set(id, { conversationId, controller, finished });
+		const clear = () => {
+			this.auxiliaryRuns.delete(id);
+			resolve();
+		};
+		const reservation = await this.reserveIndependentCost(conversationId).catch(error => { clear(); throw error; });
+		const budget: ReviewBudget = { spent: 0, max: reservation.maxBudgetUsd ?? Infinity };
+		let finishing: Promise<void> | undefined;
+		const finish = async () => {
+			try {
+				const usage = budget.usage;
+				if (!usage) return;
+				await this.serializeCost(async () => {
+					const ledger = await readAuxiliaryLedger(this.options.dataDir, conversationId, source);
+					ledger.add({ id, at: Date.now(), model: model.provider + "/" + model.id, usage });
+					const file = auxiliaryFile(this.options.dataDir, conversationId, source);
+					await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+					await this.atomicJson(file, { version: 1, spentUsd: ledger.spentUsd, archivedUsage: ledger.archive([]) });
+					if (this.options.onAuxiliaryCosts && !this.closed)
+						this.options.onAuxiliaryCosts({ conversationId, costs: await this.auxiliaryCosts(conversationId) });
+				});
+			} finally {
+				try { await reservation.release(); } finally { clear(); }
+			}
+		};
+		return {
+			signal: controller.signal, maxBudgetUsd: reservation.maxBudgetUsd,
+			add: (message: Extract<Message, { role: "assistant" }>) => {
+				if (!finishing && message.usage) addReviewUsage(budget, message.usage, finiteCount(message.usage.cost?.total));
+			},
+			finish: () => finishing ??= finish(),
+		};
 	}
 
 	private providerAuthenticated(provider: Provider): boolean {
@@ -1948,12 +2083,17 @@ export class DesktopService {
 			const report = await this.usage.collect(files, input, [...this.external.usageRecords(), ...reviews.records]);
 			const today = localDay(report.generatedAt);
 			const costs = { grail: 0, werewolf: 0, legacy: 0, skipped: reviews.skipped };
+			const auxiliaryCosts: AuxiliaryCosts = { btw: 0, commit: 0 };
 			for (const record of reviews.records) {
 				if (record.day < report.since || record.day > today) continue;
+				if (record.source === "btw" || record.source === "commit") {
+					auxiliaryCosts[record.source] += record.cost;
+					continue;
+				}
 				costs[record.source] += record.cost;
 				if (!record.samples) costs.legacy++;
 			}
-			return { ...report, reviewCosts: costs };
+			return { ...report, reviewCosts: costs, auxiliaryCosts };
 		};
 		if (!canonicalDir) return collect([]);
 		const byId = new Map<string, string>();
@@ -2332,6 +2472,8 @@ export class DesktopService {
 				throw new Error("请先关闭此会话的终端，再移除。");
 			if (this.external.hasActive(id))
 				throw new Error("此会话还有运行中的外部 Agent，请先停止，再移除。");
+			if ([...this.auxiliaryRuns.values()].some(run => run.conversationId === id))
+				throw new Error("此会话仍在处理侧问或生成提交说明，请稍后再移除。");
 			await this.cancelGrail(id);
 			await this.monitors.stopForConversation([id], "user_stop", { includeRoot: true });
 			for (const job of this.remoteJobs.list(id)) await this.remoteJobs.untrack(job.id);
@@ -2341,6 +2483,13 @@ export class DesktopService {
 			await this.werewolf.remove(id, path => this.trashSessionFile(path));
 			this.viewing.delete(id);
 			this.store.conversations = this.store.conversations.filter((item) => item.id !== id);
+			const pending = [...this.auxiliaryRuns.values()].filter(run => run.conversationId === id);
+			for (const run of pending) run.controller.abort();
+			await Promise.all(pending.map(run => run.finished));
+			for (const source of ["btw", "commit"] as const) {
+				await this.trashSessionFile(auxiliaryFile(this.options.dataDir, id, source))
+					.catch(error => this.diagnostic("warn", "auxiliary.trash.failed", id, String(error)));
+			}
 			const sessionFile = conversation.sessionFile;
 			if (sessionFile && !this.store.conversations.some((item) => item.sessionFile === sessionFile)) {
 				await this.trashSessionFile(sessionFile).catch((error) => {
@@ -5168,6 +5317,7 @@ export class DesktopService {
 			? routed : runtime.state?.model;
 		const trusted = this.isProjectTrusted(conversation.project);
 		const replyAnchor = { entryId: reply.id, timestamp: reply.message.timestamp, checkpointId: checkpoint.id };
+		let releaseCost: (() => Promise<void>) | undefined;
 		void this.werewolf.start(conversation.id, replyAnchor,
 			{ requirements, reply: replyText.slice(0, 32000), receipts: receipts.slice(-40), evidence,
 				unchanged: !checkpoint.changes.length && !checkpoint.excludedFiles,
@@ -5181,11 +5331,21 @@ export class DesktopService {
 			async ({ prompt, snapshot, signal, budget }) => {
 				if (!this.isProjectTrusted(conversation.project)) throw new Error("请先信任项目，再自动验收该项目的代码。");
 				if (!model?.provider || !model.id) throw new Error("当前没有可用的核验模型。");
+				releaseCost = await this.reserveReviewCost(conversation.id, budget);
 				return this.grailModelRun(snapshot, model, prompt, budget, Date.now() + 75_000,
 					signal, conversation.id, "werewolf");
 			},
-		).catch((error) => this.diagnostic("warn", "werewolf.review.failed", conversation.id,
+		).finally(() => releaseCost?.()).catch((error) => this.diagnostic("warn", "werewolf.review.failed", conversation.id,
 			error instanceof Error ? error.message : String(error)));
+	}
+
+	/** Local evidence is always available. Only reserve when a reviewer actually needs a model. */
+	private async reserveReviewCost(conversationId: string, budget: ReviewBudget) {
+		const reservation = await this.reserveIndependentCost(conversationId);
+		const cap = budget.max;
+		budget.max = Math.min(cap, reservation.maxBudgetUsd ?? Infinity);
+		budget.refresh = async () => { budget.max = Math.min(cap, await reservation.refresh(budget.spent)); };
+		return reservation.release;
 	}
 
 	subscribeGrail(listener: (event: GrailEvent) => void): () => void {
@@ -5214,6 +5374,8 @@ export class DesktopService {
 				return {
 					version: 1,
 					baselineId: typeof record.baselineId === "string" ? record.baselineId : undefined,
+					spentUsd: record.spentUsd,
+					archivedUsage: record.archivedUsage,
 					sealedAt: record.sealedAt.filter((item): item is number => Number.isFinite(item)),
 					verdicts: record.verdicts.filter((item) => item && typeof item === "object" && typeof item.grade === "string"),
 				};
@@ -5225,10 +5387,15 @@ export class DesktopService {
 		return { version: 1, sealedAt: [], verdicts: [] };
 	}
 
-	private updateGrail<T>(conversationId: string, change: (record: GrailRecord) => T, beforePublish?: () => void): Promise<T> {
+	private updateGrail<T>(conversationId: string, change: (record: GrailRecord, ledger: ReviewLedger) => T, beforePublish?: () => void): Promise<T> {
 		const run = (this.grailWrites.get(conversationId) ?? Promise.resolve()).then(async () => {
 			const record = await this.readGrail(conversationId);
-			const result = change(record);
+			const ledger = new ReviewLedger(record.verdicts, record);
+			const result = change(record, ledger);
+			for (const verdict of record.verdicts) ledger.add(verdict);
+			record.verdicts.splice(0, Math.max(0, record.verdicts.length - 200));
+			record.spentUsd = ledger.spentUsd;
+			record.archivedUsage = ledger.archive(record.verdicts);
 			await mkdir(join(this.options.dataDir, "grail"), { recursive: true, mode: 0o700 });
 			await this.atomicJson(this.grailFile(conversationId), record, beforePublish);
 			return result;
@@ -5318,6 +5485,7 @@ export class DesktopService {
 			wish: scope.wish,
 			running: running && { id: running.id, step: running.step, startedAt: running.startedAt },
 			verdicts: record.verdicts,
+			spentUsd: new ReviewLedger(record.verdicts, record).spentUsd,
 			hasDiff: readiness === "ready",
 			stale,
 			readiness,
@@ -5393,6 +5561,7 @@ export class DesktopService {
 			const startedAt = Date.now();
 			const run: GrailRun = {
 				id: randomUUID(), controller: new AbortController(), step: "diff", startedAt,
+				budget: { spent: 0, max: this.store.settings.grailMaxCost ?? DEFAULT_GRAIL_MAX_COST },
 				deadline: startedAt + (this.store.settings.grailTimeoutSec ?? DEFAULT_GRAIL_TIMEOUT_SEC) * 1000,
 				committing: false,
 				finished: Promise.resolve().then(() => this.finishGrail(conversation, run)),
@@ -5409,13 +5578,14 @@ export class DesktopService {
 			if (!run.committing) run.controller.abort(timeout);
 		}, Math.max(0, run.deadline - Date.now()));
 		let terminal: GrailEvent;
+		let completed: GrailVerdict | undefined;
 		try {
 			const verdict = await this.runGrail(conversation, run);
+			completed = verdict;
 			signal.throwIfAborted();
 			await this.updateGrail(conversation.id, (record) => {
 				verdict.previousGrade = record.verdicts.filter((item) => item.wish === verdict.wish).at(-1)?.grade;
 				record.verdicts.push(verdict);
-				record.verdicts.splice(0, Math.max(0, record.verdicts.length - 200));
 			}, () => {
 				signal.throwIfAborted();
 				if (Date.now() >= run.deadline) throw timeout;
@@ -5425,6 +5595,15 @@ export class DesktopService {
 			terminal = { type: "grail_verdict", conversationId: conversation.id, verdict };
 		} catch (error) {
 			const reason: unknown = signal.aborted ? signal.reason : error;
+			// Cancelling publication must not discard charges already returned by the reviewer.
+			// Queue the accounting-only update behind the aborted write before notifying the UI.
+			const charge = completed ?? (run.budget.usage && {
+				id: run.id, at: Date.now(), model: run.model ?? "unknown/unknown", usage: run.budget.usage,
+			});
+			if (charge && (charge.usage || completed?.costUsd)) {
+				await this.updateGrail(conversation.id, (_record, ledger) => ledger.add(charge))
+					.catch(cause => this.diagnostic("warn", "grail.usage.failed", conversation.id, String(cause)));
+			}
 			terminal = {
 				type: "grail_failed", conversationId: conversation.id, id: run.id,
 				error: reason instanceof Error ? reason.message : String(reason),
@@ -5432,6 +5611,7 @@ export class DesktopService {
 			};
 		} finally {
 			clearTimeout(timer);
+			await run.releaseCost?.().catch(error => this.diagnostic("warn", "grail.budget.failed", conversation.id, String(error)));
 			this.grailRuns.delete(conversation.id);
 		}
 		this.emitGrail(terminal);
@@ -5456,7 +5636,7 @@ export class DesktopService {
 		const signal = run.controller.signal;
 		const settings = this.store.settings;
 		const deadline = run.deadline;
-		const budget: ReviewBudget = { spent: 0, max: settings.grailMaxCost ?? DEFAULT_GRAIL_MAX_COST };
+		const budget = run.budget;
 		const step = (name: GrailStep) => {
 			if (signal.aborted) throw new Error("鉴定已取消。");
 			run.step = name;
@@ -5466,6 +5646,7 @@ export class DesktopService {
 		const { wish, since, checkpoint, reason } = await this.grailWish(conversation, record);
 		const runtime = this.runtimes.get(conversation.id);
 		const model = settings.grailModel ?? runtime?.state?.model ?? settings.defaultModel;
+		if (model) run.model = `${model.provider}/${model.id}`;
 		let requirement: string[] = [];
 		const steps: GrailStepResults = {};
 		let files: GrailVerdict["files"] = [];
@@ -5548,6 +5729,7 @@ export class DesktopService {
 		try {
 			await this.git.materializeBefore(conversation.project, checkpoint.id, before, signal);
 			signal.throwIfAborted();
+			run.releaseCost = await this.reserveReviewCost(conversation.id, budget);
 			const output = await this.grailModelRun(before, model, buildBlindPrompt(requirement), budget, deadline, signal, conversation.id);
 			steps.blind = parseBlindSolution(output);
 		} catch (error) {
@@ -5560,6 +5742,7 @@ export class DesktopService {
 
 		step("comparison");
 		try {
+			await budget.refresh?.();
 			const prompt = buildComparisonPrompt(requirement, steps.blind.solution!, annotated.text, steps.objective,
 				steps.distortion.hits.filter((hit) => hit.review));
 			steps.comparison = parseComparison(await this.grailModelRun(workspace, model, prompt, budget, deadline, signal, conversation.id), lines);
@@ -5668,6 +5851,7 @@ export class DesktopService {
 			...this.options.env,
 			PI_SKIP_VERSION_CHECK: "1",
 			PI_DESKTOP_CONNECTION_TEST: "0",
+			PI_DESKTOP_AUXILIARY: "0",
 			PI_DESKTOP_GRAIL_REVIEW: "1",
 			PI_DESKTOP_PERMISSION_MODE: "read",
 			// Reuse the extension's before-provider-request budget check for follow-up tool turns.
@@ -5675,6 +5859,8 @@ export class DesktopService {
 			...networkEnvironment(this.store.settings),
 		};
 		delete env.PI_DESKTOP_MAX_COST_FILE;
+		delete env.PI_DESKTOP_MIN_BALANCE;
+		if (this.store.settings.minBalance) env.PI_DESKTOP_MIN_BALANCE = String(this.store.settings.minBalance);
 		delete env.PI_DESKTOP_POLICY_FILE;
 		delete env.PI_DESKTOP_SANDBOX_PROFILE;
 		if (this.store.settings.agentDir) env.PI_CODING_AGENT_DIR = this.store.settings.agentDir;
@@ -5693,6 +5879,7 @@ export class DesktopService {
 			const priceFields = ["input", "output", "cacheRead", "cacheWrite"] as const;
 			let pricing: NonNullable<RpcSessionState["model"]>["cost"] | undefined;
 			let last: Extract<Message, { role: "assistant" }> | undefined;
+			let preflightNotice: string | undefined;
 			let settle!: () => void;
 			let fail!: (error: Error) => void;
 			const completion = new Promise<void>((resolve, reject) => {
@@ -5739,6 +5926,8 @@ export class DesktopService {
 								fail(new Error(`鉴定费用额度已用完（上限 $${budget.max}）。`));
 						}
 					}
+					if (event.type === "extension_ui_request" && event.method === "notify" && event.notifyType === "warning")
+						preflightNotice = event.message;
 					// Nobody answers dialogs for the reviewer; anything needing approval is refused.
 					if (event.type === "extension_ui_request" && ["confirm", "select", "input", "editor"].includes(event.method))
 						void agent?.respond({ type: "extension_ui_response", id: event.id, cancelled: true }).catch(() => {});
@@ -5764,11 +5953,14 @@ export class DesktopService {
 					throw new Error("评审模型缺少可核算的价格，无法执行费用上限。请选择有价格信息的模型。");
 				pricing = activePricing;
 				assertCanReview();
-				await agent.request({ type: "prompt", message: prompt }, signal);
+				const result = await agent.request<DesktopPromptResult>({ type: "prompt", message: prompt }, signal);
+				// An input intercepted by the spending guards never produces agent_settled.
+				if (result?.disposition === "handled") throw new Error(preflightNotice ?? "评审请求已在发送前停止。");
 			})(), completion]);
 			signal.throwIfAborted();
-			if (!last || last.stopReason === "error" || last.stopReason === "aborted")
-				throw new Error(last?.errorMessage ?? "评审模型没有返回有效回复。");
+			if (last?.stopReason === "length") throw new Error("评审回复达到输出上限，无法使用不完整的结果。");
+			if (!last || last.stopReason !== "stop")
+				throw new Error(last?.errorMessage ?? preflightNotice ?? "评审模型没有返回有效回复。");
 			outcome = "success";
 			return last.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
 		} finally {
@@ -5780,12 +5972,14 @@ export class DesktopService {
 	}
 
 	async askBtw(question: string, conversationId?: string): Promise<BtwResult> {
+		const id = conversationId ?? this.requireActive().id;
+		const selectedModel = this.runtimes.get(id)?.state?.model;
 		await this.operation;
+		if (this.closed) throw new Error("桌面服务已关闭。");
 		const q = question.trim();
 		if (!q || q.length > 32768 || q.includes("\0")) throw new Error("请输入有效的侧问问题（/btw）。");
-		const conv = this.conversation(conversationId);
-		const runtime = this.runtimes.get(conv.id);
-		const activeModel = runtime?.state?.model ?? this.store.settings.defaultModel;
+		const conv = this.conversation(id);
+		const activeModel = selectedModel ?? this.runtimes.get(id)?.state?.model ?? this.store.settings.defaultModel;
 		if (!activeModel?.provider || !activeModel?.id) throw new Error("当前会话未连接模型，无法发起 /btw 侧问。");
 		const snapshot = await this.buildSnapshot(conv.id);
 		const summaryTurns = snapshot.messages
@@ -5801,23 +5995,48 @@ export class DesktopService {
 		const prompt = summaryTurns
 			? `You are answering an ephemeral side question (/btw) that must NOT assume edits or tool calls. Here is the recent conversation excerpt for context:\n\n${summaryTurns}\n\n---\nSide question:\n${q}\n\nAnswer concisely and accurately in the same language.`
 			: q;
-		const temporary = await mkdtemp(join(this.options.dataDir, "btw-"));
-		const traceId = this.options.tracing ? randomUUID() : "";
-		let agent: AgentProcess | undefined;
-		let timer: NodeJS.Timeout | undefined;
 		const started = Date.now();
+		const result = await this.runAuxiliaryModel(conv, activeModel, prompt, q);
+		if (!result) throw new Error("侧问未返回有效回复。");
+		return { question: q, ...result, model: activeModel.id, latencyMs: Date.now() - started };
+	}
+
+	/** A one-shot, tool-free worker with its own budget and no writes to the main transcript. */
+	private async runAuxiliaryModel(conv: Conversation, activeModel: { provider: string; id: string }, prompt: string, question?: string) {
+		const side = question !== undefined;
+		const traceId = side && this.options.tracing ? randomUUID() : "";
+		let outcome: "success" | "error" = "error";
+		let temporary: string | undefined;
+		let agent: AgentProcess | undefined;
+		let onAbort: (() => void) | undefined;
+		let preflightNotice: string | undefined;
+		const charge = await this.beginAuxiliaryCharge(conv.id, side ? "btw" : "commit", activeModel);
+		const signal = AbortSignal.any([charge.signal, AbortSignal.timeout(side ? 45000 : 30000)]);
 		try {
+			signal.throwIfAborted();
+			temporary = await mkdtemp(join(tmpdir(), "pi-auxiliary-"));
 			const env: NodeJS.ProcessEnv = {
 				...process.env,
 				...this.options.env,
 				PI_SKIP_VERSION_CHECK: "1",
-				PI_DESKTOP_CONNECTION_TEST: "1",
+				PI_DESKTOP_CONNECTION_TEST: "0",
+				PI_DESKTOP_AUXILIARY: "1",
+				PI_DESKTOP_GRAIL_REVIEW: "0",
+				PI_DESKTOP_PERMISSION_MODE: "read",
 				...networkEnvironment(this.store.settings),
 			};
+			delete env.PI_DESKTOP_POLICY_FILE;
+			delete env.PI_DESKTOP_SANDBOX_PROFILE;
+			delete env.PI_DESKTOP_MAX_COST_FILE;
+			delete env.PI_DESKTOP_MAX_COST;
+			if (charge.maxBudgetUsd !== undefined) env.PI_DESKTOP_MAX_COST = String(charge.maxBudgetUsd);
+			delete env.PI_DESKTOP_MIN_BALANCE;
+			if (this.store.settings.minBalance) env.PI_DESKTOP_MIN_BALANCE = String(this.store.settings.minBalance);
 			if (this.store.settings.agentDir) env.PI_CODING_AGENT_DIR = this.store.settings.agentDir;
 			env.PI_DESKTOP_CONNECTIONS = JSON.stringify(await this.connectionEnvironment(false, join(temporary, "keys")));
+			signal.throwIfAborted();
 			const runtimeDir = this.options.runtimeDir ?? dirname(dirname(dirname(this.options.entry!)));
-			let resultMessage: Extract<Message, { role: "assistant" }> | undefined;
+			let last: Extract<Message, { role: "assistant" }> | undefined;
 			let settle!: () => void;
 			let fail!: (error: Error) => void;
 			const completion = new Promise<void>((resolve, reject) => {
@@ -5829,42 +6048,64 @@ export class DesktopService {
 				entry: this.options.entry ?? join(runtimeDir, "dist/bundle/rpc-entry.js"),
 				cwd: conv.project,
 				args: [
-					"--no-session",
-					"--no-tools",
-					"--no-skills",
-					"--no-prompt-templates",
-					"--no-context-files",
-					"--no-approve",
-					"--extension",
-					this.options.permissionExtension ?? join(runtimeDir, "permission-extension.mjs"),
-					"--provider",
-					activeModel.provider,
-					"--model",
-					activeModel.id,
+					"--no-session", "--no-tools", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-approve",
+					"--extension", this.options.permissionExtension ?? join(runtimeDir, "permission-extension.mjs"),
+					"--provider", activeModel.provider,
+					"--model", activeModel.id,
 				],
 				env,
 				onEvent: (event) => {
-					this.options.tracing?.observe(traceId, event, conv.id, undefined, resultMessage?.stopReason === "error", "btw", q);
-					if (event.type === "message_end" && event.message.role === "assistant") resultMessage = event.message;
+					if (event.type === "message_end" && event.message.role === "assistant") {
+						last = event.message;
+						charge.add(event.message);
+					}
+					if (traceId && event.type !== "agent_settled" && event.type !== "desktop_error")
+						this.options.tracing?.observe(traceId, event, conv.id, undefined, undefined, "btw", question);
+					if (event.type === "extension_ui_request" && event.method === "notify" && event.notifyType === "warning")
+						preflightNotice = event.message;
+					if (event.type === "extension_ui_request" && ["confirm", "select", "input", "editor"].includes(event.method))
+						void agent?.respond({ type: "extension_ui_response", id: event.id, cancelled: true }).catch(() => {});
 					if (event.type === "agent_settled") settle();
 					if (event.type === "desktop_error") fail(new Error(event.message));
 				},
 			});
-			timer = setTimeout(() => fail(new Error("/btw 请求超时（45 秒）。")), 45000);
-			await Promise.all([agent.request({ type: "prompt", message: prompt }), completion]);
-			if (!resultMessage || resultMessage.stopReason === "error" || resultMessage.stopReason === "aborted")
-				throw new Error(resultMessage?.errorMessage ?? "侧问未返回有效回复。");
-			const answer = resultMessage.content
-				.filter((b) => b.type === "text")
-				.map((b) => b.text)
-				.join("\n")
-				.trim();
-			return { question: q, answer, model: activeModel.id, latencyMs: Date.now() - started };
+			onAbort = () => fail(signal.reason);
+			signal.addEventListener("abort", onAbort, { once: true });
+			await Promise.all([(async () => {
+				const { model } = await agent.request<RpcSessionState>({ type: "get_state" }, signal);
+				if (model?.provider !== activeModel.provider || model.id !== activeModel.id)
+					throw new Error("无法加载指定的模型，请检查模型和连接设置。");
+				const result = await agent.request<DesktopPromptResult>({ type: "prompt", message: prompt }, signal);
+				// An input intercepted by the spending guards never produces agent_settled.
+				if (result?.disposition === "handled") throw new Error(preflightNotice ?? "请求已在发送前停止。");
+			})(), completion]);
+			signal.throwIfAborted();
+			if (!last || (last.stopReason !== "stop" && last.stopReason !== "length"))
+				throw new Error(preflightNotice ?? last?.errorMessage ?? "模型未返回有效回复。");
+			const answer = last.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n").trim();
+			if (last.stopReason === "length") return { answer, truncated: true };
+			if (!answer) throw new Error("模型未返回有效回复。");
+			outcome = "success";
+			return { answer };
+		} catch (error) {
+			// Commit drafts may fall back to staged filenames on model errors, never on a spending guard.
+			if (!side && !preflightNotice && !charge.signal.aborted) return undefined;
+			if (side && signal.reason?.name === "TimeoutError") throw new Error("/btw 请求超时（45 秒）。");
+			throw error;
 		} finally {
-			clearTimeout(timer);
-			await agent?.stop();
-			this.options.tracing?.finishRun(traceId, "error");
-			await rm(temporary, { recursive: true, force: true });
+			if (onAbort) signal.removeEventListener("abort", onAbort);
+			try {
+				await agent?.stop();
+				if (traceId) this.options.tracing?.finishRun(traceId, charge.signal.aborted ? "aborted" : outcome);
+			} finally {
+				try {
+					if (temporary) await rm(temporary, { recursive: true, force: true });
+				} finally {
+					await charge.finish().catch(cause => {
+						throw new Error("辅助请求用量记录失败，费用统计可能不完整。", { cause });
+					});
+				}
+			}
 		}
 	}
 
@@ -5913,73 +6154,15 @@ export class DesktopService {
 			"### 暂存差异摘要",
 			cachedDiff.slice(0, 10000),
 		].join("\n");
-		let agent: AgentProcess | undefined;
-		let timer: NodeJS.Timeout | undefined;
-		let firstLine: string | undefined;
-		const keysDir = await mkdtemp(join(tmpdir(), "pi-commit-keys-"));
-		try {
-			const env: NodeJS.ProcessEnv = {
-				...process.env,
-				...this.options.env,
-				PI_SKIP_VERSION_CHECK: "1",
-				PI_DESKTOP_CONNECTION_TEST: "1",
-				...networkEnvironment(this.store.settings),
-			};
-			if (this.store.settings.agentDir) env.PI_CODING_AGENT_DIR = this.store.settings.agentDir;
-			env.PI_DESKTOP_CONNECTIONS = JSON.stringify(await this.connectionEnvironment(false, keysDir));
-			const runtimeDir = this.options.runtimeDir ?? dirname(dirname(dirname(this.options.entry!)));
-			let resultMessage: Extract<Message, { role: "assistant" }> | undefined;
-			let settle!: () => void;
-			let fail!: (error: Error) => void;
-			const completion = new Promise<void>((resolve, reject) => {
-				settle = resolve;
-				fail = reject;
-			});
-			agent = new AgentProcess({
-				executable: this.options.executable,
-				entry: this.options.entry ?? join(runtimeDir, "dist/bundle/rpc-entry.js"),
-				cwd,
-				args: [
-					"--no-session",
-					"--no-tools",
-					"--no-skills",
-					"--no-prompt-templates",
-					"--no-context-files",
-					"--no-approve",
-					"--extension",
-					this.options.permissionExtension ?? join(runtimeDir, "permission-extension.mjs"),
-					"--provider",
-					activeModel.provider,
-					"--model",
-					activeModel.id,
-				],
-				env,
-				onEvent: (event) => {
-					if (event.type === "message_end" && event.message.role === "assistant") resultMessage = event.message;
-					if (event.type === "agent_settled") settle();
-					if (event.type === "desktop_error") fail(new Error(event.message));
-				},
-			});
-			timer = setTimeout(() => fail(new Error("生成提交说明超时。")), 30000);
-			await Promise.all([agent.request({ type: "prompt", message: prompt }), completion]);
-			if (resultMessage && resultMessage.stopReason !== "error" && resultMessage.stopReason !== "aborted") {
-				firstLine = resultMessage.content
-					.filter((block) => block.type === "text")
-					.map((block) => block.text)
-					.join("\n")
-					.replace(/^```[^\n]*\n?/g, "")
-					.replace(/```$/g, "")
-					.split("\n")
-					.map((line) => line.trim().replace(/^["'`]+|["'`]+$/g, ""))
-					.find(Boolean);
-			}
-		} catch {
-			// A connection failure or timeout can use the staged filenames instead.
-		} finally {
-			clearTimeout(timer);
-			await agent?.stop();
-			await rm(keysDir, { recursive: true, force: true });
-		}
+		const result = await this.runAuxiliaryModel(conv, activeModel, prompt);
+		const firstLine = result && !result.truncated
+			? result.answer
+				.replace(/^```[^\n]*\n?/g, "")
+				.replace(/```$/g, "")
+				.split("\n")
+				.map((line) => line.trim().replace(/^["'`]+|["'`]+$/g, ""))
+				.find(Boolean)
+			: undefined;
 		await this.assertStagedGitVersion(cwd, staged.version);
 		return firstLine ? { message: firstLine, source: "model", stagedVersion: staged.version } : fallback("model_unavailable");
 	}
@@ -6965,7 +7148,7 @@ export class DesktopService {
 		task.revision = (task.revision ?? 0) + 1;
 		for (const listener of this.taskListeners) listener({ type: "task_updated", task: structuredClone(task) });
 		await this.persist();
-		if (this.store.settings.maxCostUsd) await this.serializeCost(() => this.refreshRootCostLimit(this.rootConversationId(task.conversationId)));
+		if (this.store.settings.maxCostUsd) await this.serializeCost(() => this.refreshRootCostLimit(this.rootConversationId(task.conversationId, false)));
 	}
 	/**
 	 * Deliver a parent's pending background results through its Pi extension.
@@ -7545,6 +7728,9 @@ export class DesktopService {
 
 	async close(): Promise<void> {
 		this.closed = true;
+		const auxiliary = [...this.auxiliaryRuns.values()];
+		for (const run of auxiliary) run.controller.abort(new Error("桌面服务已关闭，辅助请求已取消。"));
+		await Promise.all(auxiliary.map(run => run.finished));
 		this.multiScan.close();
 		this.stopMultiChecks.abort();
 		await this.werewolf.close();
@@ -8167,7 +8353,7 @@ export class DesktopService {
 			return;
 		}
 		if (task.parentConversationId && runtime.costLimitFile) {
-			const reservation = await this.reserveChildCost(task.parentConversationId, task.id);
+			const reservation = await this.reserveModelCost(task.parentConversationId, task.id);
 			if (!reservation) throw new Error("任务费用设置已更改，请重新发起任务。");
 			runtime.releaseCostReservation = reservation.release;
 			await this.atomicFile(runtime.costLimitFile, String(baseline.cost + reservation.maxBudgetUsd));
@@ -8277,6 +8463,9 @@ export class DesktopService {
 				...process.env,
 				...this.options.env,
 				PI_SKIP_VERSION_CHECK: "1",
+				PI_DESKTOP_CONNECTION_TEST: "0",
+				PI_DESKTOP_AUXILIARY: "0",
+				PI_DESKTOP_GRAIL_REVIEW: "0",
 				PI_DESKTOP_PERMISSION_MODE: this.store.settings.permission,
 				...networkEnvironment(this.store.settings),
 			};
@@ -8350,7 +8539,7 @@ export class DesktopService {
 			delete env.PI_DESKTOP_MAX_COST_FILE;
 			if (this.store.settings.maxCostUsd) {
 				runtime.costLimitFile = join(this.options.dataDir, `cost-${conversation.id}-${randomBytes(8).toString("hex")}.txt`);
-				await this.atomicFile(runtime.costLimitFile, String(delegated ? 0 : this.rootCostLimit(conversation.id)));
+				await this.atomicFile(runtime.costLimitFile, String(delegated ? 0 : await this.rootCostLimit(conversation.id)));
 				env.PI_DESKTOP_MAX_COST_FILE = runtime.costLimitFile;
 			}
 			env.PI_DESKTOP_READ_ONLY_CHILD = delegated?.readOnly ? "1" : "0";
@@ -9014,6 +9203,11 @@ export class DesktopService {
 			},
 			messages,
 			stats,
+			auxiliaryCosts: conversationId ? await this.auxiliaryCosts(conversationId).catch(error => {
+				this.diagnostic("warn", "auxiliary.read.failed", conversationId, String(error));
+				partialSnapshot = true;
+				return undefined;
+			}) : undefined,
 			engineStatus: runtime ? runtime.engineStatus : "ready",
 			engineError: runtime ? runtime.engineError : this.engineError,
 			snapshotWarning: partialSnapshot && runtime?.engineStatus === "ready" ? (missingMessages ? "messages" : "metadata") : undefined,

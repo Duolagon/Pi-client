@@ -185,7 +185,7 @@ export function installWorkspaceHandlers(
 	handle("pi:plan:write", (content, conversationId) =>
 		service.writePlan(string(content, "计划内容", 512 * 1024), optionalId(conversationId)),
 	);
-	handle("pi:btw", (question) => service.askBtw(string(question, "侧问问题", 32768)));
+	handle("pi:btw", (question, conversationId) => service.askBtw(string(question, "侧问问题", 32768), id(conversationId)));
 	handle("pi:workspace:draft-commit-message", (conversationId) => service.draftCommitMessage(optionalId(conversationId)));
 	handle("pi:sandbox:status", () => service.sandboxStatus());
 }

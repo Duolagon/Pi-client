@@ -55,11 +55,12 @@ export function usageRecordFromLine(line: string): UsageRecord | undefined {
 		return undefined;
 	}
 	if (!entry || typeof entry !== "object") return undefined;
-	const record = entry as { type?: unknown; id?: unknown; timestamp?: unknown; message?: unknown; usage?: unknown };
-	const summary = record.type === "compaction" || record.type === "branch_summary";
-	// Summary usage lives on the entry itself. Tool receipts and delegated usage
-	// entries can mirror child-session messages that are already counted separately.
-	const source = summary ? record : record.type === "message" ? record.message : undefined;
+	const record = entry as { type?: unknown; kind?: unknown; id?: unknown; timestamp?: unknown; message?: unknown; usage?: unknown };
+	// Pi bills summaries and cache refreshes separately. Other usage entries and
+	// tool receipts may mirror child-session messages already counted elsewhere.
+	const cacheWarm = record.type === "usage" && record.kind === "cache_warm";
+	const standalone = record.type === "compaction" || record.type === "branch_summary" || cacheWarm;
+	const source = standalone ? record : record.type === "message" ? record.message : undefined;
 	if (!source || typeof source !== "object") return undefined;
 	const message = source as {
 		role?: unknown;
@@ -69,7 +70,7 @@ export function usageRecordFromLine(line: string): UsageRecord | undefined {
 		responseId?: unknown;
 		usage?: unknown;
 	};
-	if ((!summary && message.role !== "assistant") || !message.usage || typeof message.usage !== "object") return undefined;
+	if ((!standalone && message.role !== "assistant") || !message.usage || typeof message.usage !== "object") return undefined;
 	const usage = message.usage as { input?: unknown; output?: unknown; cacheRead?: unknown; cacheWrite?: unknown; cost?: unknown };
 	const cost = usage.cost && typeof usage.cost === "object" ? count((usage.cost as { total?: unknown }).total) : 0;
 	const at =
@@ -84,8 +85,8 @@ export function usageRecordFromLine(line: string): UsageRecord | undefined {
 	const cacheRead = count(usage.cacheRead);
 	const cacheWrite = count(usage.cacheWrite);
 	if (!input && !output && !cacheRead && !cacheWrite && !cost) return undefined;
-	if (summary) {
-		const label = record.type === "compaction" ? "上下文压缩" : "分支摘要";
+	if (standalone) {
+		const label = cacheWarm ? "缓存预热" : record.type === "compaction" ? "上下文压缩" : "分支摘要";
 		const key = `${record.type}|${text(record.id, 100) ?? ""}|${at}`;
 		const model = `${text(message.provider) ?? "Pi"}/${text(message.model) ?? label}`;
 		return { key, day: localDay(at), model, input, output, cacheRead, cacheWrite, cost, samples: 0 };

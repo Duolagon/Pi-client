@@ -748,6 +748,9 @@ void app.whenReady().then(async () => {
 		content: (tracingEnvironment.LANGFUSE_CAPTURE_CONTENT ?? localTracing?.LANGFUSE_CAPTURE_CONTENT) === "1" });
 	service = new DesktopService({
 		dataDir,
+		onAuxiliaryCosts: event => {
+			if (window && !window.webContents.isDestroyed()) window.webContents.send("pi:auxiliary-costs", event);
+		},
 		tracing,
 		runtimeDir,
 		ptyHelperPath: app.isPackaged ? join(process.resourcesPath, "native/pty-host") : join(__dirname, "native/pty-host"),

@@ -1,4 +1,4 @@
-import type { ReviewBudget } from "./review-usage.ts";
+import { ReviewLedger, type ReviewBudget } from "./review-usage.ts";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -336,7 +336,7 @@ export class WerewolfService {
 		return join(this.dataDir, "werewolf", `${conversationId}.json`);
 	}
 
-	private async read(conversationId: string): Promise<WerewolfState> {
+	private async read(conversationId: string): Promise<{ state: WerewolfState; ledger: ReviewLedger }> {
 		const projectDefault = this.defaults?.(conversationId);
 		const empty: WerewolfState = { conversationId, enabled: projectDefault ?? true, reviews: [],
 			...(projectDefault === undefined ? {} : { projectDefault, inherited: true }) };
@@ -344,35 +344,42 @@ export class WerewolfService {
 			if (error.code === "ENOENT") return undefined;
 			throw error;
 		});
-		if (stored === undefined) return empty;
+		if (stored === undefined) return { state: empty, ledger: new ReviewLedger([], {}) };
 		const value: unknown = JSON.parse(stored);
 		if (!object(value) || value.version !== 1 || typeof value.enabled !== "boolean" || !Array.isArray(value.reviews))
 			throw new Error("狼人核验记录格式无效。");
-		return {
+		const ledger = new ReviewLedger(value.reviews, value);
+		const state: WerewolfState = {
 			...empty, enabled: value.inherited === true ? empty.enabled : value.enabled,
 			...(projectDefault === undefined ? {} : { inherited: value.inherited === true }),
-			spentUsd: typeof value.spentUsd === "number" ? value.spentUsd : undefined,
+			spentUsd: ledger.spentUsd,
 			budgetUsd: typeof value.budgetUsd === "number" ? value.budgetUsd : undefined,
 			reviews: (value.reviews as WerewolfReview[]).map((item) =>
 				item.status === "pending" && !this.runs.has(item.id)
 					? { ...item, status: "unverified", error: "核验在客户端重启前未完成。" } : item),
 		};
+		return { state, ledger };
 	}
 
 	async state(conversationId: string): Promise<WerewolfState> {
 		await this.writes.get(conversationId)?.catch(() => {});
-		return this.read(conversationId);
+		return (await this.read(conversationId)).state;
 	}
 
 	private update(conversationId: string, change: (state: WerewolfState) => boolean): Promise<WerewolfState> {
 		const next = (this.writes.get(conversationId) ?? Promise.resolve()).catch(() => {}).then(async () => {
-			const state = await this.read(conversationId);
+			const { state, ledger } = await this.read(conversationId);
 			if (this.removed.has(conversationId) || !change(state)) return state;
+			for (const review of state.reviews) ledger.add(review);
+			state.reviews = capReviews(state.reviews);
+			state.spentUsd = ledger.spentUsd;
+			const archivedUsage = ledger.archive(state.reviews);
 			const target = this.file(conversationId);
 			const temporary = `${target}.${randomUUID()}.tmp`;
 			await mkdir(join(this.dataDir, "werewolf"), { recursive: true, mode: 0o700 });
 			try {
-				await writeFile(temporary, JSON.stringify({ version: 1, enabled: state.enabled, inherited: state.inherited, spentUsd: state.spentUsd, budgetUsd: state.budgetUsd, reviews: state.reviews }), { mode: 0o600 });
+				await writeFile(temporary, JSON.stringify({ version: 1, enabled: state.enabled, inherited: state.inherited,
+					spentUsd: state.spentUsd, budgetUsd: state.budgetUsd, reviews: state.reviews, archivedUsage }), { mode: 0o600 });
 				await rename(temporary, target);
 			} finally {
 				await rm(temporary, { force: true });
@@ -437,7 +444,7 @@ export class WerewolfService {
 		};
 		return this.update(conversationId, (state) => {
 			if (!state.enabled || state.reviews.some((item) => item.replyEntryId === review.replyEntryId)) return false;
-			state.reviews = capReviews([...state.reviews, review]);
+			state.reviews.push(review);
 			return true;
 		}).then(() => {});
 	}
@@ -481,7 +488,7 @@ export class WerewolfService {
 			if (!targets.length && isReceiptOnly(input, review.claims)) {
 				review.status = werewolfVerdict(review.claims);
 				review.costUsd = 0;
-				state.reviews = capReviews([...state.reviews, review]);
+				state.reviews.push(review);
 				return true;
 			}
 			review.reviewerModel = input.reviewerModel;
@@ -489,7 +496,7 @@ export class WerewolfService {
 				const reserved = state.reviews.filter(item => item.status === "pending").length * 0.03;
 				budget.max = Math.min(budget.max, state.budgetUsd - (state.spentUsd ?? 0) - reserved);
 			}
-			state.reviews = capReviews([...state.reviews, review]);
+			state.reviews.push(review);
 			started = true;
 			return true;
 		});
@@ -521,7 +528,6 @@ export class WerewolfService {
 			review.costUsd = budget.spent;
 			if (budget.usage) review.usage = budget.usage;
 			await this.update(conversationId, (state) => {
-				state.spentUsd = (state.spentUsd ?? 0) + budget.spent;
 				for (const { reviewId, claim } of targets) {
 					const origin = state.reviews.find(item => item.id === reviewId)?.claims.find(item => item.id === claim.id);
 					if (!origin || (origin.recheck?.createdAt ?? 0) > review.createdAt) continue;

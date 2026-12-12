@@ -126,10 +126,12 @@ test("the minimum-balance guard blocks input and stops turns once the balance re
 		connections: process.env.PI_DESKTOP_CONNECTIONS,
 		floor: process.env.PI_DESKTOP_MIN_BALANCE,
 		test: process.env.PI_DESKTOP_CONNECTION_TEST,
+		review: process.env.PI_DESKTOP_GRAIL_REVIEW,
 		child: process.env.PI_DESKTOP_CHILD,
 	};
 	try {
 		delete process.env.PI_DESKTOP_CONNECTION_TEST;
+		delete process.env.PI_DESKTOP_GRAIL_REVIEW;
 		delete process.env.PI_DESKTOP_CHILD;
 		process.env.PI_DESKTOP_MIN_BALANCE = "5";
 		process.env.PI_DESKTOP_CONNECTIONS = JSON.stringify({
@@ -168,24 +170,30 @@ test("the minimum-balance guard blocks input and stops turns once the balance re
 		assert.deepEqual(await run("input"), { action: "continue" });
 		assert.equal(server.requests.at(-1)?.headers.authorization, "Bearer test-only-key");
 
-		// A fresh "not low" result is reused; the lookup runs again once the cache expires.
+		// The first provider call may reuse this input's preflight. Settlement must see new charges.
+		const afterInput = server.requests.length;
+		await run("before_provider_request");
+		assert.equal(server.requests.length, afterInput);
 		server.set(200, deepseekBody("4.99"));
-		const requests = server.requests.length;
-		assert.equal(await run("turn_end"), undefined);
-		assert.equal(server.requests.length, requests);
-		now += 31000;
+
 		const stopped = (await run("turn_end")) as { continue: boolean; entries: { customType: string; content: string }[] };
 		assert.equal(stopped.continue, false);
 		assert.equal(stopped.entries[0].customType, "desktop_min_balance");
 		assert.match(stopped.entries[0].content, /¥4\.99/);
 		assert.ok(aborted >= 1);
 
-		// The cached low balance blocks further requests and new prompts without waiting on the network.
+		assert.equal(server.requests.length, afterInput + 1);
+		// A follow-up cannot outrun a known low balance. A new prompt can see an immediate top-up.
 		const before = aborted;
 		await run("before_provider_request");
 		assert.equal(aborted, before + 1);
 		assert.deepEqual(await run("input"), { action: "handled" });
 		assert.ok(notices.some((notice) => notice.includes("底线")));
+
+		server.set(200, deepseekBody("10"));
+		assert.deepEqual(await run("input"), { action: "continue" });
+		server.set(200, deepseekBody("5"));
+		assert.deepEqual(await run("input"), { action: "handled" });
 
 		// A provider that says the account cannot pay is stopped regardless of the amount.
 		server.set(200, deepseekBody("100.00", false));
@@ -193,6 +201,21 @@ test("the minimum-balance guard blocks input and stops turns once the balance re
 		now += 31000;
 		const unpaid = (await run("turn_end")) as { entries: { content: string }[] };
 		assert.match(unpaid.entries[0].content, /不足以调用/);
+
+		// Grail and Werewolf run in independent RPC processes. They are not connection tests.
+		handlers.clear();
+		process.env.PI_DESKTOP_GRAIL_REVIEW = "1";
+		permissions({
+			registerTool() {}, registerProvider() {}, registerCommand() {}, registerFlag() {},
+			on(name: string, handler: Handler) { handlers.set(name, [...(handlers.get(name) ?? []), handler]); },
+		} as unknown as ExtensionAPI);
+		server.set(200, deepseekBody("2.00"));
+		const beforeWakeup = aborted;
+		await run("before_provider_request");
+		assert.equal(aborted, beforeWakeup + 1, "a first request without an input hook must await the balance");
+		assert.deepEqual(await run("input"), { action: "handled" });
+		delete process.env.PI_DESKTOP_GRAIL_REVIEW;
+		handlers.clear();
 
 		// A failed lookup never blocks work.
 		const fresh = new Map<string, Handler[]>();
@@ -222,6 +245,7 @@ test("the minimum-balance guard blocks input and stops turns once the balance re
 			["connections", "PI_DESKTOP_CONNECTIONS"],
 			["floor", "PI_DESKTOP_MIN_BALANCE"],
 			["test", "PI_DESKTOP_CONNECTION_TEST"],
+			["review", "PI_DESKTOP_GRAIL_REVIEW"],
 			["child", "PI_DESKTOP_CHILD"],
 		] as const) {
 			if (saved[key] === undefined) delete process.env[name];
@@ -260,6 +284,7 @@ test("the desktop service queries balances with saved keys or key commands and s
 		env: fixture.env,
 		initialProject: fixture.project,
 		balanceOrigin: server.origin,
+		providerBaseUrls: { deepseek: server.origin },
 		...cipher(),
 	});
 	try {
@@ -300,6 +325,22 @@ test("the desktop service queries balances with saved keys or key commands and s
 
 		const saved = await service.saveSettings({ permission: "ask", theme: "light", minBalance: 5.005 });
 		assert.equal(saved.settings.minBalance, 5.01);
+		// Run the real Pi RPC entry and extension. A handled input has no agent_settled
+		// event, so the host must finish promptly without contacting the model.
+		const reviewer = service as unknown as {
+			grailModelRun(cwd: string, model: { provider: string; id: string }, prompt: string,
+				budget: { spent: number; max: number }, deadline: number, signal: AbortSignal,
+				id: string, purpose: "grail" | "werewolf"): Promise<string>;
+		};
+		server.set(200, deepseekBody("5.01"));
+		for (const purpose of ["grail", "werewolf"] as const) {
+			const start = server.requests.length;
+			const budget = { max: 0.03, spent: 0 };
+			await assert.rejects(reviewer.grailModelRun(fixture.project, { provider: "desktop-deepseek", id: "deepseek-flash" },
+				"local preflight", budget, Date.now() + 15000, AbortSignal.timeout(15000), "local", purpose), /已到底线/);
+			assert.deepEqual(server.requests.slice(start).map(request => request.url), ["/user/balance"]);
+			assert.equal(budget.spent, 0);
+		}
 		await assert.rejects(service.saveSettings({ permission: "ask", theme: "light", minBalance: 0 }), /余额底线/);
 		const cleared = await service.saveSettings({ permission: "ask", theme: "light", minBalance: null });
 		assert.equal(cleared.settings.minBalance, undefined);

@@ -44,6 +44,7 @@ function fixture() {
 		runtimes: new Map([["chat", runtime]]),
 		projectAvailable: async () => true,
 		projectTrustState: async () => ({}),
+		auxiliaryCosts: async () => ({ btw: 0, commit: 0 }),
 		providerAuthenticated: () => false,
 		heldNotificationCount: () => 0,
 		historyAvailable: true,

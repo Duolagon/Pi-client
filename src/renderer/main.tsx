@@ -1,8 +1,9 @@
 import "../prototype/style.css";
 import "./style.css";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { copyText } from "./clipboard.ts";
+import { updateBtwCards } from "./btw-state.ts";
 import { useConfirmation } from "./ConfirmationDialog.tsx";
 import {
 	FolderOpen,
@@ -304,7 +305,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const planApplyingRef = useRef(false);
 	const [manualPlan, setManualPlan] = useState(false);
 	const planDraftEdited = useRef(false);
-	const [btwState, setBtwState] = useState<{ loading: boolean; question: string; answer?: string; error?: string; model?: string } | null>(null);
+	const [btwCards, dispatchBtw] = useReducer(updateBtwCards, new Map());
 	const [conversationStatusOpen, setConversationStatusOpen] = useState(false);
 	const [findOpen, setFindOpen] = useState(false);
 	const [findQuery, setFindQuery] = useState("");
@@ -505,6 +506,14 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const [grailReveal, setGrailReveal] = useState(false);
 	const pendingReveal = useRef<string | undefined>(undefined);
 	const activeConversationId = snapshot?.active?.id;
+	const btwState = activeConversationId ? btwCards.get(activeConversationId) : undefined;
+	const conversations = snapshot?.conversations;
+	useEffect(() => {
+		if (!conversations || !btwCards.size) return;
+		for (const [id, card] of btwCards) {
+			if (!conversations.some(item => item.id === id)) dispatchBtw({ type: "close", request: card.request });
+		}
+	}, [conversations, btwCards]);
 	const rerunInTerminal = useCallback((command: string) => {
 		if (!activeConversationId) return;
 		setRerun({ conversationId: activeConversationId, command, requestId: Date.now() });
@@ -1044,14 +1053,15 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	};
 	const runBtw = async (question: string) => {
 		const q = question.trim();
-		if (!q) return;
+		if (!q || !activeConversationId) return;
+		const request = { conversationId: activeConversationId, question: q };
 		setConversationStatusOpen(true);
-		setBtwState({ loading: true, question: q });
+		dispatchBtw({ type: "ask", request });
 		try {
-			const res = await api.btw(q);
-			setBtwState({ loading: false, question: q, answer: res.answer, model: res.model });
+			const result = await api.btw(q, activeConversationId);
+			dispatchBtw({ type: "answer", request, result });
 		} catch (error) {
-			setBtwState({ loading: false, question: q, error: error instanceof Error ? error.message : String(error) });
+			dispatchBtw({ type: "error", request, message: error instanceof Error ? error.message : String(error) });
 		}
 	};
 	const runLoop = async (args: string) => {
@@ -1981,7 +1991,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const activeGrail = grail?.conversationId === activeConversationId ? grail : undefined;
 	const activeReview = werewolf?.conversationId === activeConversationId ? werewolf : undefined;
 	const reviewCosts = {
-		grail: activeGrail?.verdicts.reduce((sum, item) => sum + (item.usage?.cost ?? item.costUsd ?? 0), 0) ?? 0,
+		grail: activeGrail?.spentUsd ?? activeGrail?.verdicts.reduce((sum, item) => sum + (item.usage?.cost ?? item.costUsd ?? 0), 0) ?? 0,
 		werewolf: activeReview?.spentUsd ?? 0,
 		pending: Boolean(activeGrail?.running || activeReview?.reviews.some(item => item.status === "pending")),
 	};
@@ -3462,17 +3472,18 @@ function Desktop({ api }: { api: DesktopAPI }) {
 									{btwState && (
 										<div className="cc-btw-card" role="region" aria-label="侧问结果">
 											<div className="cc-btw-head">
-												<strong>/btw {btwState.question}</strong>
-												<button type="button" className="cc-mini-btn" onClick={() => setBtwState(null)}>关闭</button>
+												<strong>/btw {btwState.request.question}</strong>
+												<button type="button" className="cc-mini-btn" onClick={() => dispatchBtw({ type: "close", request: btwState.request })}>关闭</button>
 											</div>
 											{btwState.loading ? (
 												<p className="subtle-note cc-shimmer-text">正在独立思考…</p>
 											) : btwState.error ? (
-												<p className="live-error">{btwState.error}</p>
+												<p className="live-error" role="alert">{btwState.error}</p>
 											) : (
 												<div className="cc-btw-body">
-													<p>{btwState.answer}</p>
-													{btwState.model && <small className="subtle-note">模型：{btwState.model} · 未写入主会话</small>}
+													{btwState.answer && <p>{btwState.answer}</p>}
+													{btwState.notice && <p className="cc-btw-notice" role="status">{btwState.notice}</p>}
+													{btwState.model && <small className="subtle-note">模型 {btwState.model} · 未写入主会话</small>}
 												</div>
 											)}
 										</div>

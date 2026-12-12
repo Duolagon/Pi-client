@@ -408,6 +408,12 @@ export interface UsageBucket {
 	/** Assistant messages counted. */
 	messages: number;
 }
+export interface AuxiliaryCosts {
+	btw: number;
+	commit: number;
+	/** Independent model calls in delegated conversations, outside native child usage. */
+	delegated?: number;
+}
 export interface UsageStatsReport {
 	generatedAt: number;
 	rangeDays: number;
@@ -424,6 +430,7 @@ export interface UsageStatsReport {
 	models: UsageBucket[];
 	/** Saved independent reviews already included in totals. Older reports may contain only cost. */
 	reviewCosts?: { werewolf: number; grail: number; legacy: number; skipped: number };
+	auxiliaryCosts?: AuxiliaryCosts;
 }
 export type DoctorStatus = "ok" | "warn" | "error";
 export interface DoctorCheck {
@@ -439,6 +446,7 @@ export interface DoctorReport {
 export interface BtwResult {
 	question: string;
 	answer: string;
+	truncated?: boolean;
 	model?: string;
 	latencyMs: number;
 }
@@ -588,9 +596,11 @@ export interface GrailVerdict {
 export interface GrailState {
 	conversationId: string;
 	wish: number;
+	/** Lifetime settled cost, including cancelled runs and charges from expired reports. */
+	spentUsd?: number;
 	/** Running judgement, if any. */
 	running?: { id: string; step: GrailStep; startedAt: number };
-	/** Every verdict of this conversation, oldest first. */
+	/** Retained verdicts of this conversation, oldest first. */
 	verdicts: GrailVerdict[];
 	/** Whether the current worktree differs from the wish's baseline. */
 	hasDiff: boolean;
@@ -728,6 +738,8 @@ export interface Snapshot {
 	settings: Settings;
 	messages: Message[];
 	stats?: SessionStats;
+	/** Usages outside the native message history. */
+	auxiliaryCosts?: AuxiliaryCosts;
 	engineStatus: "ready" | "starting" | "error";
 	engineError?: string;
 	/** A recoverable read failure for this snapshot only. The Pi process is still available. */
@@ -889,7 +901,8 @@ export interface DesktopAPI {
 	deleteMemoryRule(relativePath: string, conversationId?: string): Promise<ContextBreakdown>;
 	readPlan(conversationId?: string): Promise<PlanFileState>;
 	writePlan(content: string, conversationId?: string): Promise<PlanFileState>;
-	btw(question: string): Promise<BtwResult>;
+	btw(question: string, conversationId: string): Promise<BtwResult>;
+	onAuxiliaryCosts?(listener: (event: { conversationId: string; costs: AuxiliaryCosts }) => void): () => void;
 	checkPreview(url: string, mobile: boolean): Promise<PreviewCheck>;
 	/** True when something answers on the local preview address. */
 	probePreview(url: string): Promise<boolean>;

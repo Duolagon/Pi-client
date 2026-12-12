@@ -172,6 +172,34 @@ test("summary usage counts once across forks without adding a reply or including
 	}
 });
 
+test("Pi cache warming adds cost and tokens once per refresh across forks, without counting a reply", async t => {
+	const { SessionManager } = await import("@earendil-works/pi-coding-agent");
+	const root = await mkdtemp(join(tmpdir(), "pi-warm-usage-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const manager = SessionManager.inMemory(root);
+	const usage = {
+		input: 2, output: 1, cacheRead: 30, cacheWrite: 4, totalTokens: 37,
+		cost: { input: 0, output: 0, cacheRead: 0.125, cacheWrite: 0, total: 0.125 },
+	};
+	const refresh = () => manager.appendUsage("cache_warm", "local", "demo", usage);
+	const first = refresh();
+	const second = { ...refresh(), timestamp: first.timestamp };
+	const now = Date.parse(first.timestamp);
+	const parent = join(root, "parent.jsonl"), child = join(root, "child.jsonl");
+	await writeFile(parent, session("parent", [
+		assistant("reply", now, "demo", { input: 3, output: 1, cost: 0.5 }, "local"),
+		JSON.stringify(first),
+		JSON.stringify(manager.appendUsage("delegation", "local", "demo", usage)),
+	]));
+	await writeFile(child, session("child", [JSON.stringify(first), JSON.stringify(second)]));
+	const report = await new UsageStatsCollector().collect([parent, child], { now, days: 1 });
+	assert.deepEqual(report.totals, {
+		input: 7, output: 3, cacheRead: 60, cacheWrite: 8, tokens: 78, cost: 0.75, messages: 1,
+	});
+	assert.deepEqual(report.models, [{ key: "local/demo", ...report.totals }]);
+	assert.deepEqual(report.days, [{ key: localDay(now), ...report.totals }]);
+});
+
 test("usageStats reads known conversations and child sessions inside the app session directory only", async () => {
 	const fixture = await createCoreFixture();
 	const sessions = join(fixture.dataDir, "sessions");

@@ -153,6 +153,35 @@ test("earlier undelivered background turns survive another resume and an app res
 	} finally { await current.close(); await data.fixture.cleanup(); }
 });
 
+test("independent charges from a delegated conversation debit the parent without rewriting the child's cap", { timeout: 60000 }, async () => {
+	const { service, parentId, fixture } = await setup();
+	try {
+		await service.saveSettings({ permission: "auto", theme: "light", maxCostUsd: 5 });
+		await say(service, "PARENT_START remembered fg", "PARENT_STARTED");
+		const task = await child(service, "memo");
+		const limit = async (id: string) => {
+			const file = (await readdir(fixture.dataDir)).find(name => name.startsWith("cost-" + id + "-") && name.endsWith(".txt"));
+			assert.ok(file);
+			return Number(await readFile(join(fixture.dataDir, file), "utf8"));
+		};
+		const childLimit = await limit(task.conversationId);
+		const parentLimit = await limit(parentId);
+		const host = service as unknown as {
+			beginAuxiliaryCharge(id: string, source: "btw", model: object): Promise<{ add(message: unknown): void; finish(): Promise<void> }>;
+		};
+		const request = await host.beginAuxiliaryCharge(task.conversationId, "btw", { provider: "local", id: "test" });
+		try {
+			assert.equal(await limit(task.conversationId), childLimit);
+			assert.ok(await limit(parentId) < parentLimit);
+			request.add({ usage: { input: 4, cost: { total: 0.25 } } });
+		} finally { await request.finish(); }
+		assert.equal(await limit(task.conversationId), childLimit);
+		assert.equal(await limit(parentId), parentLimit - 0.25);
+		assert.equal((await service.snapshot()).auxiliaryCosts?.delegated, 0.25);
+		assert.equal((await service.usageStats()).auxiliaryCosts?.btw, 0.25);
+	} finally { await service.close(); await fixture.cleanup(); }
+});
+
 test("the root budget retains silent child turns across restart and counts a reported turn once", { timeout: 90000 }, async () => {
 	const data = await setup();
 	let current = data.service;

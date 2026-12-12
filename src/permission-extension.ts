@@ -424,7 +424,8 @@ export function sessionCost(entries: readonly unknown[]): number {
 export default function permissions(pi: ExtensionAPI) {
 	// This JSON is supplied by the desktop host, separate from the user's Pi files.
 	const connections = JSON.parse(secretEnv("PI_DESKTOP_CONNECTIONS") ?? "{}") as Partial<Record<Provider, Connection>>;
-	const limitConnectionOutput = process.env.PI_DESKTOP_CONNECTION_TEST === "1";
+	const connectionTest = process.env.PI_DESKTOP_CONNECTION_TEST === "1";
+	const limitConnectionOutput = connectionTest || process.env.PI_DESKTOP_AUXILIARY === "1";
 	const testingConnection = limitConnectionOutput || process.env.PI_DESKTOP_GRAIL_REVIEW === "1";
 	const outputRoot = process.env.PI_DESKTOP_TOOL_OUTPUT_ROOT;
 	const outputOwner = process.env.PI_DESKTOP_TOOL_OUTPUT_OWNER;
@@ -1053,13 +1054,13 @@ export default function permissions(pi: ExtensionAPI) {
 		const costNotice = (spent: number, limit: number) =>
 			isChild
 				? `子 Agent 已用完会话剩余的费用额度（$${spent.toFixed(2)}），已自动停止。`
-				: `本会话已花费 $${spent.toFixed(2)}，可用上限为 $${limit.toFixed(2)}，已自动停止。运行中的子任务可能占用了部分额度。`;
+				: `会话费用额度已用完或已预留，已自动停止。当前对话已用 $${spent.toFixed(4)}，分配上限 $${limit.toFixed(4)}。子任务、独立评审、侧问和提交说明共用会话额度。`;
 		let costStopped = false;
 		let noticeShown = false;
 		pi.on("input", async (_event, ctx) => {
 			const spent = sessionCost(ctx.sessionManager.getEntries());
 			const limit = await readMaximumCost();
-			if (spent < limit) return { action: "continue" };
+			if (limit - spent > 1e-12) return { action: "continue" };
 			ctx.ui.notify(costNotice(spent, limit), "warning");
 			return { action: "handled" };
 		});
@@ -1070,7 +1071,7 @@ export default function permissions(pi: ExtensionAPI) {
 		pi.on("before_provider_request", async (_event, ctx) => {
 			const spent = sessionCost(ctx.sessionManager.getEntries());
 			const limit = await readMaximumCost();
-			if (spent < limit) {
+			if (limit - spent > 1e-12) {
 				noticeShown = false;
 				return undefined;
 			}
@@ -1086,7 +1087,7 @@ export default function permissions(pi: ExtensionAPI) {
 			if (costStopped) return;
 			const spent = sessionCost(ctx.sessionManager.getEntries());
 			const limit = await readMaximumCost();
-			if (spent < limit) return;
+			if (limit - spent > 1e-12) return;
 			costStopped = true;
 			ctx.abort();
 			return {
@@ -1097,8 +1098,9 @@ export default function permissions(pi: ExtensionAPI) {
 	}
 	const minBalanceRaw = Number(process.env.PI_DESKTOP_MIN_BALANCE);
 	const minBalance = Number.isFinite(minBalanceRaw) && minBalanceRaw > 0 ? minBalanceRaw : 0;
-	if (minBalance > 0 && !testingConnection) {
-		type BalanceState = { at: number; low: boolean; notice: string };
+	// Independent reviewers also spend from the account. Only the explicit connection test is exempt.
+	if (minBalance > 0 && !connectionTest) {
+		type BalanceState = { at: number; low: boolean; notice: string; unavailable?: boolean };
 		const cache = new Map<string, BalanceState>();
 		const pending = new Map<string, Promise<BalanceState | undefined>>();
 		const FRESH_MS = 30000;
@@ -1136,7 +1138,7 @@ export default function permissions(pi: ExtensionAPI) {
 					cache.set(provider, state);
 					return state;
 				} catch {
-					const state: BalanceState = { at: Date.now(), low: false, notice: "" };
+					const state: BalanceState = { at: Date.now(), low: false, notice: "", unavailable: true };
 					cache.set(provider, state);
 					return state;
 				} finally {
@@ -1150,11 +1152,17 @@ export default function permissions(pi: ExtensionAPI) {
 			const provider = ctx.model?.provider.startsWith("desktop-") ? ctx.model.provider.slice(8) : undefined;
 			return provider ? cache.get(provider) : undefined;
 		};
+		// Share an input preflight with its immediately following request. A new prompt or
+		// a completed tool turn can change the balance even within the network backoff.
+		const checkBalance = async (ctx: ExtensionContext, boundary: boolean) => {
+			const known = cached(ctx);
+			if (fresh(known) && (!boundary || known?.unavailable)) return known;
+			return refresh(ctx);
+		};
 		let balanceStopped = false;
 		let balanceNoticeShown = false;
 		pi.on("input", async (_event, ctx) => {
-			const known = cached(ctx);
-			const state = fresh(known) ? known : await refresh(ctx);
+			const state = await checkBalance(ctx, true);
 			if (!state?.low) return { action: "continue" };
 			ctx.ui.notify(state.notice, "warning");
 			return { action: "handled" };
@@ -1162,11 +1170,9 @@ export default function permissions(pi: ExtensionAPI) {
 		pi.on("before_agent_start", () => {
 			balanceStopped = false;
 		});
-		// Requests never wait on the lookup: a fresh low balance stops them, a stale one only triggers a refresh.
-		pi.on("before_provider_request", (_event, ctx) => {
-			const known = cached(ctx);
-			const state = fresh(known) ? known : undefined;
-			if (!state) void refresh(ctx);
+		// Wakeups and model switches may bypass input. Wait for the first lookup in that case.
+		pi.on("before_provider_request", async (_event, ctx) => {
+			const state = await checkBalance(ctx, false);
 			if (!state?.low) {
 				balanceNoticeShown = false;
 				return undefined;
@@ -1181,8 +1187,7 @@ export default function permissions(pi: ExtensionAPI) {
 		});
 		pi.on("turn_end", async (_event, ctx) => {
 			if (balanceStopped) return;
-			const known = cached(ctx);
-			const state = fresh(known) ? known : await refresh(ctx);
+			const state = await checkBalance(ctx, true);
 			if (!state?.low) return;
 			balanceStopped = true;
 			ctx.abort();

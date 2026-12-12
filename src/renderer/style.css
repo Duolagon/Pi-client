@@ -4045,6 +4045,7 @@ body {
 .cc-btw-card {
 	max-width: 780px;
 	width: calc(100% - 48px);
+	overflow-wrap: anywhere;
 	margin: 0 auto 8px;
 	padding: 10px 12px;
 	border-radius: var(--r-lg);
@@ -4056,7 +4057,15 @@ body {
 	display: flex;
 	justify-content: space-between;
 	align-items: center;
+	gap: 8px;
 	margin-bottom: 4px;
+}
+.cc-btw-head button {
+	flex-shrink: 0;
+}
+.cc-btw-body .cc-btw-notice {
+	color: var(--cl-amber);
+	font-weight: 500;
 }
 .cc-btw-body p {
 	margin: 0 0 4px;

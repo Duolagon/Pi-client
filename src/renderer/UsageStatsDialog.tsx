@@ -10,7 +10,7 @@ function tokens(value: number): string {
 }
 
 function cost(value: number): string {
-	return `$${value.toFixed(value >= 100 ? 2 : 4)}`;
+	return `$${value.toFixed(value >= 100 ? 2 : value > 0 && value < 0.001 ? 6 : 4)}`;
 }
 
 function UsageTable({ rows, label, bar }: { rows: UsageBucket[]; label: string; bar?: boolean }) {
@@ -118,7 +118,10 @@ export function UsageStatsDialog({ close }: { close: () => void }) {
 								{report.reviewCosts.legacy > 0 && `。其中 ${report.reviewCosts.legacy} 份历史报告仅记录了金额。`}
 							</p>
 						)}
-						{Boolean(report.reviewCosts?.skipped) && <p className="subtle-note">部分核验或鉴定记录无法读取，费用可能不完整。</p>}
+						{report.auxiliaryCosts && (report.auxiliaryCosts.btw > 0 || report.auxiliaryCosts.commit > 0) && (
+							<p className="subtle-note">总费用中，侧问 {cost(report.auxiliaryCosts.btw)} · 提交说明 {cost(report.auxiliaryCosts.commit)}</p>
+						)}
+						{Boolean(report.reviewCosts?.skipped) && <p className="subtle-note">部分评审或辅助请求记录无法读取，费用可能不完整。</p>}
 						{report.skipped > 0 && <p className="subtle-note">有 {report.skipped} 个会话文件无法读取，已跳过。</p>}
 						{report.days.length === 0 ? (
 							<p className="subtle-note">近 30 天没有用量记录。</p>

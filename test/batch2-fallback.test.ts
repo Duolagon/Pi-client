@@ -194,6 +194,21 @@ test("an unavailable fallback model only notifies and does not continue", async 
 	});
 });
 
+test("a decimal rounding remainder cannot authorize a paid request", async () => {
+	await withEnv({ PI_DESKTOP_MAX_COST: String(0.01 - 0.009) }, async () => {
+		const pi = load();
+		let aborted = 0;
+		pi.ctx.abort = () => { aborted++; };
+		pi.ctx.sessionManager.getEntries = () => [{ type: "message", message: { role: "assistant", usage: { cost: { total: 0.001 } } } }] as never;
+		assert.deepEqual(await pi.emit("input", { text: "hi", source: "interactive" }), { action: "handled" });
+		await pi.emit("before_agent_start");
+		await pi.emit("before_provider_request");
+		assert.equal(aborted, 1);
+		await pi.emit("before_agent_start");
+		assert.equal((await pi.emit("turn_end") as { continue: boolean }).continue, false);
+	});
+});
+
 test("children keep the cost cap when the fallback is enabled", async () => {
 	await withEnv({ ...FALLBACK_ENV, PI_DESKTOP_CHILD: "1", PI_DESKTOP_MAX_COST: "1" }, async () => {
 		const pi = load();
