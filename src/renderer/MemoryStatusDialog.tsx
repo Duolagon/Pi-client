@@ -2,6 +2,7 @@ import { useReducer, useEffect, useRef, useState } from "react";
 import { Archive, BookOpen, Info, Layers, Plus, Save, Sparkles, Trash2 } from "lucide-react";
 import { Modal } from "../prototype/ui.tsx";
 import { SlidingTabList } from "./SegmentedTabs.tsx";
+import { sessionDollars, type SessionUsage } from "../session-usage.ts";
 import type { ContextBreakdown, ContextMemorySource, DesktopToolInfo, Snapshot } from "../shared.ts";
 
 const promptStateLabels: Record<NonNullable<ContextMemorySource["promptState"]>, string> = {
@@ -17,6 +18,7 @@ export function MemoryStatusDialog({
 	initialTab = "memory",
 	drafts,
 	snapshot,
+	usage,
 	gitBranch,
 	onInitPrompt,
 	onCompact,
@@ -29,6 +31,7 @@ export function MemoryStatusDialog({
 	drafts: Map<string, string>;
 	initialTab?: "memory" | "context" | "status";
 	snapshot: Snapshot;
+	usage: SessionUsage;
 	gitBranch?: string;
 	onInitPrompt: () => void;
 	onCompact?: (instructions?: string) => Promise<void>;
@@ -493,9 +496,9 @@ export function MemoryStatusDialog({
 							</div>
 							<div className="cc-status-card">
 								<span>费用与 Token 汇总</span>
-								<strong>{stats ? `$${stats.cost.toFixed(4)}` : "$0.0000"}</strong>
+								<strong>{sessionDollars(usage.cost)}</strong>
 								<small>
-									{stats ? `in ${stats.tokens.input} · out ${stats.tokens.output} · cache ${stats.tokens.cacheRead}` : "-"}
+									输入 {usage.tokens.input} · 输出 {usage.tokens.output} · 总计 {usage.tokens.total} tokens
 								</small>
 							</div>
 							<div className="cc-status-card">

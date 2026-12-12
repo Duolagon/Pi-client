@@ -165,6 +165,7 @@ import { DEFAULT_OUTPUT_STYLE, discoverOutputStyles, findOutputStyle, outputStyl
 import { EDITOR_CHOICES, type EditorChoice } from "./editor-open.ts";
 import { UsageStatsCollector, localDay } from "./usage-stats.ts";
 import { addReviewUsage, auxiliaryFile, readAuxiliaryLedger, readReviewUsage, ReviewLedger, type AuxiliarySource, type ReviewBudget, type ReviewCharge } from "./review-usage.ts";
+import { sumTokens } from "./session-usage.ts";
 import type { AuxiliaryCosts } from "./shared.ts";
 import { ToolSettingsStore } from "./tool-settings.ts";
 import { evaluatePermission, validatePermissionRule } from "./permission-policy.ts";
@@ -300,6 +301,7 @@ const DEFAULT_GRAIL_TIMEOUT_SEC = 900;
 interface GrailRecord {
 	version: 1;
 	spentUsd?: number;
+	tokens?: SessionStats["tokens"];
 	archivedUsage?: ReviewCharge[];
 	/** Seal times; wish N starts after sealedAt[N - 1]. */
 	sealedAt: number[];
@@ -1109,18 +1111,22 @@ export class DesktopService {
 		});
 	}
 
-	private async independentSpend(owner: string, includeChildren: boolean): Promise<number> {
+	private async independentUsage(owner: string, includeChildren: boolean) {
 		const [grail, wolf, extra] = await Promise.all([
 			this.readGrail(owner), this.werewolf.state(owner), this.auxiliaryCosts(owner, includeChildren),
 		]);
-		return new ReviewLedger(grail.verdicts, grail).spentUsd + (wolf.spentUsd ?? 0) + extra.btw + extra.commit + (extra.delegated ?? 0);
+		const ledger = new ReviewLedger(grail.verdicts, grail);
+		return {
+			cost: ledger.spentUsd + (wolf.spentUsd ?? 0) + extra.btw + extra.commit + (extra.delegated ?? 0),
+			tokens: sumTokens(ledger.tokens, wolf.tokens, extra.tokens),
+		};
 	}
 
 	/** The root's Pi session already includes usage from subagents that reported back. */
 	private async rootCostLimit(owner: string, exclude?: string): Promise<number> {
 		const cap = this.store.settings.maxCostUsd ?? 0;
 		if (!cap) return 0;
-		const independent = await this.independentSpend(owner, true);
+		const { cost: independent } = await this.independentUsage(owner, true);
 		let reserved = 0;
 		for (const [id, reservation] of this.costReservations)
 			if (id !== exclude && reservation.owner === owner) reserved += reservation.amount;
@@ -1173,7 +1179,7 @@ export class DesktopService {
 	}
 
 	private auxiliaryRuns = new Map<string, { conversationId: string; controller: AbortController; finished: Promise<void> }>();
-	private childIndependentSpend = new Map<string, Promise<number>>();
+	private childIndependentSpend = new Map<string, Promise<{ cost: number; tokens: SessionStats["tokens"] }>>();
 
 	private delegatedConversations(owner: string) {
 		const descendants = new Set<string>();
@@ -1200,19 +1206,20 @@ export class DesktopService {
 		const [btw, commit] = await Promise.all([
 			readAuxiliaryLedger(this.options.dataDir, id, "btw"), readAuxiliaryLedger(this.options.dataDir, id, "commit"),
 		]);
-		const costs: AuxiliaryCosts = { btw: btw.spentUsd, commit: commit.spentUsd };
+		const costs: AuxiliaryCosts = { btw: btw.spentUsd, commit: commit.spentUsd, tokens: sumTokens(btw.tokens, commit.tokens) };
 		if (!includeChildren) return costs;
 		for (const child of this.delegatedConversations(id)) {
 			let pending = this.childIndependentSpend.get(child);
 			if (!pending) {
-				pending = this.independentSpend(child, false);
+				pending = this.independentUsage(child, false);
 				this.childIndependentSpend.set(child, pending);
 				void pending.catch(() => {
 					if (this.childIndependentSpend.get(child) === pending) this.childIndependentSpend.delete(child);
 				});
 			}
-			const spent = await pending;
-			if (spent) costs.delegated = (costs.delegated ?? 0) + spent;
+			const { cost, tokens } = await pending;
+			if (cost) costs.delegated = (costs.delegated ?? 0) + cost;
+			costs.tokens = sumTokens(costs.tokens, tokens);
 		}
 		return costs;
 	}
@@ -1278,7 +1285,7 @@ export class DesktopService {
 					ledger.add({ id, at: Date.now(), model: model.provider + "/" + model.id, usage });
 					const file = auxiliaryFile(this.options.dataDir, conversationId, source);
 					await mkdir(dirname(file), { recursive: true, mode: 0o700 });
-					await this.atomicJson(file, { version: 1, spentUsd: ledger.spentUsd, archivedUsage: ledger.archive([]) });
+					await this.atomicJson(file, { version: 1, spentUsd: ledger.spentUsd, tokens: ledger.tokens, archivedUsage: ledger.archive([]) });
 					if (this.options.onAuxiliaryCosts && !this.closed)
 						this.options.onAuxiliaryCosts({ conversationId, costs: await this.auxiliaryCosts(conversationId) });
 				});
@@ -2187,6 +2194,7 @@ export class DesktopService {
 				if (record.day < report.since || record.day > today) continue;
 				if (record.source === "btw" || record.source === "commit") {
 					auxiliaryCosts[record.source] += record.cost;
+					auxiliaryCosts.tokens = sumTokens(auxiliaryCosts.tokens, record);
 					continue;
 				}
 				costs[record.source] += record.cost;
@@ -5571,6 +5579,7 @@ export class DesktopService {
 					version: 1,
 					baselineId: typeof record.baselineId === "string" ? record.baselineId : undefined,
 					spentUsd: record.spentUsd,
+					tokens: record.tokens,
 					archivedUsage: record.archivedUsage,
 					sealedAt: record.sealedAt.filter((item): item is number => Number.isFinite(item)),
 					verdicts: record.verdicts.filter((item) => item && typeof item === "object" && typeof item.grade === "string"),
@@ -5594,6 +5603,7 @@ export class DesktopService {
 			for (const verdict of record.verdicts) ledger.add(verdict);
 			record.verdicts.splice(0, Math.max(0, record.verdicts.length - 200));
 			record.spentUsd = ledger.spentUsd;
+			record.tokens = ledger.tokens;
 			record.archivedUsage = ledger.archive(record.verdicts);
 			await mkdir(join(this.options.dataDir, "grail"), { recursive: true, mode: 0o700 });
 			await this.atomicJson(this.grailFile(conversationId), record, beforePublish);
@@ -5702,12 +5712,14 @@ export class DesktopService {
 				readinessReason = "无法比较当前代码和 Git 检查点。请确认工作目录和检查点可访问。";
 			}
 		}
+		const ledger = new ReviewLedger(record.verdicts, record);
 		return {
 			conversationId: conversation.id,
 			wish: scope.wish,
 			running: running && { id: running.id, step: running.step, startedAt: running.startedAt },
 			verdicts: record.verdicts,
-			spentUsd: new ReviewLedger(record.verdicts, record).spentUsd,
+			spentUsd: ledger.spentUsd,
+			tokens: ledger.tokens,
 			hasDiff: readiness === "ready",
 			stale,
 			readiness,

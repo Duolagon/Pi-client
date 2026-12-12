@@ -374,6 +374,7 @@ export class WerewolfService {
 			...empty, enabled: value.inherited === true ? empty.enabled : value.enabled,
 			...(projectDefault === undefined ? {} : { inherited: value.inherited === true }),
 			spentUsd: ledger.spentUsd,
+			tokens: ledger.tokens,
 			budgetUsd: typeof value.budgetUsd === "number" ? value.budgetUsd : undefined,
 			reviews: (value.reviews as WerewolfReview[]).map((item) =>
 				item.status === "pending" && !this.runs.has(item.id)
@@ -394,13 +395,14 @@ export class WerewolfService {
 			for (const review of state.reviews) ledger.add(review);
 			state.reviews = capReviews(state.reviews);
 			state.spentUsd = ledger.spentUsd;
+			state.tokens = ledger.tokens;
 			const archivedUsage = ledger.archive(state.reviews);
 			const target = this.file(conversationId);
 			const temporary = `${target}.${randomUUID()}.tmp`;
 			await mkdir(join(this.dataDir, "werewolf"), { recursive: true, mode: 0o700 });
 			try {
 				await writeFile(temporary, JSON.stringify({ version: 1, enabled: state.enabled, inherited: state.inherited,
-					spentUsd: state.spentUsd, budgetUsd: state.budgetUsd, reviews: state.reviews, archivedUsage }), { mode: 0o600 });
+					spentUsd: state.spentUsd, tokens: state.tokens, budgetUsd: state.budgetUsd, reviews: state.reviews, archivedUsage }), { mode: 0o600 });
 				await rename(temporary, target);
 			} finally {
 				await rm(temporary, { force: true });

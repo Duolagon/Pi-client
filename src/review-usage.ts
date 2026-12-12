@@ -1,6 +1,7 @@
 import { lstat, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { GrailVerdict, ReviewUsage } from "./shared.ts";
+import type { GrailVerdict, ReviewUsage, SessionStats } from "./shared.ts";
+import { latestTokens, sumTokens } from "./session-usage.ts";
 import { localDay, MAX_USAGE_DAYS, type UsageRecord } from "./usage-stats.ts";
 import type { WerewolfReview } from "./werewolf-types.ts";
 
@@ -48,12 +49,14 @@ type Report = GrailVerdict | WerewolfReview;
 export class ReviewLedger {
 	private readonly charges = new Map<string, ReviewCharge>();
 	spentUsd = 0;
+	tokens = sumTokens();
 
-	constructor(reports: Report[], saved: { archivedUsage?: ReviewCharge[]; spentUsd?: number }) {
+	constructor(reports: Report[], saved: { archivedUsage?: ReviewCharge[]; spentUsd?: number; tokens?: SessionStats["tokens"] }) {
 		for (const report of reports) this.add(report);
 		if (Array.isArray(saved.archivedUsage)) for (const charge of saved.archivedUsage) this.add(charge);
 		// A historic lifetime total has no date or model. Never add it to /stats.
 		this.spentUsd = Math.max(this.spentUsd, count(saved.spentUsd));
+		this.tokens = latestTokens(this.tokens, saved.tokens);
 	}
 
 	add(item: Report | ReviewCharge): void {
@@ -73,6 +76,7 @@ export class ReviewLedger {
 				cacheRead: count(usage?.cacheRead), cacheWrite: count(usage?.cacheWrite), cost, messages },
 		});
 		this.spentUsd += cost;
+		this.tokens = sumTokens(this.tokens, usage);
 	}
 
 	/** Save only charges missing from the retained reports, for the longest supported /stats window. */

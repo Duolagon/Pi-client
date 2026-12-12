@@ -411,6 +411,8 @@ export interface UsageBucket {
 export interface AuxiliaryCosts {
 	btw: number;
 	commit: number;
+	/** Token receipts for these independent calls, including cached tokens. */
+	tokens?: SessionStats["tokens"];
 	/** Independent model calls in delegated conversations, outside native child usage. */
 	delegated?: number;
 }
@@ -594,6 +596,7 @@ export interface GrailVerdict {
 	previousGrade?: GrailGrade;
 }
 export interface GrailState {
+	tokens?: SessionStats["tokens"];
 	conversationId: string;
 	wish: number;
 	/** Lifetime settled cost, including cancelled runs and charges from expired reports. */

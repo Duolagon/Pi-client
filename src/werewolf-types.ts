@@ -1,4 +1,4 @@
-import type { ReviewUsage } from "./shared.ts";
+import type { ReviewUsage, SessionStats } from "./shared.ts";
 
 export type WerewolfClaimStatus = "verified" | "contradicted" | "unverified";
 
@@ -66,6 +66,7 @@ export interface WerewolfReview {
 }
 
 export interface WerewolfState {
+	tokens?: SessionStats["tokens"];
 	conversationId: string;
 	enabled: boolean;
 	projectDefault?: boolean;

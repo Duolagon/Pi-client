@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Archive, BarChart3, Layers } from "lucide-react";
-import type { AuxiliaryCosts, Provider, ProviderBalanceResult, Snapshot } from "../shared.ts";
+import type { Provider, ProviderBalanceResult, Snapshot } from "../shared.ts";
+import { sessionDollars, type SessionUsage } from "../session-usage.ts";
 import { SurfacePresence } from "./Presence.tsx";
 import { desktopProvider } from "./status-line-state.ts";
 
@@ -114,7 +115,7 @@ export function StatusLine({
 	snapshot,
 	running,
 	gitBranch,
-	reviewCosts,
+	usage,
 	hideModel = false,
 	canCompact = false,
 	onCompact,
@@ -124,7 +125,7 @@ export function StatusLine({
 	snapshot: Snapshot;
 	running: boolean;
 	gitBranch?: string;
-	reviewCosts?: { grail: number; werewolf: number; pending: boolean };
+	usage: SessionUsage;
 	hideModel?: boolean;
 	canCompact?: boolean;
 	onCompact?: () => void;
@@ -133,11 +134,6 @@ export function StatusLine({
 }) {
 	const [hudOpen, setHudOpen] = useState(false);
 	const rootRef = useRef<HTMLSpanElement>(null);
-	const activeId = snapshot.active?.id;
-	const [lastCosts, setLastCosts] = useState<{ conversationId: string; costs: AuxiliaryCosts }>();
-	useEffect(() => window.pi?.onAuxiliaryCosts?.(event => {
-		if (event.conversationId === activeId) setLastCosts(event);
-	}), [activeId]);
 
 	useEffect(() => {
 		if (!hudOpen) return;
@@ -156,12 +152,7 @@ export function StatusLine({
 	}, [hudOpen]);
 
 	const stats = snapshot.stats;
-	// A snapshot started before the accounting event can arrive after it. Lifetime charges only increase.
-	const live = lastCosts?.conversationId === activeId ? lastCosts?.costs : undefined;
-	const btw = Math.max(snapshot.auxiliaryCosts?.btw ?? 0, live?.btw ?? 0);
-	const commit = Math.max(snapshot.auxiliaryCosts?.commit ?? 0, live?.commit ?? 0);
-	const delegated = Math.max(snapshot.auxiliaryCosts?.delegated ?? 0, live?.delegated ?? 0);
-	const recordedCost = (stats?.cost ?? 0) + (reviewCosts?.grail ?? 0) + (reviewCosts?.werewolf ?? 0) + btw + commit + delegated;
+	const { btw, commit, delegated, cost: recordedCost, tokens, reviewCosts } = usage;
 	const contextUsage = stats?.contextUsage;
 	const contextPct = contextUsage?.percent ?? undefined;
 	const contextPending = contextUsage?.tokens === null;
@@ -173,9 +164,8 @@ export function StatusLine({
 	const balance = balanceLabel(useProviderBalance(provider, balanceEnabled, running));
 	const modelName = model ? model.name || model.id : undefined;
 	const visibleModelName = hideModel ? undefined : modelName;
-	const tokens = stats?.tokens;
-	const showUsage = Boolean(contextPending || contextPct !== undefined || (tokens && tokens.total > 0) || recordedCost > 0);
-	const interactive = Boolean(onOpenContext || onOpenStats || tokens || balance || recordedCost > 0);
+	const showUsage = Boolean(contextPending || contextPct !== undefined || tokens.total > 0 || recordedCost > 0);
+	const interactive = Boolean(onOpenContext || onOpenStats || stats || tokens.total || balance || recordedCost > 0);
 	const showIdleCtxRing = hideModel && !showUsage && Boolean(snapshot.active && interactive);
 	if (!visibleModelName && !showUsage && !gitBranch && !balance && !showIdleCtxRing) return null;
 
@@ -206,12 +196,12 @@ export function StatusLine({
 				{contextPending && <span className="cc-status-item cc-status-ctx">Ctx 待更新</span>}
 				{showUsage && !contextPending && contextPct === undefined && tokens && tokens.total > 0 && (
 					<span className="cc-status-item">
-						累计 {Math.round(tokens.total / 1000)}k tok
+						累计 {tokens.total < 1000 ? tokens.total : Math.round(tokens.total / 1000) + "k"} tok
 					</span>
 				)}
 				{recordedCost > 0 && (
 					<span className="cc-status-item" title="本会话已记录费用，含独立核验、鉴定、侧问和提交说明">
-						${recordedCost.toFixed(recordedCost < 0.001 ? 5 : 4)}
+						{sessionDollars(recordedCost)}
 					</span>
 				)}
 				{gitBranch && (
@@ -265,12 +255,12 @@ export function StatusLine({
 							</div>
 							<div>
 								<span>会话估算合计</span>
-								<strong>{stats || recordedCost > 0 ? `$${recordedCost.toFixed(recordedCost > 0 && recordedCost < 0.001 ? 6 : 4)}` : "暂无记录"}</strong>
+								<strong>{stats || recordedCost > 0 ? sessionDollars(recordedCost) : "暂无记录"}</strong>
 							</div>
 						</div>
 						{reviewCosts && (reviewCosts.werewolf > 0 || reviewCosts.grail > 0 || reviewCosts.pending) && (
 							<p className="cc-telemetry-balance">
-								主会话 {stats ? `$${stats.cost.toFixed(4)}` : "待更新"} · 核验 ${reviewCosts.werewolf.toFixed(4)} · 鉴定 ${reviewCosts.grail.toFixed(4)}
+								主会话 {stats ? sessionDollars(stats.cost) : "待更新"} · 核验 {sessionDollars(reviewCosts.werewolf)} · 鉴定 {sessionDollars(reviewCosts.grail)}
 								{reviewCosts.pending && " · 评审进行中，费用待更新"}
 							</p>
 						)}

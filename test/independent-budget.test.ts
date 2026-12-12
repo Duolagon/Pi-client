@@ -87,7 +87,7 @@ test("concurrent side and draft receipts count once without retaining text or re
 		runs[3].add({ role: "assistant", usage: { input: 0, output: 0, cost: { total: 0 } } });
 	} finally { await Promise.all(runs.flatMap(run => [run.finish(), run.finish()])); }
 	assert.ok(Math.abs(await limit() - 0.004) < 1e-12);
-	const costs = { btw: 0.003, commit: 0.003 };
+	const costs = { btw: 0.003, commit: 0.003, tokens: { input: 27, output: 6, cacheWrite: 9, cacheRead: 3, total: 45 } };
 	assert.equal(events.length, 3);
 	assert.deepEqual(events.at(-1), { conversationId: id, costs });
 	assert.deepEqual((await service.snapshot()).auxiliaryCosts, costs);

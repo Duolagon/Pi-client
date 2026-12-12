@@ -9,6 +9,7 @@ import { SurfacePresence } from "./Presence.tsx";
 import { CommandSealIcon } from "./GrailIcons.tsx";
 import { StarterActions } from "./Welcome.tsx";
 import { StatusLine } from "./StatusLine.tsx";
+import type { SessionUsage } from "../session-usage.ts";
 import { fileReferences, insertFileReference, isDesktopWorkspaceContext, referenceQuery, removeFileReference, visiblePromptText } from "../file-references.ts";
 import "./composer-controls.css";
 
@@ -175,7 +176,7 @@ export function LiveComposer({
 	onFocusSubagentPanel,
 	inputRef,
 	gitBranch,
-	reviewCosts,
+	usage,
 	dockStatus,
 	backgroundWork,
 	onOpenBackgroundWork,
@@ -214,7 +215,7 @@ export function LiveComposer({
 	inputRef?: React.MutableRefObject<HTMLTextAreaElement | null>;
 	/** Workspace git branch; absent when the project is not a git repository. */
 	gitBranch?: string;
-	reviewCosts?: { grail: number; werewolf: number; pending: boolean };
+	usage: SessionUsage;
 	/** Live top-strip status fused inside the top rim of the unified composer card. */
 	dockStatus?: {
 		active: boolean;
@@ -767,7 +768,7 @@ export function LiveComposer({
 					</button>
 				)}
 				<StatusLine
-					reviewCosts={reviewCosts}
+					usage={usage}
 					snapshot={snapshot}
 					running={running}
 					hideModel

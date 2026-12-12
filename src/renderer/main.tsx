@@ -70,6 +70,7 @@ import { grailWording, latestVerdict, revealDecision } from "./grail-view.ts";
 import { applyGrailEvent } from "./grail-state.ts";
 import { IconButton, Modal, PiMark, menuKeyNav } from "../prototype/ui.tsx";
 import { useDesktop } from "./useDesktop.ts";
+import { sessionDollars, sessionUsage, type AuxiliaryEvent } from "../session-usage.ts";
 import { TranscriptView, type TodoItem } from "./TranscriptView.tsx";
 import { TodoChecklist } from "./TodoChecklist.tsx";
 import { todoLabel } from "./todo-list.ts";
@@ -520,6 +521,11 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		setPreviewUrl(url);
 	}, [setPane, setPreviewUrl]);
 	const { state: werewolf, toggle: toggleWerewolf, configure: configureWerewolf, toggling: togglingWerewolf, setDisputed } = useWerewolf(api.werewolf, activeConversationId);
+	const [lastCosts, setLastCosts] = useState<AuxiliaryEvent>();
+	useEffect(() => api.onAuxiliaryCosts?.(event => {
+		if (event.conversationId === activeConversationId) setLastCosts(event);
+	}), [activeConversationId]);
+	const usage = sessionUsage(snapshot, lastCosts, grail, werewolf);
 	const currentTurnData = turnData?.conversationId === activeConversationId ? turnData : undefined;
 	const hasContextEdits = useMemo(() => currentTurnData?.entries.entries.some(entry => entry.type === "context_edit"), [currentTurnData]);
 	const needsAssistantHistory = hasContextEdits || Boolean(werewolf?.reviews.length);
@@ -1371,10 +1377,11 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		} else if (action === "preview") {
 			openPreview();
 		} else if (action === "cost") {
-			const s = snapshot?.stats;
-			if (s) {
+			const { tokens, cost, reviewCosts } = usage;
+			if (snapshot?.stats || tokens.total || cost) {
 				app.setNotice(
-					`会话统计：输入 ${s.tokens.input} · 输出 ${s.tokens.output} · 总计 ${s.tokens.total} tokens · 费用 $${s.cost.toFixed(4)}`,
+					`会话统计 · 输入 ${tokens.input} · 输出 ${tokens.output} · 缓存 ${tokens.cacheRead + tokens.cacheWrite} · 总计 ${tokens.total} tokens · 费用 ${sessionDollars(cost)}` +
+					(reviewCosts.pending ? " · 评审进行中" : ""),
 				);
 			} else {
 				app.setNotice("当前会话暂无 Token 统计。");
@@ -2035,12 +2042,6 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		snapshot.active?.goal?.active && `目标 ${snapshot.active.goal.turnsUsed}/${snapshot.active.goal.maxTurns} 轮`,
 	].filter(Boolean).join(" · ");
 	const activeGrail = grail?.conversationId === activeConversationId ? grail : undefined;
-	const activeReview = werewolf?.conversationId === activeConversationId ? werewolf : undefined;
-	const reviewCosts = {
-		grail: activeGrail?.spentUsd ?? activeGrail?.verdicts.reduce((sum, item) => sum + (item.usage?.cost ?? item.costUsd ?? 0), 0) ?? 0,
-		werewolf: activeReview?.spentUsd ?? 0,
-		pending: Boolean(activeGrail?.running || activeReview?.reviews.some(item => item.status === "pending")),
-	};
 	const latestGrailVerdict = latestVerdict(activeGrail);
 	const historicalGrail = activeGrail?.verdicts.at(-1);
 	const grailReportVerdict = grailReportId ? activeGrail?.verdicts.find((verdict) => verdict.id === grailReportId) : undefined;
@@ -3621,7 +3622,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 							onFocusSubagentPanel={() => subagentPanelRef.current?.focusFirst() ?? false}
 							inputRef={composerInputRef}
 							gitBranch={gitSummary?.isGit && gitSummary.branch ? gitSummary.branch : undefined}
-							reviewCosts={reviewCosts}
+							usage={usage}
 							backgroundWork={(() => {
 								const work = backgroundWork(tasksList, externalTasksList, snapshot.active?.id);
 								return { ...work, shells: activeShellRecords.filter((shell) => shell.status === "running").length };
@@ -4275,6 +4276,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 					initialTab={memoryTab}
 					drafts={memoryDrafts.current}
 					snapshot={snapshot}
+					usage={usage}
 					gitBranch={gitSummary?.branch}
 					onInitPrompt={sendInitPrompt}
 					onCompact={async (customInstructions) => {

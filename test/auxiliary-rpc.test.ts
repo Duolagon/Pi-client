@@ -120,6 +120,20 @@ test("a side question submitted during a switch stays with the original session"
 	assert.ok(((await service.usageStats()).auxiliaryCosts?.btw ?? 0) > 0);
 });
 
+test("a side-only conversation exposes its own /cost tokens and fee after restart", { timeout: 30000 }, async t => {
+	const { service, requests, id, restart } = await setup(t, 443);
+	await service.askBtw("standalone question", id);
+	const expected = (await service.usageStats()).totals;
+	assert.equal(expected.tokens, 450);
+	assert.ok(expected.cost > 0);
+	for (const snapshot of [await service.snapshot(), await (await restart()).snapshot()]) {
+		assert.equal(snapshot.messages.length, 0);
+		assert.equal(snapshot.auxiliaryCosts?.btw, expected.cost);
+		assert.deepEqual(snapshot.auxiliaryCosts?.tokens, { input: 443, output: 7, cacheRead: 0, cacheWrite: 0, total: 450 });
+	}
+	assert.equal(requests.length, 1);
+});
+
 test("cutoff, empty and fallback answers retain their usage without exposing hidden text", { timeout: 30000 }, async t => {
 	const { service, requests, id } = await setup(t);
 	const blank = await service.askBtw("TEST_BLANK TEST_LENGTH", id);

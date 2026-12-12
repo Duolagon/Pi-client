@@ -2216,6 +2216,10 @@ async function verifyClient() {
 	await sideHud.filter({ hasText: "$0.0012" }).click();
 	await page.getByRole("region", { name: "会话遥测明细", exact: true }).getByText(/侧问 \$0\.001230/).waitFor();
 	await page.keyboard.press("Escape");
+	await submit("/cost");
+	await page.getByText(/会话统计.*总计 450 tokens.*\$0\.001230/).waitFor({ timeout: 5000 });
+	assert.equal((await snapshot()).messages.length, 0, "/cost should not send a prompt or store a side question in chat");
+	checks.push("/cost in a side-only session matches the current session's token and dollar totals");
 	checks.push("/btw charges update the originating session's status line and cost breakdown without a reload");
 	await statusAccordion.click();
 	assert.equal(await statusAccordion.getAttribute("aria-expanded"), "false");
