@@ -1,3 +1,4 @@
+import { presentGoals } from "./transcript-presentation.ts";
 import "../prototype/style.css";
 import "./style.css";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type ReactNode } from "react";
@@ -536,7 +537,8 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const assistantData = useMemo(() => currentTurnData
 		? displayTurnHistory(rawHistory, currentTurnData.entries, { includeAssistants: needsAssistantHistory, running }) : undefined,
 		[rawHistory, currentTurnData, needsAssistantHistory, running]);
-	const history = assistantData?.transcript ?? rawHistory;
+	const nativeHistory = assistantData?.transcript ?? rawHistory;
+	const history = useMemo(() => ({ ...nativeHistory, messages: presentGoals(nativeHistory.messages) }), [nativeHistory]);
 	const transcriptIndex = useMemo(() => transcriptRows(history.messages), [history.messages]);
 	const currentJump = jump?.owner === activeConversationId ? jump : undefined;
 	const markAnswerSeen = useCallback((timestamp: number) => {
@@ -1274,7 +1276,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 						maxCostUsd: parsed.maxCostUsd,
 					});
 					if (next.active?.id === id && next.active.goal?.active)
-						app.setNotice(`目标模式已启动（最多 ${parsed.maxTurns} 轮${parsed.maxCostUsd ? `，上限 $${parsed.maxCostUsd}` : ""}）。`);
+						app.setNotice(`目标模式已启动（最多 ${parsed.maxTurns} 轮${parsed.maxCostUsd ? `，上限 $${parsed.maxCostUsd}，按请求结算，单次可能超限` : ""}）。`);
 					return next;
 				});
 			} catch (cause) {

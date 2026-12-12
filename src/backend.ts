@@ -152,7 +152,7 @@ import { providerModels, providerPresets } from "./provider-presets.ts";
 import { memoryLimit, memoryName, privateMemoryLabel, readProjectText } from "./project-memory.ts";
 import { LanguageService, buildWorkspaceOutline, formatCodeIntelligence, formatLspDiagnostics, isLspSupportedFile, type CodeIntelligenceOperation, type CodePosition } from "./language-service.ts";
 import {
-	buildGoalInitialPrompt, DEFAULT_GOAL_MAX_TURNS, evaluateGoalContinuation, goalTurn, MAX_GOAL_TURNS,
+	buildGoalInitialPrompt, goalEnvelope, goalTitle, DEFAULT_GOAL_MAX_TURNS, evaluateGoalContinuation, goalTurn, MAX_GOAL_TURNS,
 	GoalChildren, goalCostLimitReached, ownsGoalTurn, type GoalState, type GoalTurn,
 } from "./goal-mode.ts";
 import { planRelativePath } from "./plan-path.ts";
@@ -4589,7 +4589,7 @@ export class DesktopService {
 				if (this.closed || (launch !== undefined && this.launches.get(active.id) !== launch))
 					throw new Error("任务已取消。");
 				if (active.title === "新会话") {
-					active.title = command.message.trim().split("\n")[0].slice(0, 60) || "新会话";
+					active.title = goalTitle(goal && active.goal ? active.goal.objective : command.message) || "新会话";
 					await agent.request({ type: "set_session_name", name: active.title });
 				}
 				active.updatedAt = Date.now();
@@ -5695,7 +5695,7 @@ export class DesktopService {
 			const content = entry.message.content;
 			const text = typeof content === "string" ? visiblePromptText(content) : content.flatMap((block, index) =>
 				block.type === "text" && !(index > 0 && isDesktopWorkspaceContext(block.text)) ? [block.text] : []).join("\n");
-			return text.trim() ? [text.slice(0, 8000)] : [];
+			return text.trim() ? [(goalEnvelope(text)?.objective ?? text).slice(0, 8000)] : [];
 		}).slice(-8);
 		if (!requirements.length) return skip("这一轮的用户要求没有文字内容。");
 		// Everything the host itself recorded this turn: verification runs with their counts, and every write.
@@ -8584,7 +8584,7 @@ export class DesktopService {
 		live.goal = evaluation.next;
 		if (!evaluation.next.active) this.revokeGoalChildren(live.id, this.goalBindings.get(live));
 		await this.persist();
-		if (live.goal === evaluation.next && evaluation.next.costLimitReached)
+		if (live.goal === evaluation.next && !evaluation.next.active)
 			this.emit({ conversationId: live.id, event: { type: "goal_stopped", goal: evaluation.next, notice: evaluation.next.stopReason } });
 		const nextPrompt = evaluation.continuePrompt;
 		// Active children will wake the parent through their ordinary result delivery.
@@ -9878,7 +9878,8 @@ export class DesktopService {
 		}
 		const annotateConversation = (stored: Conversation): Conversation => {
 			const turnTier = this.runtimes.get(stored.id)?.turnTier;
-			const conv = turnTier ? { ...stored, turnTier } : stored;
+			const legacyTitle = stored.goal && /^\[目标模式已启动（最多 \d+ 轮(?:，费用上限 \$[\d.]+)?）\]$/.test(stored.title);
+			const conv = legacyTitle || turnTier ? { ...stored, turnTier, title: legacyTitle ? goalTitle(stored.goal!.objective) : stored.title } : stored;
 			const parentId = delegatedParents.get(conv.id);
 			if (!parentId) return conv;
 			return { ...conv, kind: "subagent", parentConversationId: conv.parentConversationId ?? parentId };

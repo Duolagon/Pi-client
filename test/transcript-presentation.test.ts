@@ -1,9 +1,10 @@
+import { buildGoalInitialPrompt, buildGoalContinuePrompt } from "../src/goal-mode.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
 import { wrapDesktopWorkspaceContext } from "../src/file-references.ts";
 import {
-	isExecutionStep, outputLimitNotice, promptText, stepDuration, summarizeSteps, summarizeTurn, toolOutcome,
+	isExecutionStep, outputLimitNotice, presentGoals, promptText, stepDuration, summarizeSteps, summarizeTurn, toolOutcome,
 	type ExecutionStep,
 } from "../src/renderer/transcript-presentation.ts";
 
@@ -115,4 +116,17 @@ test("final results overrule stale progress, including rejected writes", () => {
 	assert.equal(toolOutcome({ isError: true }, { status: "done" }, false), "error");
 	assert.equal(toolOutcome({ isError: true }, { status: "running" }, true), "error");
 	assert.equal(toolOutcome({ isError: false }, { status: "error" }, false), "done");
+});
+
+test("goal display keeps the real objective and hides only the protocol on goal replies", () => {
+	const goal = { active: true, status: "running" as const, objective: "修复计数\n并验证", maxTurns: 2, maxCostUsd: 0.01, turnsUsed: 1, startedAt: 1 };
+	const user = (content: string) => ({ role: "user" as const, content, timestamp: 1 });
+	const done = fauxAssistantMessage("已完成\n\n<goal-achieved/>", { stopReason: "stop" });
+	const native = [user(buildGoalInitialPrompt(goal)), user(buildGoalContinuePrompt(goal)), done, user("展示控制标记"), done];
+	const shown = presentGoals(native);
+	assert.equal(shown[0].content, "目标 · 修复计数\n并验证");
+	assert.equal(shown[1].content, "继续目标 · 修复计数\n并验证");
+	assert.doesNotMatch(JSON.stringify(shown[2]), /goal-achieved/);
+	assert.equal(shown[4], done);
+	assert.match(JSON.stringify(native[2]), /goal-achieved/);
 });

@@ -1,3 +1,4 @@
+import { goalEnvelope, isGoalAchieved } from "../goal-mode.ts";
 import { isDesktopWorkspaceContext, visiblePromptText } from "../file-references.ts";
 import type { Message } from "../shared.ts";
 import type { ToolProgress } from "./messages.ts";
@@ -143,4 +144,23 @@ export function summarizeTurn<T extends TurnMessage>(
 		add(message);
 	}
 	return result;
+}
+
+/** Only project for display. The native message and its offsets remain intact for settlement and audit. */
+export function presentGoals(messages: Message[]): Message[] {
+	let inGoal = false;
+	return messages.map(message => {
+		if (message.role === "user") {
+			const envelope = goalEnvelope(promptText(message));
+			inGoal = Boolean(envelope);
+			if (!envelope) return message;
+			const label = envelope.continuation ? "继续目标" : "目标";
+			return { ...message, content: label + " · " + envelope.objective };
+		}
+		if (!inGoal || message.role !== "assistant" || message.stopReason !== "stop") return message;
+		const last = message.content.findLast(block => block.type === "text" && block.text.trim());
+		if (last?.type !== "text" || !isGoalAchieved(last.text)) return message;
+		const text = last.text.trimEnd().split(/\r?\n/).slice(0, -1).join("\n").trimEnd();
+		return { ...message, content: message.content.map(block => block === last ? { ...last, text: text || "目标已完成" } : block) };
+	});
 }

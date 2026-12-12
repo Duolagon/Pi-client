@@ -113,14 +113,15 @@ export function isGoalAchieved(assistantText: string): boolean {
 	return /^ {0,3}(?:<goal-achieved[ \t]*\/?>|<goal-complete[ \t]*\/?>|\[GOAL_ACHIEVED\])$/i.test(lastLine ?? "");
 }
 
+const initialInstructions = "\n\n请逐步推进并验证结果。只有在目标完全达成且验证通过后，才在回复末尾单独输出 `<goal-achieved/>`；如果本轮尚未完成，说明当前进展与下一步计划，系统会自动继续下一轮。";
+const continueInstructions = "\n请基于已有进展继续执行并验证；完成后在回复末尾单独输出 `<goal-achieved/>`。";
+
 export function buildGoalInitialPrompt(goal: GoalState): string {
 	const budgetParts = [`最多 ${goal.maxTurns} 轮`];
 	if (goal.maxCostUsd !== undefined) budgetParts.push(`费用上限 $${goal.maxCostUsd}`);
 	return [
 		`[目标模式已启动（${budgetParts.join("，")}）]`,
-		`目标：${goal.objective}`,
-		"",
-		"请逐步推进并验证结果。只有在目标完全达成且验证通过后，才在回复末尾单独输出 `<goal-achieved/>`；如果本轮尚未完成，说明当前进展与下一步计划，系统会自动继续下一轮。",
+		`目标：${goal.objective}${initialInstructions}`,
 	].join("\n");
 }
 
@@ -128,8 +129,7 @@ export function buildGoalContinuePrompt(goal: GoalState): string {
 	const remaining = Math.max(0, goal.maxTurns - goal.turnsUsed);
 	return [
 		`[目标模式自动继续 · 第 ${goal.turnsUsed + 1}/${goal.maxTurns} 轮，剩余 ${remaining} 轮]`,
-		`当前目标尚未标记完成：${goal.objective}`,
-		"请基于已有进展继续执行并验证；完成后在回复末尾单独输出 `<goal-achieved/>`。",
+		`当前目标尚未标记完成：${goal.objective}${continueInstructions}`,
 	].join("\n");
 }
 
@@ -208,4 +208,21 @@ export function evaluateGoalContinuation(
 		shouldContinue: true,
 		continuePrompt: buildGoalContinuePrompt(next),
 	};
+}
+
+/** Recognize only complete desktop-generated envelopes, never arbitrary mentions of a marker. */
+export function goalEnvelope(text: string): { objective: string; continuation: boolean } | undefined {
+	if (!text.startsWith("[目标模式")) return;
+	const start = /^\[目标模式已启动（最多 \d+ 轮(?:，费用上限 \$[\d.]+)?）\]\n目标：/.exec(text);
+	const more = /^\[目标模式自动继续 · 第 \d+\/\d+ 轮，剩余 \d+ 轮\]\n当前目标尚未标记完成：/.exec(text);
+	const header = start ?? more;
+	if (!header) return;
+	const ending = start ? initialInstructions : continueInstructions;
+	if (!text.endsWith(ending)) return;
+	const objective = text.slice(header[0].length, -ending.length).trim();
+	if (objective) return { objective, continuation: Boolean(more) };
+}
+
+export function goalTitle(objective: string) {
+	return objective.trim().split("\n")[0].slice(0, 60);
 }
