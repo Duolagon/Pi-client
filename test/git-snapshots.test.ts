@@ -458,3 +458,36 @@ test("oversized files stay out of rollback even if they later fit within the sna
 		await cleanup();
 	}
 });
+
+test("sealing prunes checkpoints beyond the cap and collects unreferenced blobs", async () => {
+	const { project, data, service, cleanup } = await fixture();
+	try {
+		const ids: string[] = [];
+		for (let i = 0; i < 32; i++) {
+			const start = await service.begin(project, "conversation-1", `turn ${i}`);
+			await writeFile(join(project, `file-${i}.txt`), `content ${i}\n`);
+			ids.push((await service.finish(project, start.id)).id);
+		}
+		let listed = await service.list(project, "conversation-1");
+		assert.equal(listed.length, 30);
+		assert.ok(!listed.some((item) => item.id === ids[0] || item.id === ids[1]));
+
+		// Blobs younger than the grace window survive; aged unreferenced ones are collected.
+		const blobsDir = join(data, "git-snapshots", "blobs");
+		const { utimes } = await import("node:fs/promises");
+		const stale = Date.now() / 1000 - 7200;
+		for (const name of await readdir(blobsDir)) await utimes(join(blobsDir, name), stale, stale);
+		const extra = await service.begin(project, "conversation-1", "gc trigger");
+		await service.finish(project, extra.id);
+		listed = await service.list(project, "conversation-1");
+		assert.equal(listed.length, 30);
+
+		// Every surviving manifest still resolves its entries; pruned ones are gone.
+		const diff = await service.diff(project, ids.at(-1)!, "file-31.txt");
+		assert.equal(diff.files.length, 1);
+		assert.match(diff.files[0].diff, /\+content 31/);
+		await assert.rejects(service.diff(project, ids[0]), /ENOENT|加载|不存在|失败/);
+	} finally {
+		await cleanup();
+	}
+});

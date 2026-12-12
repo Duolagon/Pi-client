@@ -34,6 +34,10 @@ const exec = promisify(execFile);
 export const MAX_CHECKPOINT_FILE_BYTES = 64 * 1024 * 1024;
 const maxSnapshotBytes = 512 * 1024 * 1024;
 const maxEntries = 50000;
+/** Sealed checkpoints kept per project; older ones are pruned at seal time. */
+const maxManifestsPerProject = 30;
+/** A blob must be unreferenced and at least this old before garbage collection. */
+const blobGraceMs = 60 * 60 * 1000;
 type Entry =
 	| { kind: "missing" }
 	| { kind: "directory"; mode: number }
@@ -121,6 +125,7 @@ export class GitSnapshots {
 			manifest.checkpoint.changes = changes(manifest.before, manifest.after, excluded);
 			manifest.checkpoint.status = "ready";
 			await this.save(manifest);
+			await this.pruneLocked(root);
 			return structuredClone(manifest.checkpoint);
 		});
 	}
@@ -143,6 +148,50 @@ export class GitSnapshots {
 			if (!manifest.after && manifest.checkpoint.kind === undefined)
 				await unlink(join(this.directory(root), `${id}.json`));
 		});
+	}
+
+	/**
+	 * Drop sealed checkpoints beyond the per-project cap, then delete blobs no
+	 * manifest references anywhere. Call only while serialized on `root`. Pending
+	 * snapshots stay: they either seal soon or are removed by abandonPending.
+	 */
+	private async pruneLocked(root: string): Promise<void> {
+		const ids = await this.checkpointIds(root);
+		const manifests: Manifest[] = [];
+		for (const id of ids) {
+			const manifest = await this.load(root, id).catch(() => undefined);
+			if (manifest) manifests.push(manifest);
+		}
+		const removable = manifests
+			.filter((manifest) => manifest.after)
+			.sort((a, b) => b.checkpoint.createdAt - a.checkpoint.createdAt)
+			.slice(maxManifestsPerProject);
+		if (!removable.length) return;
+		for (const manifest of removable)
+			await unlink(join(this.directory(root), `${manifest.checkpoint.id}.json`)).catch(() => {});
+		const referenced = new Set<string>();
+		for (const dir of await readdir(this.dataDir).catch(() => [] as string[])) {
+			if (dir === "blobs") continue;
+			for (const name of await readdir(join(this.dataDir, dir)).catch(() => [] as string[])) {
+				if (!/^[a-f0-9-]{36}\.json$/.test(name)) continue;
+				try {
+					const manifest = JSON.parse(await readFile(join(this.dataDir, dir, name), "utf8")) as Manifest;
+					for (const side of [manifest.before, manifest.after])
+						for (const entry of Object.values(side ?? {}))
+							if ((entry.kind === "file" || entry.kind === "symlink") && typeof entry.hash === "string")
+								referenced.add(entry.hash);
+				} catch {
+					// An unreadable manifest does not reference anything; the age guard still applies.
+				}
+			}
+		}
+		const cutoff = Date.now() - blobGraceMs;
+		for (const blob of await readdir(join(this.dataDir, "blobs")).catch(() => [] as string[])) {
+			if (referenced.has(blob)) continue;
+			const target = join(this.dataDir, "blobs", blob);
+			const info = await lstat(target).catch(() => undefined);
+			if (info?.isFile() && info.mtimeMs < cutoff) await unlink(target).catch(() => {});
+		}
 	}
 
 	/** List durable checkpoints for this project, newest first. */
