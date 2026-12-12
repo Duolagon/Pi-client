@@ -158,7 +158,8 @@ test("the root budget retains silent child turns across restart and counts a rep
 	let current = data.service;
 	// The root permission extension enforces this limit against the root's native session spend.
 	async function remaining() {
-		const caps = (await readdir(data.fixture.dataDir)).filter(name => name.startsWith(`cost-${data.parentId}-`));
+		// An atomic refresh can briefly leave a sibling .txt.<nonce>.tmp alongside the published cap.
+		const caps = (await readdir(data.fixture.dataDir)).filter(name => name.startsWith(`cost-${data.parentId}-`) && name.endsWith(".txt"));
 		assert.equal(caps.length, 1);
 		return Number(await readFile(join(data.fixture.dataDir, caps[0]), "utf8")) - ((await current.snapshot()).stats?.cost ?? 0);
 	}

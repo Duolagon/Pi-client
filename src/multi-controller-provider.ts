@@ -14,6 +14,11 @@ type Invoke = (
 	body: Record<string, unknown>,
 	signal?: AbortSignal,
 ) => Promise<Record<string, unknown> | undefined>;
+
+function tokenCount(value: unknown): number {
+	return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : 0;
+}
+
 export function nativeControllerProvider(id: string, nativeEffort: string | undefined, invoke: Invoke): ProviderConfig {
 	const api = "pi-desktop-codex-controller";
 	return {
@@ -97,6 +102,15 @@ export function nativeControllerProvider(id: string, nativeEffort: string | unde
 							},
 							options?.signal,
 						);
+						// Each native invocation has already spent these tokens, even if validation
+						// rejects its reply or a later corrective invocation fails.
+						const input = tokenCount(result?.input);
+						const cached = Math.min(input, tokenCount(result?.cached));
+						const output = tokenCount(result?.generated);
+						message.usage.input += input - cached;
+						message.usage.cacheRead += cached;
+						message.usage.output += output;
+						message.usage.totalTokens += input + output;
 						const reply = result?.reply as
 							| { text: string; calls: { name: string; arguments: string }[] }
 							| undefined;
@@ -112,8 +126,7 @@ export function nativeControllerProvider(id: string, nativeEffort: string | unde
 								throw new Error("主控请求了当前不可用的工具：" + call.name);
 							return { name: call.name, args: parseControllerArguments(call.arguments) };
 						});
-						const usage = { input: Number(result?.input) || 0, cached: Number(result?.cached) || 0, output: Number(result?.generated) || 0 };
-						return { reply, parsed, usage };
+						return { reply, parsed };
 					};
 					const first = await ask(messages);
 					const invalid = first.parsed.filter((call) => !call.args).map((call) => call.name);
@@ -138,16 +151,6 @@ export function nativeControllerProvider(id: string, nativeEffort: string | unde
 						stream.push({ type: "toolcall_end", contentIndex: index, toolCall: call, partial: message });
 					}
 					message.stopReason = calls.length ? "toolUse" : "stop";
-					const spent = final === first ? [first.usage] : [first.usage, final.usage];
-					const cached = spent.reduce((sum, item) => sum + item.cached, 0),
-						input = spent.reduce((sum, item) => sum + item.input, 0),
-						output = spent.reduce((sum, item) => sum + item.output, 0);
-					Object.assign(message.usage, {
-						input: Math.max(0, input - cached),
-						cacheRead: cached,
-						output,
-						totalTokens: input + output,
-					});
 					stream.push({ type: "done", reason: message.stopReason, message });
 				} catch (error) {
 					message.stopReason = options?.signal?.aborted ? "aborted" : "error";

@@ -10,11 +10,13 @@ const context = {
 	],
 } as unknown as Context;
 
-async function run(replies: Record<string, unknown>[]) {
+async function run(replies: Array<Record<string, unknown> | Error>) {
 	const transcripts: string[] = [];
 	const provider = nativeControllerProvider("fixture-model", undefined, async (_path, body) => {
 		transcripts.push(String(body.transcript));
-		return replies.shift();
+		const result = replies.shift();
+		if (result instanceof Error) throw result;
+		return result;
 	});
 	const stream = provider.streamSimple!(provider.models![0] as unknown as Model<string>, context, {});
 	let final: AssistantMessage | undefined;
@@ -43,9 +45,24 @@ test("unparsable controller tool arguments get one corrective round trip and bot
 });
 
 test("a second invalid reply stops the turn with a clear error", async () => {
-	const bad = { reply: { text: "", calls: [{ name: "grep", arguments: "[]" }] } };
-	const { final, transcripts } = await run([bad, { ...bad }]);
+	const bad = { reply: { text: "", calls: [{ name: "grep", arguments: "[]" }] }, input: 10, cached: 4, generated: 2 };
+	const { final, transcripts } = await run([bad, { ...bad, input: 12, cached: 5, generated: 3 }]);
 	assert.equal(final.stopReason, "error");
 	assert.match(final.errorMessage ?? "", /两次返回的工具参数都不是有效的 JSON 对象：grep/);
 	assert.equal(transcripts.length, 2);
+	assert.equal(final.usage.totalTokens, 27);
+	assert.equal(final.usage.input, 13);
+	assert.equal(final.usage.cacheRead, 9);
+	assert.equal(final.usage.output, 5);
+});
+
+test("controller usage survives a corrective call throwing or an unusable first reply", async () => {
+	const bad = { reply: { text: "", calls: [{ name: "grep", arguments: "[]" }] }, input: 10, cached: 4, generated: 2 };
+	const retry = await run([bad, new Error("fixture timeout")]);
+	assert.equal(retry.final.stopReason, "error");
+	assert.equal(retry.final.usage.totalTokens, 12);
+	assert.equal(retry.final.usage.input, 6);
+	const invalid = await run([{ ...bad, reply: undefined }]);
+	assert.equal(invalid.final.stopReason, "error");
+	assert.equal(invalid.final.usage.totalTokens, 12);
 });

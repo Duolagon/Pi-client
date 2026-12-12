@@ -344,6 +344,51 @@ test("native cumulative token and cost reports are accounted as per-turn deltas"
 	} finally { await data.cleanup(); }
 });
 
+test("a zeroed cancellation preserves cumulative usage across reload and resume", async () => {
+	const data = await setup();
+	const resumed = new ExternalAgents(data.options);
+	const reports = [
+		{ inputTokens: 7, outputTokens: 3, cachedInputTokens: 50, cacheWriteTokens: 10, cost: 0.25 },
+		{ inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0, cost: 0 },
+		{ inputTokens: 22, outputTokens: 11, cachedInputTokens: 130, cacheWriteTokens: 10, cost: 0.5 },
+	];
+	data.options.adapters.claude = {
+		async open(options) {
+			return {
+				sessionId: "cancel-fixture",
+				async run() {
+					const { cost, ...sessionTokens } = reports.shift()!;
+					options.onEvent({ type: "usage", sessionTokens, sessionCostUsd: cost,
+						...(cost === 0 ? { ...sessionTokens, costUsd: 0 } : {}) });
+					return { status: cost ? "completed" : "cancelled", text: "" };
+				},
+				async interrupt() {},
+				async close() {},
+			};
+		},
+	};
+	try {
+		const task = await data.manager.start({ executor: "claude", description: "Cancel", prompt: "first" }, "parent-a");
+		await until(() => data.manager.snapshot(task.id), terminal, "first usage");
+		await data.manager.send({ taskId: task.id, message: "second" });
+		await until(() => data.manager.snapshot(task.id), value => value.turn === 2 && value.status === "cancelled", "cancelled");
+		assert.equal(data.manager.measuredCostUsd("parent-a"), 0.25);
+		await data.manager.close();
+		await resumed.initialize();
+		await resumed.send({ taskId: task.id, message: "third" });
+		await until(() => resumed.snapshot(task.id), value => value.turn === 3 && value.status === "completed", "resumed");
+		assert.deepEqual((await resumed.result(task.id)).usage, {
+			inputTokens: 15, outputTokens: 8, cachedInputTokens: 80, cacheWriteTokens: 0, costUsd: 0.25,
+		});
+		assert.equal(resumed.measuredCostUsd("parent-a"), 0.5);
+		const [row] = resumed.usageRecords();
+		assert.deepEqual([row.input, row.output, row.cacheRead, row.cacheWrite, row.cost, row.samples], [22, 11, 130, 10, 0.5, 2]);
+	} finally {
+		await resumed.close();
+		await data.cleanup();
+	}
+});
+
 const structuredSchema = {
 	type: "object", properties: { count: { type: "integer" } }, required: ["count"], additionalProperties: false,
 };

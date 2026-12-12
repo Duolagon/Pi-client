@@ -750,7 +750,7 @@ export class ExternalAgents {
 			if (task.turn > 1 && task.changes?.checkpointId)
 				record.cumulativeChanges = await this.options.cumulativeDiff?.(task, task.changes.checkpointId).catch(() => undefined);
 			const reported = [...(runtime.usageAttempts ?? []), ...(runtime.usage ? [runtime.usage] : [])];
-			if (reported.length) this.recordUsage(record, reported, resumed, status === "failed");
+			if (reported.length) this.recordUsage(record, reported, resumed, status !== "completed" || Boolean(runtime.abort?.signal.aborted));
 			await budget?.release().catch(() => {});
 			// An ACP without load/resume can still accept queued input in its open session.
 			const keepForQueue = !this.closed && !runtime.abort?.signal.aborted && status === "completed" &&
@@ -808,14 +808,23 @@ export class ExternalAgents {
 		catch { throw new Error("The external executor returned invalid structured output after one retry."); }
 	}
 
-	private recordUsage(record: StoredTask, reports: NonNullable<Runtime["usage"]>[], resumed: boolean, failed: boolean): void {
+	private recordUsage(record: StoredTask, reports: NonNullable<Runtime["usage"]>[], resumed: boolean, interrupted: boolean): void {
 		const totals = record.usage ??= { costUsd: 0, days: {} };
 		const usage: ExternalUsage = {};
 		for (const report of reports) {
+			// A cancelled or failed SDK call can emit a placeholder zero snapshot.
+			// Preserve the last cumulative counters so a resume only adds the new delta.
 			for (const key of tokenFields) {
 				const total = usageNumber(report.sessionTokens?.[key]);
 				const previous = totals.observedTokens?.[key];
-				if (failed && total === 0 && !report[key]) continue;
+				if (interrupted && total === 0) {
+					const direct = usageNumber(report[key]);
+					if (direct) {
+						usage[key] = (usage[key] ?? 0) + direct;
+						if (previous !== undefined) totals.observedTokens![key] = previous + direct;
+					}
+					continue;
+				}
 				const count = total === undefined || (previous === undefined && resumed)
 					? usageNumber(report[key]) : total - (previous !== undefined && total >= previous ? previous : 0);
 				if (total !== undefined) (totals.observedTokens ??= {})[key] = total;
@@ -823,14 +832,21 @@ export class ExternalAgents {
 			}
 			const cost = usageNumber(report.sessionCostUsd);
 			const previous = totals.observedCostUsd;
-			if (failed && cost === 0 && report.costUsd === undefined) continue;
+			if (interrupted && cost === 0) {
+				const direct = usageNumber(report.costUsd);
+				if (direct) {
+					usage.costUsd = (usage.costUsd ?? 0) + direct;
+					if (previous !== undefined) totals.observedCostUsd = previous + direct;
+				}
+				continue;
+			}
 			// For a resumed session whose baseline predates the app, do not charge historical usage.
 			const delta = usageNumber(report.costUsd) ?? (cost === undefined || (previous === undefined && resumed)
 				? undefined : cost - (previous !== undefined && cost >= previous ? previous : 0));
 			if (cost !== undefined) totals.observedCostUsd = cost;
 			if (delta !== undefined) usage.costUsd = (usage.costUsd ?? 0) + delta;
 		}
-		if (!Object.keys(usage).length) return;
+		if (!Object.keys(usage).length || (interrupted && !Object.values(usage).some(Boolean))) return;
 		record.task.usage = usage;
 		this.event(record.task, { type: "usage", ...usage });
 		totals.costUsd += usage.costUsd ?? 0;

@@ -7905,11 +7905,21 @@ export class DesktopService {
 	/** Store this run's usage (difference to the baseline taken when it started) on the task. */
 	private async recordRunStats(runtime: SessionRuntime, task: DesktopTask): Promise<void> {
 		const baseline = task.statsAtTurnStart;
-		if (!baseline || !runtime.agent || runtime.engineStatus !== "ready") return;
-		const stats = await runtime.agent.request<SessionStats>({ type: "get_session_stats" });
+		const stats = baseline ? await this.taskUsageSnapshot(runtime) : undefined;
+		const model = runtime.state?.model ? { provider: runtime.state.model.provider, id: runtime.state.model.id } : task.model;
+		if (!baseline || !stats) {
+			// Without both snapshots, the only attributable usage is this run's own events.
+			const p = runtime.progress;
+			if (!p || p.taskId !== task.id || p.turn !== (task.turn ?? 1)) return;
+			task.stats = {
+				tokens: { ...p.tokens }, cost: p.cost, toolUses: p.toolUses,
+				startedAt: p.startedAt, durationMs: Math.max(0, Date.now() - p.startedAt),
+				...(model ? { model } : {}),
+			};
+			return;
+		}
 		const now = statTokens(stats.tokens);
 		const delta = (key: keyof typeof now) => Math.max(0, now[key] - baseline.tokens[key]);
-		const model = runtime.state?.model ? { provider: runtime.state.model.provider, id: runtime.state.model.id } : task.model;
 		task.stats = {
 			tokens: { input: delta("input"), output: delta("output"), cacheRead: delta("cacheRead"), cacheWrite: delta("cacheWrite"), total: delta("total") },
 			cost: Math.max(0, finiteCount(stats.cost) - baseline.cost),
@@ -8116,20 +8126,34 @@ export class DesktopService {
 		}
 	}
 
+	private async taskUsageSnapshot(runtime: SessionRuntime): Promise<SessionStats | undefined> {
+		if (!runtime.agent || runtime.engineStatus !== "ready") return;
+		const stats = await runtime.agent.request<SessionStats>({ type: "get_session_stats" }).catch(() => undefined);
+		if (!stats) return;
+		const fields = [stats.cost, stats.toolCalls, stats.tokens?.input, stats.tokens?.output,
+			stats.tokens?.cacheRead, stats.tokens?.cacheWrite, stats.tokens?.total];
+		return fields.every(value => Number.isFinite(value) && value >= 0) ? stats : undefined;
+	}
+
 	private async prepareTaskUsage(runtime: SessionRuntime, task: DesktopTask): Promise<void> {
 		// A forked child starts with its parent's history. Each run measures usage from its own baseline.
-		const baseline = await this.requireAgent(runtime).request<SessionStats>({ type: "get_session_stats" }).catch(() => undefined);
+		const baseline = await this.taskUsageSnapshot(runtime);
+		if (!baseline) {
+			delete task.statsAtTurnStart;
+			delete task.stats;
+			if (task.parentConversationId && runtime.costLimitFile) throw new Error("无法读取子任务费用基线。");
+			return;
+		}
 		if (task.parentConversationId && runtime.costLimitFile) {
-			if (!baseline) throw new Error("无法读取子任务费用基线。");
 			const reservation = await this.reserveChildCost(task.parentConversationId, task.id);
 			if (!reservation) throw new Error("任务费用设置已更改，请重新发起任务。");
 			runtime.releaseCostReservation = reservation.release;
-			await this.atomicFile(runtime.costLimitFile, String(finiteCount(baseline.cost) + reservation.maxBudgetUsd));
+			await this.atomicFile(runtime.costLimitFile, String(baseline.cost + reservation.maxBudgetUsd));
 		}
 		task.statsAtTurnStart = {
-			tokens: statTokens(baseline?.tokens),
-			cost: finiteCount(baseline?.cost),
-			toolCalls: finiteCount(baseline?.toolCalls),
+			tokens: statTokens(baseline.tokens),
+			cost: baseline.cost,
+			toolCalls: baseline.toolCalls,
 			startedAt: Date.now(),
 		};
 		delete task.stats;
