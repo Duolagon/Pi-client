@@ -135,12 +135,6 @@ export function SelectPopover({
 		updatePlacement();
 		const onScroll = (event: Event) => {
 			if (menuNodeRef.current && event.target instanceof Node && menuNodeRef.current.contains(event.target)) return;
-			const rect = triggerRef.current?.getBoundingClientRect();
-			// A trigger scrolled fully out of view leaves a detached menu pinned to a viewport edge.
-			if (rect && (rect.bottom < 0 || rect.top > window.innerHeight)) {
-				setOpen(false);
-				return;
-			}
 			updatePlacement();
 		};
 		window.addEventListener("resize", updatePlacement);
@@ -152,7 +146,15 @@ export function SelectPopover({
 	}, [open, updatePlacement]);
 
 	useEffect(() => {
-		if (open && activeId) document.getElementById(activeId)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+		if (!open || !activeId) return;
+		const node = document.getElementById(activeId);
+		const scroller = menuNodeRef.current?.querySelector<HTMLElement>(".cc-select-options-scroll");
+		if (!node || !scroller) return;
+		// scrollIntoView would also scroll the dialog/document to reveal the fixed-position menu.
+		const nodeRect = node.getBoundingClientRect();
+		const boxRect = scroller.getBoundingClientRect();
+		if (nodeRect.top < boxRect.top) scroller.scrollTop -= boxRect.top - nodeRect.top;
+		else if (nodeRect.bottom > boxRect.bottom) scroller.scrollTop += nodeRect.bottom - boxRect.bottom;
 	}, [open, activeId]);
 
 	useEffect(() => {
