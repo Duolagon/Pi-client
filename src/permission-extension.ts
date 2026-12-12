@@ -151,21 +151,44 @@ function blockedIpv4(ip: string, allowFakeIp = false): boolean {
 	);
 }
 
+/** Expand an IPv6 literal into its eight 16-bit groups; undefined when malformed. */
+function expandIpv6(ip: string): number[] | undefined {
+	const zoned = ip.toLowerCase().split("%", 1)[0];
+	if (!zoned) return undefined;
+	const halves = zoned.split("::");
+	if (halves.length > 2) return undefined;
+	const parse = (part: string): number[] | undefined => {
+		const groups = part ? part.split(":") : [];
+		const last = groups.at(-1);
+		if (last !== undefined && last.includes(".")) {
+			const parts = last.split(".").map(Number);
+			if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return undefined;
+			groups.splice(-1, 1, ((parts[0] << 8) | parts[1]).toString(16), ((parts[2] << 8) | parts[3]).toString(16));
+		}
+		if (groups.some((group) => !/^[0-9a-f]{1,4}$/.test(group))) return undefined;
+		return groups.map((group) => Number.parseInt(group, 16));
+	};
+	const head = parse(halves[0]);
+	const tail = halves.length === 2 ? parse(halves[1]) : [];
+	if (!head || !tail) return undefined;
+	if (halves.length === 1 && head.length !== 8) return undefined;
+	if (head.length + tail.length > 7) return undefined;
+	return [...head, ...new Array<number>(8 - head.length - tail.length).fill(0), ...tail];
+}
+
 function blockedIpv6(ip: string, allowFakeIp = false): boolean {
-	const value = ip.toLowerCase();
-	if (value === "::" || value === "::1") return true;
-	if (value.startsWith("fc") || value.startsWith("fd")) return true;
-	if (/^fe[89ab]/.test(value)) return true;
-	if (value.startsWith("ff")) return true;
-	const dotted = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(value);
-	if (dotted) return blockedIpv4(dotted[1], allowFakeIp);
-	const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(value);
-	if (hex) {
-		const high = Number.parseInt(hex[1], 16);
-		const low = Number.parseInt(hex[2], 16);
-		return blockedIpv4(`${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`, allowFakeIp);
-	}
-	return false;
+	const groups = expandIpv6(ip);
+	if (!groups) return true;
+	const embeddedV4 = (high: number, low: number) =>
+		blockedIpv4(`${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`, allowFakeIp);
+	const [g0, g1, g2, , , g5, g6, g7] = groups;
+	// IPv4-compatible (::a.b.c.d, also covers :: and ::1), mapped ::ffff:a.b.c.d,
+	// NAT64 64:ff9b::/96 and 6to4 2002::/16 all carry an embedded IPv4 address.
+	if (groups.slice(0, 5).every((group) => group === 0) && (g5 === 0 || g5 === 0xffff)) return embeddedV4(g6, g7);
+	if (g0 === 0x0064 && g1 === 0xff9b) return embeddedV4(g6, g7);
+	if (g0 === 0x2002) return embeddedV4(g1, g2);
+	// fc00::/7 unique-local, fe80::/9 link-local plus site-local, ff00::/8 multicast.
+	return (g0 & 0xfe00) === 0xfc00 || (g0 & 0xff80) === 0xfe80 || (g0 & 0xff00) === 0xff00;
 }
 
 export function blockedAddress(address: string, allowFakeIp = false): boolean {
