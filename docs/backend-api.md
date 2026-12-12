@@ -7,8 +7,10 @@
 ## 输入草稿与队列
 
 - 客户端按会话在本机保存未发送的正文和附件。发送得到 Pi 确认后，客户端从草稿移除已提交的内容。
-- `window.pi.sendPrompt(id, draft, streamingBehavior?)` 接收完整草稿。运行中的输入可以选择 `followUp`（本轮结束后）或 `steer`（下一工具步骤）。快照与事件的 `queuedPromptGroups` 按时机提供两组可见的待发送指令。
-- `window.pi.actOnQueue(id, action)` 撤回整个待发送队列，或停止当前生成后发送队列。重发失败时，界面将包含附件的原始草稿放回输入框。
+- `window.pi.sendPrompt(id, draft, streamingBehavior?, requestId?)` 接收完整草稿。每次主动提交生成新 ID，同一提交重试沿用原 ID。`promptStatus(id, requestId)` 可查询接收结果。相同 ID 换内容会拒绝。主进程先保存意图，再执行提交。回执只保存编号、摘要和状态，保留最近 1024 条已完成回执和未确认记录。`unknown` 表示不能确认执行结果，不能据此自动重发。
+- 运行中的输入可选择 `followUp`（本轮结束后）或 `steer`（下一工具步骤）。快照与事件的 `queuedPromptGroups.items` 按时机分组。桌面暂存区含草稿正文及附件，重启恢复时暂停自动交付。已转入 Pi 原生队列的位置没有单项操作句柄。
+- `window.pi.actOnQueue(id, action)` 接受整队操作 `"withdraw"` 或 `"send"`，以及单项操作 `{ id, action: "withdraw" | "up" | "down" }` 或 `{ id, action: "edit", text }`。单项操作仅针对桌面端尚未交付的条目，编辑保留附件。移动仅在同组内生效。
+- `Snapshot.retryWait` 和重试开始事件携带等待 ID、截止时间、尝试次数及原因。`pi.command({ type: "abort_retry", waitId }, id)` 仅能取消匹配的 Pi 重试等待，过期点击会被拒绝。提供商内部重试没有独立的取消入口。
 - 文件引用使用会话对应的 `searchFiles` 查找文件和目录。`checkFileReferences` 只返回文件是否可读取的状态，客户端据此在草稿显示文件引用。引用保留在草稿正文里，发送时按项目的授权和上下文预算读取。
 
 ## 接口总览
@@ -40,7 +42,9 @@
 
 `/cost`、状态栏和 `/status` 共用会话统计。`Snapshot.stats` 包含已交付的原生子任务用量。`auxiliaryCosts.tokens` 汇总侧问、提交说明及子会话的独立请求，`GrailState.tokens` 和 `WerewolfState.tokens` 分别记录当前会话的独立评审用量。实时通知与快照按同一会话的累计值合并。旧版只有金额的记录不会推算 Token 数。
 
-子任务在等待审批时也会占用预算。每轮比较预留额和已收到的实际费用，取较大者，交付后由主会话的用量接替。上一轮尚未交付的费用继续单独计入。
+`Snapshot.pendingTaskUsage` 只包含尚未计入原生统计的子任务实际用量，包括等待审批、停止、静默结束及恢复前的历史轮次。状态栏与 `/cost` 已将它加进合计。并发额度检查对每个活动轮次取预留额与实测费用的较大者。`Snapshot.reservedCostUsd` 显示扣除子任务实测费用后的预留金额，单列在会话统计中，不计入费用合计。后台回执按任务 ID 和轮次核对，写入原生 `usage` 后即由主会话接替，通知重试不重复计费。
+
+`Snapshot.recentRequests` 在运行时按会话保留最近 8 条普通对话请求，最新在前。每条含总耗时、可选首段耗时、结束原因、响应次数和最近 8 个 HTTP 状态。Pi 提供正数报价时附带单次请求的估算费用 `estimatedCostUsd`。首段包括非空正文、推理或工具参数增量。缺少请求开始事件时从该轮开始估时。提供用量时，命中率为 `cacheRead / (input + cacheRead + cacheWrite)`。无输入时省略命中率，无回执时省略用量。HTTP 成功与模型完成分别显示。这些诊断数据只传递白名单字段，不含正文、地址、请求头或响应头，不写入会话历史，亦不参与记账。
 
 `maxCostUsd` 覆盖主会话、子任务、摘要、独立评审、侧问和提交说明。会话费用限制会扣除独立请求的累计费用和未结算预留。主进程在本机为每个 Pi 进程绑定独立的请求授权，仅接受费用检查，不能用来调用工具。用户输入、模型请求、分段摘要和预热按各自的触发时点检查。等待余额查询时，其他进程已结算的费用也会被纳入下一次授权。授权不可用时暂停。独立评审仍受各自的上限约束，额度不足时仍可检查本地证据。已发出的请求和缺少报价的模型可能造成估算偏差。设置 `minBalance` 后，支持查询的连接遇到底线或无法确认余额时暂停。重试输入重新查询，手动连接测试除外。
 
@@ -103,6 +107,18 @@ await window.pi.agents.save({
 
 设置（`saveSettings` / `Snapshot.settings`）中与子 Agent 相关的两项：`subagentDefaultBackground?: boolean`（缺省视为 true）和 `foregroundSubagentTimeoutMs?: number`（前台 Agent 最长等待，0–86400000 毫秒，0 表示一直等待，缺省 300000）。主进程 IPC 与宿主都会校验类型和范围；界面入口在设置弹窗的高级区域。
 
+## 阅读、路由与用量
+
+超过 64 个显示单元的对话使用窗口化渲染。搜索和核验继续读取完整会话。阅读记录只在本地保留最多 500 个会话的时间戳和行位置。未读跟随最终答复，单独的工具执行不会推进阅读位置。
+
+`Settings.autoRoute` 默认关闭。标准档按明确的提问、规划、审查意图选择角色，虚拟路由仅在该轮生效。续跑与重试沿用实际模型，独立摘要不修改路由状态。圣杯盲解优先使用 Plan，对照优先使用指定鉴定模型。狼人杀先核对本机证据，需要模型时优先选 Review。可用模型与回退选择在「模型路由与评审」中预览。
+
+`recentRequests[].miss` 是相邻请求的估算。取两次输入总量较小者，减本次缓存读取量。仅在有缓存活动记录、估算未命中量超过 1024 Token 时显示。切换分支和压缩后重置比较基线。额外费用估计取普通输入及缓存写入的加权单价与缓存读取单价的差值。价差不明确时不显示金额。这些估算不会增加账本中的用量。
+
+Pi 1.10 的 Codemode 工具结果里，`usage` 表示脚本内分类和图片模型的直接用量。脚本开始前检查预算，结果返回时计入目标和 `/stats`。其他子任务汇总回执不重复扣费。同一脚本内部并发请求共用结果回执，已发出的请求仍可能超出预算。
+
+原生文件工具对以 `@` 开头的相对路径使用 `./` 前缀再执行，权限规则和编辑器保留目录原名。输入框中的文件引用仍使用 `@` 语法。截断的命令输出若带有 `fullOutputError`，界面提示完整日志保存失败，核验只把保留内容当作部分证据。
+
 ## MCP 服务器
 
 ```ts
@@ -119,6 +135,8 @@ await window.pi.mcp.save({
 ```
 
 `pi.mcp.list` 合并用户 `~/.pi/agent/mcp.json` 与项目 `.pi/mcp.json`；项目条目可只写 `enabled/exposure` 覆盖用户条目。`save` 保留已有 `env/headers/oauth/timeout` 等字段，只更新名称、命令、参数、URL、描述和启停；保存或删除后重启当前项目会话以重新加载 MCP。OAuth 型服务器仍需在终端运行 `pi mcp login <server>`；项目级 MCP 还要求项目信任。
+
+Pi 1.10.0 在后台连接 MCP。对于 `codemode` 或 `deferred` 服务，脚本按名称调用工具或用 `api()` 查询时才等待相应服务就绪。直接暴露给模型的工具可能延迟首轮请求，跨服务搜索也可能等待全部服务。桌面端沿用已有的工具权限与审批，暴露方式由 MCP 配置文件控制。详见[上游 MCP 说明](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/docs/mcp.md)。
 
 ## 会话分支、克隆和树导航
 
@@ -411,7 +429,7 @@ npm run check
 node --test test/*.test.ts
 ```
 
-Pi 引擎来自精确锁定的 `@earendil-works/pi-coding-agent@1.5.2` 与 `@earendil-works/pi-ai@1.5.2`，构建从已安装的 npm 包组装运行时，无需额外构建上游仓库。`package-lock.json` 记录解析结果和发布包 integrity；升级步骤见 [UPSTREAM.md](../UPSTREAM.md)。
+Pi 引擎来自精确锁定的 `@earendil-works/pi-coding-agent@1.10.0` 与 `@earendil-works/pi-ai@1.10.0`，构建从已安装的 npm 包组装运行时，无需额外构建上游仓库。`package-lock.json` 记录解析结果和发布包 integrity；升级步骤见 [UPSTREAM.md](../UPSTREAM.md)。
 
 `npm run build:backend` 只编译后端、preload、权限／导航扩展、会话读取辅助程序和原生 PTY helper，保留已有 UI 构建产物。首次构建使用完整的 `npm run build`。
 

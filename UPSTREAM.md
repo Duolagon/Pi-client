@@ -6,9 +6,11 @@
 
 | 依赖 | 精确版本 | 用途 |
 | --- | --- | --- |
-| `@earendil-works/pi-coding-agent` | `1.5.2` | RPC 进程、原生会话管理及扩展 API |
-| `@earendil-works/pi-ai` | `1.5.2` | 模型类型、目录和内容处理 |
-| `@earendil-works/pi-agent-core` | `1.5.2` | 消息协议类型 |
+| `@earendil-works/pi-coding-agent` | `1.10.0` | RPC 进程、原生会话管理及扩展 API |
+| `@earendil-works/pi-ai` | `1.10.0` | 模型类型、目录和内容处理 |
+| `@earendil-works/pi-agent-core` | `1.10.0` | 消息协议类型 |
+| `@earendil-works/pi-schema` | `1.10.0` | 扩展工具参数与模式定义 |
+| `undici` | `8.12.4` | 与 Pi 一致的 HTTP 客户端 |
 | `@anthropic-ai/claude-agent-sdk` | `0.3.325` | 本机 Claude Code 的 core SDK / helper |
 
 `package.json` 使用精确版本，不使用 `^`、`~` 或 `latest`。`package-lock.json` 同时锁定传递依赖、下载来源及 npm 发布包的 `integrity`，应与依赖修改一起提交。`npm ci --ignore-scripts` 根据锁文件安装，并校验下载包的完整性。
@@ -17,9 +19,15 @@
 
 外部 Codex／Claude Code／Kimi Code 使用用户本机安装的官方 CLI。Claude SDK core 被单独打包为约 950 KiB 的 helper；其可选平台 CLI 不进入应用资源。锁文件包含 SDK 的 peer/optional 解析记录，不包含实际依赖目录或原生二进制。许可保留在 NOTICE 与 runtime/licenses；升级 SDK 或原生协议时需同步验证握手、审批 hook、取消和连续会话。
 
-## 摘要计费兼容性
+## 用量接口与兼容性
 
-Pi 1.5.2 的内置摘要调用独立于普通对话请求。桌面扩展通过 `session_before_compact` 和 `session_before_tree` 调用上游 `compact` 与 `generateBranchSummary`，在每次模型请求前检查额度、返回后单独写入用量。扩展上下文声明为只读视图，当前运行时实际提供原生 `SessionManager.appendUsage`。若缺少该方法则取消摘要，避免发起无法记账的请求。
+本版本通过 `pi.registerVirtualModel` 支持按轮路由。升级时需检查工具续轮、重试和会话恢复时实际使用的模型。`auto_retry_start` 到 `auto_retry_end` 期间可取消 Pi 的自动重试等待，HTTP 客户端内部退避不在此范围内。
+
+工具参数中的前导 `@` 属于文件名。桌面端按字面路径检查权限，在交给可能把 `@` 当作引用前缀的原生文件工具前给这类相对路径加上 `./`。输入框的 `@` 文件引用另行解析。升级时应验证 `@dir` 和 `dir` 同时存在时的读、写、编辑与符号链接权限。
+
+桌面扩展通过 `session_before_compact` 和 `session_before_tree` 调用上游 `compact` 与 `generateBranchSummary`，在每段请求前检查额度，返回后用公开接口 [pi.appendUsage](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/docs/extensions.md#piappendusagerecord) 写入用量。该接口同步执行，返回值为空。写入后从只读会话视图核对新条目，用其 ID 合并额度回执和 `entry_appended` 事件。缺少接口或无法核对写入时停止摘要。
+
+后台子任务的用量按任务 ID 和轮次去重。已写入原生会话的费用由 Pi 统计，桌面端另计尚未写入的子任务消耗。恢复时分别核对用量和通知交付，避免通知重试产生重复费用。
 
 升级时请复核该能力、扩展取消语义、摘要分段及重试行为，并运行 `test/auxiliary-rpc.test.ts` 与打包版验收。新旧版本的会话统计都应只计入每份回执一次。
 
@@ -49,6 +57,7 @@ node --test test/*.test.ts
 
 | 日期 | Pi 版本 | 变更与验证范围 |
 | --- | --- | --- |
+| 2026-12-12 | [`1.10.0`](https://github.com/earendil-works/pi/releases/tag/v1.10.0) | 四项 Pi 依赖同步更新。接入公开用量接口、DeepSeek 模型配置与响应事件。验证摘要去重、子任务停止与恢复、HTTP 重试、旧会话和打包后的交互。 |
 | 2026-11-17 | `1.5.2` | 建立独立客户端仓库，保留桌面源码与原型入口；通过 npm 精确版本集成。后端回归和打包验收流程见接口文档。 |
 
 2026-11-17 依赖检查：`npm audit --omit=dev` 未报告生产依赖漏洞。完整检查报告的 6 项 moderate 来自 electron-builder 开发打包链的 minimatch；当前使用本仓库固定的构建配置。npm 建议的顶层自动修复会降级 electron-builder，因此保留已验收版本，等待兼容修复后单独升级。
