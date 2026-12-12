@@ -1,3 +1,4 @@
+import { parsePermit, type Permit } from "./request-authorization.ts";
 import { controllerMaxChars } from "./multi-controller-input.ts";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -48,6 +49,7 @@ export class ToolHostServer {
 	private baseUrl?: string;
 	private closed = false;
 	private owners = new Map<string, string>();
+	private permits = new Map<string, Permit>();
 	private inflight = new Map<string, Set<AbortController>>();
 	private options: ToolHostServerOptions;
 	constructor(options: ToolHostServerOptions) { this.options = options; }
@@ -79,8 +81,19 @@ export class ToolHostServer {
 		return { token, url: this.baseUrl };
 	}
 
+	/** Independent reviewers receive a permit-only token, never a tool or hook capability. */
+	async bindPermit(env: NodeJS.ProcessEnv, conversationId: string, check: Permit): Promise<() => void> {
+		await this.start();
+		const { url, token } = this.register(conversationId);
+		this.permits.set(token, check);
+		env.PI_DESKTOP_PERMIT_URL = url;
+		env.PI_DESKTOP_PERMIT_TOKEN = token;
+		return () => this.revoke(token);
+	}
+
 	revoke(token: string): void {
 		this.owners.delete(token);
+		this.permits.delete(token);
 		for (const controller of this.inflight.get(token) ?? []) controller.abort(new Error("Session bridge revoked"));
 		this.inflight.delete(token);
 	}
@@ -106,7 +119,7 @@ export class ToolHostServer {
 		if (this.closed) return reply(503, { ok: false, error: "Tool host is closed" });
 		if (request.headers.origin !== undefined || request.headers.host !== new URL(this.baseUrl!).host)
 			return reply(403, { ok: false, error: "Browser requests are not allowed" });
-		if (request.method !== "POST" || (request.url !== "/invoke" && request.url !== "/hook" && request.url !== "/plan-exit" && request.url !== "/multi-controller"))
+		if (request.method !== "POST" || (request.url !== "/invoke" && request.url !== "/hook" && request.url !== "/plan-exit" && request.url !== "/multi-controller" && request.url !== "/permit"))
 			return reply(404, { ok: false, error: "Not found" });
 		if (request.headers["content-type"]?.split(";")[0].trim() !== "application/json")
 			return reply(415, { ok: false, error: "Expected application/json" });
@@ -114,6 +127,8 @@ export class ToolHostServer {
 		const known = supplied && [...this.owners.keys()].find((token) => timingSafeEqual(Buffer.from(token), Buffer.from(supplied)));
 		const conversationId = known && this.owners.get(known);
 		if (!known || !conversationId) return reply(401, { ok: false, error: "Unauthorized tool session" });
+		const permit = this.permits.get(known);
+		if ((request.url === "/permit") !== !!permit) return reply(403, { ok: false, error: "Invalid session scope" });
 		const calls = this.inflight.get(known) ?? new Set<AbortController>();
 		if (calls.size >= MAX_CONCURRENT_TOOL_CALLS_PER_TOKEN) {
 			return reply(429, { ok: false, error: "Too many concurrent tool calls" });
@@ -132,7 +147,7 @@ export class ToolHostServer {
 		try {
 			const chunks: Buffer[] = [];
 			// A controller code point can occupy four UTF-8 bytes on the loopback wire.
-			const maxBytes = request.url === "/multi-controller" ? 4 * controllerMaxChars : 3 * 1024 * 1024;
+			const maxBytes = permit ? 512 : request.url === "/multi-controller" ? 4 * controllerMaxChars : 3 * 1024 * 1024;
 			let bytes = 0;
 			for await (const chunk of request) {
 				bytes += chunk.length;
@@ -145,6 +160,13 @@ export class ToolHostServer {
 			}
 			if (controller.signal.aborted || this.owners.get(known) !== conversationId) return;
 			const parsedBody: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+			if (permit) {
+				const check = parsePermit(parsedBody);
+				if (!check) return reply(400, { ok: false, error: "Invalid spending check" });
+				const stop = await permit(check);
+				if (!controller.signal.aborted) reply(200, { ok: true, stop: stop ?? null });
+				return;
+			}
 			if (request.url === "/multi-controller") {
 				const body = parsedBody as Record<string, unknown> | null;
 				if (!this.options.handleController || !body || typeof body.model !== "string" || typeof body.transcript !== "string" ||

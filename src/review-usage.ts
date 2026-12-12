@@ -8,7 +8,8 @@ export interface ReviewBudget {
 	spent: number;
 	max: number;
 	usage?: ReviewUsage;
-	/** Recheck the shared session before a second model stage starts. Never persisted. */
+	/** Live reservation hooks, never persisted with the report. */
+	observed?: (total: number) => void;
 	refresh?: () => Promise<void>;
 }
 
@@ -20,6 +21,7 @@ export function addReviewUsage(budget: ReviewBudget, usage: Pick<ReviewUsage, "i
 	// An aborted stream can end with an all-zero placeholder before any usage is returned.
 	if (!cost && ![usage.input, usage.output, usage.cacheRead, usage.cacheWrite].some(count)) return;
 	budget.spent += cost;
+	budget.observed?.(budget.spent);
 	const total = budget.usage ??= { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, messages: 0 };
 	for (const key of ["input", "output", "cacheRead", "cacheWrite"] as const) total[key] += count(usage[key]);
 	total.cost += cost;

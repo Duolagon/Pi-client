@@ -42,7 +42,8 @@ function summaryRequests(ctx: ExtensionContext, guard: SpendingGuard, signal: Ab
 		const usage = message.usage;
 		if (usage && (usage.input || usage.output || usage.cacheRead || usage.cacheWrite || usage.cost?.total)) {
 			try {
-				append(kind, message.provider, message.responseModel ?? message.model, usage);
+				const entry = append(kind, message.provider, message.responseModel ?? message.model, usage);
+				if (usage.cost?.total) await guard.recordSummary?.(entry.id, usage.cost.total);
 			} catch {
 				throw new SummaryStop("摘要用量未能保存，已停止后续请求。请检查会话目录。");
 			}

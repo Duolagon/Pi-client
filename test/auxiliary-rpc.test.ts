@@ -13,6 +13,9 @@ async function setup(t: TestContext, promptTokens = 11, options: {
 	auto?: boolean;
 	respond?: (request: number) => { length?: boolean; tokens?: number; output?: number };
 	balance?: (checks: number) => string;
+	waitForBalance?: (checks: number) => Promise<void>;
+	readFirst?: boolean;
+	finalText?: string;
 } = {}) {
 	const fixture = await createCoreFixture();
 	await writeFile(resolve(fixture.agentDir, "settings.json"), JSON.stringify({
@@ -24,7 +27,8 @@ async function setup(t: TestContext, promptTokens = 11, options: {
 	let checks = 0;
 	const server = createServer(async (request, response) => {
 		if (request.url === "/user/balance") {
-			checks++;
+			const attempt = ++checks;
+			await options.waitForBalance?.(attempt);
 			response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
 				is_available: true, balance_infos: [{ currency: "CNY", total_balance: options.balance?.(checks) ?? "5.00" }],
 			}));
@@ -39,11 +43,13 @@ async function setup(t: TestContext, promptTokens = 11, options: {
 		}
 		const reply = options.respond?.(requests.length);
 		const cut = reply?.length || body.includes("TEST_LENGTH") || body.includes("Conventional Commit");
-		const delta = body.includes("TEST_BLANK") ? { reasoning_content: "private" } : { content: cut ? "partial" : "complete" };
+		const read = options.readFirst && requests.length === 1;
+		const delta = read ? { tool_calls: [{ index: 0, id: "read1", type: "function",
+			function: { name: "read", arguments: JSON.stringify({ path: "seed.txt" }) } }] } : body.includes("TEST_BLANK") ? { reasoning_content: "private" } : { content: cut ? "partial" : options.finalText ?? "complete" };
 		response.writeHead(200, { "content-type": "text/event-stream" });
 		for (const chunk of [
 			{ choices: [{ index: 0, delta }] },
-			{ choices: [{ index: 0, delta: {}, finish_reason: cut ? "length" : "stop" }],
+			{ choices: [{ index: 0, delta: {}, finish_reason: read ? "tool_calls" : cut ? "length" : "stop" }],
 				usage: { prompt_tokens: reply?.tokens ?? promptTokens, completion_tokens: reply?.output ?? 7 } },
 		]) response.write(`data: ${JSON.stringify({ id: "local-" + requests.length, ...chunk })}\n\n`);
 		response.end("data: [DONE]\n\n");
@@ -287,3 +293,69 @@ test("successful automatic compaction records one separate receipt and no extra 
 	assert.equal(totals.tokens, 1014);
 	assert.equal(totals.messages, 1);
 });
+
+for (const second of ["main", "side"] as const) {
+	test("a waiting side question cannot spend after settlement of " + second, { timeout: 30000 }, async t => {
+		const pending = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const { service, requests, id } = await setup(t, 40_000, {
+			waitForBalance: async n => {
+				if (n !== 1) return;
+				pending.resolve();
+				await release.promise;
+			},
+		});
+		await service.saveSettings({ permission: "ask", theme: "light", maxCostUsd: 0.01, minBalance: 1 });
+		const waiting = service.askBtw("waiting", id);
+		try {
+			await Promise.race([pending.promise, waiting]);
+			if (second === "main") await prompt(service, id, "fast");
+			else await service.askBtw("fast", id);
+			assert.equal(requests.length, 1);
+			assert.ok((await service.usageStats()).totals.cost > 0.01);
+		} finally {
+			release.resolve();
+		}
+		await assert.rejects(waiting, /费用额度/);
+		assert.equal(requests.length, 1, "already over budget when the delayed balance lookup finished");
+		assert.equal((await service.usageStats()).totals.tokens, 40007);
+	});
+}
+
+test("goal-only cap stops between two requests of a single tool loop", { timeout: 30000 }, async t => {
+	const { service, requests, id } = await setup(t, 40_000, { readFirst: true });
+	const done = Promise.withResolvers<void>();
+	const off = service.subscribe(({ event }) => { if (event.type === "agent_settled") done.resolve(); });
+	t.after(off);
+	await service.startGoal(id, { objective: "read seed", maxTurns: 1, maxCostUsd: 0.01 });
+	await done.promise;
+	const result = await service.snapshot();
+	assert.equal(requests.length, 1);
+	assert.equal(result.active?.goal?.status, "max_cost");
+	assert.ok((result.stats?.cost ?? 0) > 0.01);
+	await prompt(service, id, "ordinary prompt");
+	assert.equal(requests.length, 2, "goal-only cap must not leak into later ordinary prompts");
+});
+
+for (const shared of [false, true]) {
+	test("a final goal reply discloses an overshoot with " + (shared ? "both caps" : "a goal-only cap"), { timeout: 30000 }, async t => {
+		const { service, requests, id } = await setup(t, 40_000, { finalText: "Done.\n<goal-achieved/>" });
+		if (shared) await service.saveSettings({ permission: "ask", theme: "light", maxCostUsd: 0.01 });
+		const done = Promise.withResolvers<void>();
+		const notices: string[] = [];
+		t.after(service.subscribe(({ event }) => {
+			if (event.type === "agent_settled") done.resolve();
+			if (event.type === "goal_stopped") notices.push(event.notice ?? "");
+		}));
+		await service.startGoal(id, { objective: "finish", maxTurns: 2, maxCostUsd: 0.01 });
+		await done.promise;
+		const result = await service.snapshot();
+		assert.equal(requests.length, 1);
+		assert.equal(result.active?.goal?.status, "achieved");
+		assert.equal(result.active?.goal?.costLimitReached, true);
+		assert.equal(result.active?.goal?.spentUsd, result.stats?.cost);
+		assert.ok((result.stats?.cost ?? 0) > 0.01);
+		assert.equal(notices.length, 1);
+		assert.match(notices[0], /完成.*超过.*目标费用上限/);
+	});
+}

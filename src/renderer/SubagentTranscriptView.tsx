@@ -7,7 +7,7 @@ import { useTaskTranscript } from "./useTaskTranscript.ts";
 import { useSurfaceExit } from "./Presence.tsx";
 import { TranscriptView } from "./TranscriptView.tsx";
 import { PermissionDialog } from "./PermissionDialog.tsx";
-import { classifySubagentViewSlash, isActiveTaskStatus } from "./subagent-panel-state.ts";
+import { classifySubagentViewSlash, isActiveTaskStatus, taskStopLabel } from "./subagent-panel-state.ts";
 
 /**
  * Focused view of a single Pi sub-agent's live transcript inside the main area.
@@ -57,7 +57,7 @@ export function SubagentTranscriptView({
 }) {
 	const { confirm, confirmation } = useConfirmation();
 	const { view, respond } = useTaskTranscript(api, task, fail);
-	const pending = view?.pendingUI[0];
+	const pending = !task.cancelState && view?.pendingUI[0];
 	const [input, setInput] = useState("");
 	const [notifyParent, setNotifyParent] = useState(false);
 	const [sending, setSending] = useState(false);
@@ -65,7 +65,7 @@ export function SubagentTranscriptView({
 	const stickToEnd = useRef(true);
 
 	const active = isActiveTaskStatus(task.status);
-	const canBackground = active && !task.runInBackground && Boolean(task.readOnly || task.worktreeId);
+	const canBackground = active && !task.cancelState && !task.runInBackground && Boolean(task.readOnly || task.worktreeId);
 
 	useEffect(() => {
 		if (stickToEnd.current) scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
@@ -74,7 +74,7 @@ export function SubagentTranscriptView({
 	const handleSubmit = async (event: React.FormEvent) => {
 		event.preventDefault();
 		const trimmed = input.trim();
-		if (!trimmed || sending) return;
+		if (!trimmed || sending || task.cancelState) return;
 		const decision = classifySubagentViewSlash(trimmed);
 		if (decision.action === "blocked") {
 			fail(new Error(decision.reason));
@@ -129,7 +129,7 @@ export function SubagentTranscriptView({
 					<Bot size={14} />
 					<strong>{task.name || task.title || task.subagentType || "子 Agent"}</strong>
 					{task.subagentType && <span className="cc-source-tag">{task.subagentType}</span>}
-					<span className="cc-source-tag" title={task.status}>{SUBAGENT_STATUS_LABELS[task.status]}</span>
+					<span className="cc-source-tag">{taskStopLabel(task.cancelState) ?? SUBAGENT_STATUS_LABELS[task.status]}</span>
 					<span className="cc-source-tag muted">第 {task.turn ?? 1} 轮</span>
 				</div>
 				<div className="cc-subagent-view-actions">
@@ -147,9 +147,10 @@ export function SubagentTranscriptView({
 						<button
 							type="button"
 							className="cc-mini-btn danger"
+							disabled={task.cancelState === "stopping"}
 							onClick={() => void api.tasks.cancel(task.id).catch(fail)}
 						>
-							<Square size={11} /> 停止
+							<Square size={11} /> {task.cancelState === "retry" ? "重试停止" : "停止"}
 						</button>
 					)}
 				</div>
@@ -195,7 +196,7 @@ export function SubagentTranscriptView({
 				{active && (
 					<div className="cl-working" role="status">
 						<span className="cl-spinner" />
-						<span className="cc-shimmer-text">{progress ? formatTaskProgressSummary(progress) : "子 Agent 正在运行…"}</span>
+						<span className="cc-shimmer-text">{task.cancelState === "retry" ? "尚未确认停止，请重试。" : task.cancelState ? "正在停止子 Agent…" : progress ? formatTaskProgressSummary(progress) : "子 Agent 正在运行…"}</span>
 					</div>
 				)}
 			</div>
@@ -208,7 +209,7 @@ export function SubagentTranscriptView({
 							placeholder={active ? "向运行中的子 Agent 补充说明（下一轮生效）…" : "向子 Agent 继续对话（保留上下文）…"}
 							value={input}
 							onChange={(e) => setInput(e.target.value)}
-							disabled={sending}
+							disabled={sending || !!task.cancelState}
 						/>
 						{task.parentConversationId && !active && (
 							<label className="live-setting-toggle cc-task-notify" title="本轮完成后，把结果作为子 Agent 通知交付给主会话">
@@ -216,7 +217,7 @@ export function SubagentTranscriptView({
 								<span>通知主会话</span>
 							</label>
 						)}
-						<button type="submit" className="cl-send" disabled={sending || !input.trim()}>
+						<button type="submit" className="cl-send" disabled={sending || !!task.cancelState || !input.trim()}>
 							<ArrowUp size={14} />
 							<span>{active ? "发送" : "继续对话"}</span>
 						</button>

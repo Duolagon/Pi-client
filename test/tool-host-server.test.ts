@@ -178,3 +178,27 @@ test("revoking a token interrupts an active NDJSON stream", async () => {
 		await host.close();
 	}
 });
+
+test("review permits have one job, validate the cost boundary and expire on worker teardown", async () => {
+	const host = new ToolHostServer({ handle: async () => assert.fail("a permit must never invoke tools") });
+	const env: NodeJS.ProcessEnv = {};
+	let checks = 0;
+	const revoke = await host.bindPermit(env, "owner", async () => { checks++; return undefined; });
+	const url = env.PI_DESKTOP_PERMIT_URL!;
+	const permit = env.PI_DESKTOP_PERMIT_TOKEN!;
+	const payload = { at: "request", spent: 0, anticipated: 0 };
+	const send = (path: string, token: string, body: unknown) => fetch(url + path, {
+		method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + token },
+		body: JSON.stringify(body),
+	});
+	try {
+		assert.equal((await send("/invoke", permit, { tool: "TaskList", toolCallId: "x", input: {} })).status, 403);
+		assert.equal((await send("/permit", host.register("owner").token, payload)).status, 403);
+		for (const bad of [{ spent: -1 }, { anticipated: -1 }, { spent: null }, { at: "bogus" }, { id: "someone" }])
+			assert.equal((await send("/permit", permit, { ...payload, ...bad })).status, 400);
+		assert.deepEqual(await (await send("/permit", permit, payload)).json(), { ok: true, stop: null });
+		revoke();
+		assert.equal((await send("/permit", permit, payload)).status, 401);
+		assert.equal(checks, 1);
+	} finally { await host.close(); }
+});

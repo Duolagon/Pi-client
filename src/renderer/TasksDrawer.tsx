@@ -18,6 +18,7 @@ import { RemoteJobsPanel } from "./RemoteJobsPanel.tsx";
 import type { RemoteJobRecord } from "../remote-job-types.ts";
 import { useTaskTranscript } from "./useTaskTranscript.ts";
 import { formatCompactDuration, formatCompactTokens, formatTaskProgressSummary } from "../delegation-format.ts";
+import { taskStopLabel } from "./subagent-panel-state.ts";
 import { computeChecklistEta, computeMonitorTiming, computeTodoTiming } from "../task-eta.ts";
 import { truncateText } from "../delegation-limits.ts";
 import type { Conversation, CronJobRecord, DesktopTask, ExternalExecutor, ExternalProvider, ExternalTask, MonitorRecord, TaskProgress, TeamRecord, TodoRecord, WorkflowRecord, WorktreeInfo } from "../shared.ts";
@@ -372,7 +373,7 @@ export function TasksDrawer({
 
 	const sendPiFollowUp = async (e: React.FormEvent) => {
 		e.preventDefault();
-		if (!detailTask || !piFollowUp.trim()) return;
+		if (!detailTask || detailTask.cancelState || !piFollowUp.trim()) return;
 		setBusy(true);
 		try {
 			const sent = await window.pi.tasks.send({
@@ -577,18 +578,18 @@ export function TasksDrawer({
 									<div>
 										<strong>{detailTask.name || detailTask.title || detailTask.subagentType || "子任务"}</strong>
 										{detailTask.subagentType && <span className="cc-source-tag">{detailTask.subagentType}</span>}
-										<span className="cc-source-tag" title={detailTask.status}>{formatStatusBadge(detailTask.status)}</span>
+										<span className="cc-source-tag">{taskStopLabel(detailTask.cancelState) ?? formatStatusBadge(detailTask.status)}</span>
 										{formatStopReason(detailTask.stopReason) && (
 											<span className="cc-source-tag muted" title={detailTask.stopReason}>
 												{formatStopReason(detailTask.stopReason)}
 											</span>
 										)}
-										{isActive(detailTask.status) && progressMap[detailTask.id] && (
+										{isActive(detailTask.status) && !detailTask.cancelState && progressMap[detailTask.id] && (
 											<span className="cc-source-tag muted">{formatTaskProgressSummary(progressMap[detailTask.id])}</span>
 										)}
 									</div>
 									<div className="cc-tool-ctrl-actions">
-										{isActive(detailTask.status) && !detailTask.runInBackground && (detailTask.readOnly || detailTask.worktreeId) && (
+										{isActive(detailTask.status) && !detailTask.cancelState && !detailTask.runInBackground && (detailTask.readOnly || detailTask.worktreeId) && (
 											<button
 												type="button"
 												className="cc-mini-btn"
@@ -602,7 +603,7 @@ export function TasksDrawer({
 										</button>
 									</div>
 								</div>
-								{detail.pendingUI.map((req, idx) => (
+								{!detailTask.cancelState && detail.pendingUI.map((req, idx) => (
 									<PermissionDialog
 										key={req.id}
 										inline
@@ -623,7 +624,7 @@ export function TasksDrawer({
 											placeholder={isActive(detailTask.status) ? "向运行中的子 Agent 补充说明…" : "继续对话（保留之前的上下文）…"}
 											value={piFollowUp}
 											onChange={(e) => setPiFollowUp(e.target.value)}
-											disabled={busy}
+											disabled={busy || !!detailTask.cancelState}
 										/>
 										{detailTask.parentConversationId && !isActive(detailTask.status) && (
 											<label className="live-setting-toggle cc-task-notify" title="本轮完成后，把结果作为子 Agent 通知交付给发起它的会话">
@@ -631,7 +632,7 @@ export function TasksDrawer({
 												<span>完成后通知父会话</span>
 											</label>
 										)}
-										<button type="submit" className="primary-button" disabled={busy || !piFollowUp.trim()}>
+										<button type="submit" className="primary-button" disabled={busy || !!detailTask.cancelState || !piFollowUp.trim()}>
 											<Send size={13} /> {isActive(detailTask.status) ? "发送" : "继续对话"}
 										</button>
 									</form>
@@ -741,7 +742,7 @@ export function TasksDrawer({
 													<strong>{task.name ? `${task.name} · ${task.title || task.prompt.slice(0, 60)}` : task.title || task.prompt.slice(0, 60)}</strong>
 													{task.subagentType && <span className="cc-source-tag">{task.subagentType}</span>}
 													<span className={`cc-action-badge ${task.status === "completed" ? "allow" : task.status === "failed" || task.status === "cancelled" || task.status === "interrupted" ? "deny" : "ask"}`} title={task.status}>
-														{formatStatusBadge(task.status)}
+														{taskStopLabel(task.cancelState) ?? formatStatusBadge(task.status)}
 													</span>
 												</div>
 												<p className="cc-tool-ctrl-desc">
@@ -749,7 +750,7 @@ export function TasksDrawer({
 												</p>
 											</div>
 											<div className="cc-tool-ctrl-actions">
-												{active && !task.runInBackground && (task.readOnly || task.worktreeId) && (
+												{active && !task.cancelState && !task.runInBackground && (task.readOnly || task.worktreeId) && (
 													<button
 														type="button"
 														className="cc-mini-btn"
@@ -765,9 +766,10 @@ export function TasksDrawer({
 													<button
 														type="button"
 														className="cc-mini-btn danger"
+														disabled={task.cancelState === "stopping"}
 														onClick={() => void window.pi.tasks.cancel(task.id).then(refresh).catch(fail)}
 													>
-														<Square size={12} /> 停止
+														<Square size={12} /> {task.cancelState === "retry" ? "重试停止" : "停止"}
 													</button>
 												)}
 											</div>

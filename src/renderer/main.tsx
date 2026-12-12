@@ -75,14 +75,14 @@ import { TodoChecklist } from "./TodoChecklist.tsx";
 import { todoLabel } from "./todo-list.ts";
 import { computeChecklistEta, computeTodoTiming, isChecklistStale } from "../task-eta.ts";
 import { LiveComposer, type BuiltinSlashAction } from "./LiveComposer.tsx";
-import { parseGoalCommand } from "../goal-mode.ts";
+import { goalCostLabel, parseGoalCommand } from "../goal-mode.ts";
 import { planRelativePath } from "../plan-path.ts";
 import { WorkspacePicker } from "./WorkspacePicker.tsx";
 import { GrailEmblem, HolyGrailIcon, MagicCircleBackdrop, MagicCircleLoader, getServantInfo } from "./GrailIcons.tsx";
 import { SubagentPanel, type SubagentPanelHandle } from "./SubagentPanel.tsx";
 import { SubagentTranscriptView } from "./SubagentTranscriptView.tsx";
 import { SubagentApprovals } from "./SubagentApprovals.tsx";
-import { collectDescendantApprovals, groupSidebarConversations, isActiveTaskStatus } from "./subagent-panel-state.ts";
+import { collectDescendantApprovals, groupSidebarConversations, isActiveTaskStatus, taskStopLabel } from "./subagent-panel-state.ts";
 import { PermissionDialog } from "./PermissionDialog.tsx";
 import { SettingsDialog } from "./SettingsDialog.tsx";
 import { ExternalApprovalCard } from "./ExternalApprovalCard.tsx";
@@ -1189,7 +1189,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 					const labels = { running: "进行中", stopped: "已停止", achieved: "已完成", max_turns: "已达轮数上限", max_cost: "已达费用上限" };
 					app.setNotice(
 						g
-							? `目标模式（${labels[g.status]} · ${g.turnsUsed}/${g.maxTurns} 轮${g.maxCostUsd ? ` · 上限 $${g.maxCostUsd}` : ""}）：${g.objective}${g.stopReason ? `（${g.stopReason}）` : ""}`
+							? `目标模式（${labels[g.status]} · ${g.turnsUsed}/${g.maxTurns} 轮${goalCostLabel(g) ? ` · ${goalCostLabel(g)}` : ""}）：${g.objective}${g.stopReason ? `（${g.stopReason}）` : ""}`
 							: "用法：/goal [--max-turns 8] [--max-cost 2] <目标描述>；用 /goal stop 停止。",
 					);
 					return;
@@ -1973,10 +1973,11 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	for (const task of taskList) {
 		if (task.status !== "waiting_for_input" && task.status !== "running" && task.status !== "queued") continue;
 		if (attention.some((item) => item.id === task.id)) continue;
+		const stopping = "cancelState" in task && taskStopLabel(task.cancelState);
 		attention.push({
 			id: task.id, title: task.title,
-			detail: task.status === "waiting_for_input" ? "子任务待确认" : task.status === "queued" ? "子任务排队中" : "子任务运行中",
-			state: task.status === "waiting_for_input" ? "approval" : "running",
+			detail: stopping ? "子任务" + stopping : task.status === "waiting_for_input" ? "子任务待确认" : task.status === "queued" ? "子任务排队中" : "子任务运行中",
+			state: !stopping && task.status === "waiting_for_input" ? "approval" : "running",
 			open: () => openSubagent(task.id),
 		});
 	}
@@ -3507,7 +3508,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 										<div className="cc-goal-banner" role="status">
 											<span>
 												<strong>目标模式</strong>（{snapshot.active.goal.turnsUsed}/{snapshot.active.goal.maxTurns} 轮
-												{snapshot.active.goal.maxCostUsd ? ` · 上限 $${snapshot.active.goal.maxCostUsd}` : ""}）：
+												{goalCostLabel(snapshot.active.goal) && ` · ${goalCostLabel(snapshot.active.goal)}`}） ·
 												{snapshot.active.goal.objective}
 											</span>
 											<button

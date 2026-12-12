@@ -3,7 +3,7 @@ import { ArrowDownToLine, Bot, Eye, Square } from "lucide-react";
 import { formatCompactDuration, formatCompactTokens } from "../delegation-format.ts";
 import type { DesktopTask, ExternalTask, TaskProgress } from "../shared.ts";
 import { useSurfaceExit } from "./Presence.tsx";
-import { buildSubagentPanelState, isActiveTaskStatus, type SubagentPanelRow } from "./subagent-panel-state.ts";
+import { buildSubagentPanelState, isActiveTaskStatus, taskStopLabel, type SubagentPanelRow } from "./subagent-panel-state.ts";
 
 export interface SubagentPanelHandle {
 	focusFirst(): boolean;
@@ -11,6 +11,8 @@ export interface SubagentPanelHandle {
 }
 
 function statusLabel(row: SubagentPanelRow): string {
+	const stopping = taskStopLabel(row.cancelState);
+	if (stopping) return stopping;
 	if (row.waitingForApproval || row.status === "waiting_for_input") return "待审批";
 	if (row.status === "running") return "运行中";
 	if (row.status === "queued") return "排队中";
@@ -155,7 +157,7 @@ function SubagentPanelSurface({
 			if (row) onOpenTask(row);
 		} else if (event.key === "x" || event.key === "X") {
 			const row = state.rows[selectedIndex];
-			if (row && isActiveTaskStatus(row.status)) {
+			if (row && row.cancelState !== "stopping" && isActiveTaskStatus(row.status)) {
 				event.preventDefault();
 				onStopTask(row);
 			}
@@ -244,9 +246,10 @@ function SubagentPanelSurface({
 											type="button"
 											className="cc-mini-btn danger"
 											title="停止子 Agent (x)"
+											disabled={row.cancelState === "stopping"}
 											onClick={() => onStopTask(row)}
 										>
-											<Square size={10} /> 停止
+											<Square size={10} /> {row.cancelState === "retry" ? "重试停止" : "停止"}
 										</button>
 									)}
 								</span>

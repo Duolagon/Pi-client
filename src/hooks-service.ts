@@ -302,7 +302,7 @@ function stripSensitiveDesktopEnv(baseEnv: NodeJS.ProcessEnv, cwd: string): Node
 	const cleaned: NodeJS.ProcessEnv = {};
 	for (const [key, val] of Object.entries(baseEnv)) {
 		if (val === undefined) continue;
-		if (/^PI_DESKTOP_(?:KEY_|HOST_TOKEN|TOOLS_TOKEN|NAVIGATION_TOKEN)/.test(key) || key === "ELECTRON_RUN_AS_NODE")
+		if (/^PI_DESKTOP_(?:KEY_|HOST_TOKEN|PERMIT_|TOOLS_TOKEN|NAVIGATION_TOKEN)/.test(key) || key === "ELECTRON_RUN_AS_NODE")
 			continue;
 		cleaned[key] = val;
 	}

@@ -5,6 +5,11 @@ export const SUBAGENT_RETENTION_MS = 30_000;
 
 const activeStatuses = new Set(["queued", "running", "waiting_for_input"]);
 
+export function taskStopLabel(state: DesktopTask["cancelState"]): string | undefined {
+	if (state === "retry") return "停止未确认";
+	if (state === "stopping") return "正在停止";
+}
+
 export interface SubagentPanelRow {
 	id: string;
 	kind: "pi" | "external";
@@ -26,6 +31,7 @@ export interface SubagentPanelRow {
 	toolUses?: number;
 	lastToolName?: string;
 	waitingForApproval?: boolean;
+	cancelState?: DesktopTask["cancelState"];
 	stopReason?: string;
 	task: DesktopTask | ExternalTask;
 }
@@ -122,7 +128,8 @@ export function buildSubagentPanelState(
 					subagentType: task.subagentType || "general-purpose",
 					status: task.status,
 					runInBackground: Boolean(task.runInBackground),
-					canBackground: active && !task.runInBackground && Boolean(task.readOnly || task.worktreeId),
+					cancelState: task.cancelState,
+					canBackground: active && !task.cancelState && !task.runInBackground && Boolean(task.readOnly || task.worktreeId),
 					depth,
 					descendantCount: descendants.length,
 					model: task.stats?.model?.id ?? task.model?.id,
@@ -132,7 +139,7 @@ export function buildSubagentPanelState(
 					updatedAt: task.updatedAt,
 					toolUses: active ? progress?.toolUses : task.stats?.toolUses,
 					lastToolName: active ? progress?.lastToolName : undefined,
-					waitingForApproval: active && (Boolean(progress?.waitingForApproval) || task.status === "waiting_for_input"),
+					waitingForApproval: active && !task.cancelState && (Boolean(progress?.waitingForApproval) || task.status === "waiting_for_input"),
 					stopReason: task.stopReason,
 					task,
 				},

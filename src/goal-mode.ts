@@ -7,11 +7,16 @@
  */
 
 export interface GoalState {
+	/** Older, stopped goals on disk may have no id. Live goals always have one. */
+	goalId?: string;
 	objective: string;
 	maxTurns: number;
 	turnsUsed: number;
 	maxCostUsd?: number;
 	baselineCostUsd?: number;
+	/** Receipts for this goal and its delegated work, excluding other prompts on the session. */
+	spentUsd?: number;
+	costLimitReached?: boolean;
 	active: boolean;
 	status: "running" | "achieved" | "stopped" | "max_turns" | "max_cost";
 	startedAt: number;
@@ -21,18 +26,37 @@ export interface GoalState {
 
 /** A pending native run owns exactly one iteration of one goal. Never persist its reply. */
 export interface GoalTurn {
-	startedAt: number;
+	goalId?: string;
 	turnsUsed: number;
 	reply?: string;
 	notice?: string;
+	costLimitReached?: boolean;
 }
 
 export function goalTurn(goal: GoalState): GoalTurn {
-	return { startedAt: goal.startedAt, turnsUsed: goal.turnsUsed };
+	return { goalId: goal.goalId, turnsUsed: goal.turnsUsed };
 }
 
 export function ownsGoalTurn(goal: GoalState | undefined, turn: GoalTurn): goal is GoalState {
-	return !!goal?.active && goal.startedAt === turn.startedAt && goal.turnsUsed === turn.turnsUsed;
+	return !!goal?.active && !!goal.goalId && goal.goalId === turn.goalId && goal.turnsUsed === turn.turnsUsed;
+}
+
+/** The same task can be resumed for an unrelated request. Only the delegated turn belongs to this goal. */
+export class GoalChildren {
+	readonly goalId: string;
+	private readonly turns = new Set<string>();
+
+	constructor(goalId: string) {
+		this.goalId = goalId;
+	}
+
+	bind(taskId: string, turn: number): void {
+		this.turns.add(`${taskId}:${turn}`);
+	}
+
+	owns(taskId: string, turn: number): boolean {
+		return this.turns.has(`${taskId}:${turn}`);
+	}
 }
 
 export const DEFAULT_GOAL_MAX_TURNS = 8;
@@ -49,33 +73,32 @@ export function parseGoalCommand(rawArgs: string): ParsedGoalCommand {
 	if (!trimmed) return { action: "status" };
 	if (/^(?:stop|off|cancel|end|停止)$/i.test(trimmed)) return { action: "stop" };
 
-	let rest = trimmed;
-	let maxTurns = DEFAULT_GOAL_MAX_TURNS;
+	let maxTurns: number | undefined;
 	let maxCostUsd: number | undefined;
 
-	// Extract --max-turns / -n and --max-cost / -c flags anywhere in the arguments.
-	rest = rest.replace(/(?:^|\s)(?:--max-turns|-n)(?:=|\s+)(\d+)(?=\s|$)/gi, (_m, val: string) => {
-		const parsed = Number(val);
-		if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_GOAL_TURNS) {
-			throw new Error(`--max-turns 需为 1–${MAX_GOAL_TURNS} 的整数。`);
-		}
-		maxTurns = parsed;
-		return " ";
-	});
-	rest = rest.replace(/(?:^|\s)(?:--max-cost|-c)(?:=|\s+)(\d+(?:\.\d+)?)(?=\s|$)/gi, (_m, val: string) => {
-		const parsed = Number(val);
-		if (!Number.isFinite(parsed) || parsed < 0.01 || parsed > 100000) {
-			throw new Error("--max-cost 需为 0.01–100000 之间的美元数额。");
-		}
-		maxCostUsd = parsed;
-		return " ";
-	});
+	// Match the flag first. A missing or malformed value must never silently remove a cap.
+	const rest = trimmed.replace(/(?:^|\s)(--max-turns|-n|--max-cost|-c)(?=\s|=|$)(?:=|\s+)?(\S*)/gi,
+		(_match, flag: string, val: string) => {
+			const parsed = Number(val);
+			if (/^(?:--max-turns|-n)$/i.test(flag)) {
+				if (maxTurns !== undefined) throw new Error("--max-turns 只能指定一次。");
+				if (!/^\d+$/.test(val) || !Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_GOAL_TURNS)
+					throw new Error(`--max-turns 需为 1–${MAX_GOAL_TURNS} 的整数。`);
+				maxTurns = parsed;
+			} else {
+				if (maxCostUsd !== undefined) throw new Error("--max-cost 只能指定一次。");
+				if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(val) || !Number.isFinite(parsed) || parsed < 0.01 || parsed > 100000)
+					throw new Error("--max-cost 需为 0.01–100000 之间的美元数额。");
+				maxCostUsd = parsed;
+			}
+			return " ";
+		});
 
 	const objective = rest.trim();
 	if (!objective) {
 		throw new Error("请提供目标描述，例如：/goal --max-turns 8 修复所有单元测试并通过类型检查");
 	}
-	return { action: "start", objective: objective.slice(0, 4000), maxTurns, maxCostUsd };
+	return { action: "start", objective: objective.slice(0, 4000), maxTurns: maxTurns ?? DEFAULT_GOAL_MAX_TURNS, maxCostUsd };
 }
 
 export function isGoalAchieved(assistantText: string): boolean {
@@ -103,40 +126,51 @@ export function buildGoalContinuePrompt(goal: GoalState): string {
 	].join("\n");
 }
 
+function dollars(amount: number): string {
+	return `$${amount.toFixed(8).replace(/(\.\d{2}.*?)0+$/, "$1")}`;
+}
+
+export function goalCostLabel(goal: GoalState): string {
+	const used = goal.spentUsd === undefined ? "" : "已用 " + dollars(goal.spentUsd);
+	const max = goal.maxCostUsd === undefined ? "" : "上限 " + dollars(goal.maxCostUsd);
+	return [used, max].filter(Boolean).join(" / ");
+}
+
+export function goalCostLimitReached(goal: GoalState): boolean {
+	return goal.maxCostUsd !== undefined && (goal.spentUsd ?? 0) >= goal.maxCostUsd;
+}
+
 export function evaluateGoalContinuation(
 	goal: GoalState,
 	assistantText: string,
 	sessionCostUsd: number,
 	now = Date.now(),
+	blockedByCost = false,
 ): { next: GoalState; shouldContinue: boolean; continuePrompt?: string } {
 	if (!goal.active) {
 		return { next: goal, shouldContinue: false };
 	}
-	const turnsUsed = goal.turnsUsed + 1;
+	const turnsUsed = goal.turnsUsed + (assistantText.trim() ? 1 : 0);
 	const baseline = typeof goal.baselineCostUsd === "number" && Number.isFinite(goal.baselineCostUsd) ? goal.baselineCostUsd : 0;
-	const spentUsd = Math.max(0, sessionCostUsd - baseline);
-	if (isGoalAchieved(assistantText)) {
+	// A session delta is only a fallback for callers without a per-goal receipt ledger.
+	const spentUsd = goal.goalId && goal.spentUsd !== undefined ? goal.spentUsd : Math.max(0, sessionCostUsd - baseline);
+	const achieved = isGoalAchieved(assistantText);
+	const costLimitReached = blockedByCost || goalCostLimitReached({ ...goal, spentUsd });
+	if (achieved || costLimitReached) {
+		const completion = achieved ? `目标已完成（共 ${turnsUsed} 轮）。` : "";
+		const limit = costLimitReached && goal.maxCostUsd !== undefined
+			? `${spentUsd > goal.maxCostUsd ? "已超过" : spentUsd === goal.maxCostUsd ? "已达到" : "已触发"}目标费用上限（${dollars(spentUsd)} / ${dollars(goal.maxCostUsd)}），已停止自动继续。`
+			: "";
 		return {
 			next: {
 				...goal,
 				turnsUsed,
+				spentUsd,
+				costLimitReached,
 				active: false,
-				status: "achieved",
+				status: achieved ? "achieved" : "max_cost",
 				finishedAt: now,
-				stopReason: `目标已完成（共 ${turnsUsed} 轮）。`,
-			},
-			shouldContinue: false,
-		};
-	}
-	if (goal.maxCostUsd !== undefined && Number.isFinite(spentUsd) && spentUsd >= goal.maxCostUsd) {
-		return {
-			next: {
-				...goal,
-				turnsUsed,
-				active: false,
-				status: "max_cost",
-				finishedAt: now,
-				stopReason: `已达到目标费用上限（$${spentUsd.toFixed(2)} / $${goal.maxCostUsd.toFixed(2)}），已停止自动继续。`,
+				stopReason: completion + limit,
 			},
 			shouldContinue: false,
 		};
@@ -146,6 +180,7 @@ export function evaluateGoalContinuation(
 			next: {
 				...goal,
 				turnsUsed,
+				spentUsd,
 				active: false,
 				status: "max_turns",
 				finishedAt: now,
@@ -157,6 +192,7 @@ export function evaluateGoalContinuation(
 	const next: GoalState = {
 		...goal,
 		turnsUsed,
+		spentUsd,
 		active: true,
 		status: "running",
 	};

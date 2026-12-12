@@ -104,6 +104,8 @@ test("Goal uses its own budget and waits for a background child before continuin
 		await wait(350);
 		const awaiting = await service.snapshot();
 		assert.equal(awaiting.active?.goal?.baselineCostUsd, past);
+		assert.ok(awaiting.active?.goal?.goalId);
+		assert.equal(awaiting.active.goal.spentUsd, 0.002);
 		assert.equal(awaiting.active?.goal?.turnsUsed, 1);
 		assert.equal(awaiting.active?.goal?.active, true);
 		assert.equal((await service.listTasks())[0].status, "running");
@@ -115,15 +117,50 @@ test("Goal uses its own budget and waits for a background child before continuin
 		assert.match(JSON.stringify(stillWaiting.messages.at(-1)), /<goal-achieved\/>/);
 		assert.equal(stillWaiting.active?.goal?.active, true);
 		assert.equal(stillWaiting.active?.goal?.turnsUsed, 1);
+		assert.ok((stillWaiting.stats?.cost ?? 0) - past > 0.01);
+		assert.equal(stillWaiting.active?.goal?.spentUsd, 0.002);
+		// An independent request may also delegate after the goal has started. Its notification
+		// must not advance the goal even if the parent responds with a completion marker.
+		const independent = settled(service, id, 2);
+		await service.command({ type: "prompt", message: "SEPARATE_REQUEST" }, id);
+		await independent;
+		const afterOther = await service.snapshot();
+		assert.match(JSON.stringify(afterOther.messages.at(-1)), /The separate task finished/);
+		assert.equal(afterOther.active?.goal?.status, "running");
+		assert.equal(afterOther.active?.goal?.turnsUsed, 1);
+		assert.equal(afterOther.active?.goal?.spentUsd, 0.002);
 		const finalTurn = settled(service, id);
 		await writeFile(data.gate, "");
 		await finalTurn;
 		const done = await service.snapshot();
 		assert.equal(done.active?.goal?.turnsUsed, 2);
 		assert.equal(done.active?.goal?.status, "achieved");
+		assert.equal(done.active?.goal?.goalId, awaiting.active.goal.goalId);
+		// Three parent requests at $0.001 each plus exactly one child receipt at $0.003.
+		assert.equal(done.active?.goal?.spentUsd, 0.006);
 	} finally {
 		await data.close();
 	}
+});
+
+test("An overspending goal child stops the parent before its next model request", { timeout: 25000 }, async () => {
+	const data = await setup();
+	try {
+		const { service } = data;
+		const id = (await service.initialize()).active!.id;
+		await service.saveSettings({ permission: "auto", theme: "light" });
+		const initial = settled(service, id);
+		await service.startGoal(id, { objective: "GOAL_WITH_CHILD_EXPENSIVE", maxTurns: 3, maxCostUsd: 0.01 });
+		await initial;
+		const stopped = settled(service, id, 1, "goal_stopped");
+		await writeFile(data.gate, "");
+		await stopped;
+		const after = await service.snapshot();
+		assert.equal(after.active?.goal?.status, "max_cost");
+		assert.equal(after.active?.goal?.spentUsd, 0.015);
+		assert.equal(after.active?.goal?.turnsUsed, 1);
+		assert.doesNotMatch(JSON.stringify(after.messages), /GOAL_READY/);
+	} finally { await data.close(); }
 });
 
 test("Truncated and intercepted child turns cannot claim a previous result", { timeout: 30000 }, async () => {
@@ -242,11 +279,43 @@ test("A fresh, complete reply is required for goal completion, including after a
 	} finally { await data.close(); }
 });
 
+test("Stopping a waiting goal cancels its child and leaves a concurrent independent prompt running", { timeout: 25000 }, async () => {
+	const data = await setup();
+	try {
+		const { service } = data;
+		const id = (await service.initialize()).active!.id;
+		await service.saveSettings({ permission: "auto", theme: "light" });
+		const initial = settled(service, id);
+		await service.startGoal(id, { objective: "GOAL_WITH_CHILD", maxTurns: 3 });
+		await initial;
+		const child = (await service.listTasks())[0];
+		assert.equal(child.status, "running");
+		const independent = settled(service, id);
+		await service.command({ type: "prompt", message: "GOAL_WAIT_FOR_STOP" }, id);
+		const stopped = await service.stopGoal(id);
+		assert.equal(stopped.active?.goal?.status, "stopped");
+		assert.equal(stopped.turn?.active, true);
+		const cancelled = (await service.listTasks()).find(task => task.id === child.id);
+		assert.equal(cancelled?.status, "cancelled");
+		assert.equal(cancelled?.stopReason, "parent_abort");
+		await writeFile(data.gate, "");
+		await independent;
+		const after = await service.snapshot();
+		assert.match(JSON.stringify(after.messages.at(-1)), /GOAL_CHILD_RESULT/);
+		assert.equal(after.active?.goal?.status, "stopped");
+		assert.equal(after.active?.goal?.turnsUsed, 1);
+	} finally { await data.close(); }
+});
+
 test("Stopping a live goal prevents its eventual settlement from overwriting the user's stop", { timeout: 25000 }, async () => {
 	const data = await setup();
 	try {
 		const { service } = data;
 		const id = (await service.initialize()).active!.id;
+		const prior = await service.startTask({ message: "GOAL_CHILD_GATED", isolation: "shared" }, {
+			parentConversationId: id, parentToolCallId: "outside-goal", subagentType: "Explore",
+			delegationDepth: 1, readOnly: true, runInBackground: false,
+		});
 		const completion = settled(service, id);
 		await service.startGoal(id, { objective: "GOAL_WAIT_FOR_STOP", maxTurns: 3 });
 		await service.stopGoal(id);
@@ -255,6 +324,9 @@ test("Stopping a live goal prevents its eventual settlement from overwriting the
 		assert.equal(goal.status, "stopped");
 		assert.equal(goal.turnsUsed, 0);
 		assert.match(goal.stopReason ?? "", /手动停止/);
+		const sameParent = (await service.listTasks()).find(task => task.id === prior.id);
+		assert.ok(sameParent && ["queued", "running"].includes(sameParent.status), sameParent?.status);
+		await writeFile(data.gate, "");
 	} finally { await data.close(); }
 });
 

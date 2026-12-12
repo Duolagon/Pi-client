@@ -697,8 +697,9 @@ export default function permissions(pi: ExtensionAPI) {
 				const rec = input as { questions?: unknown[] };
 				const questions = Array.isArray(rec?.questions) ? rec.questions.slice(0, 4) : [];
 				if (!questions.length) throw new Error("At least one question is required.");
-				const answer = await ctx.ui.input("__PI_ASK_QUESTIONS__", JSON.stringify({ questions }));
-				if (answer === undefined) throw new Error("用户取消了提问。");
+				const signal = _signal ?? ctx.signal;
+				const answer = await ctx.ui.input("__PI_ASK_QUESTIONS__", JSON.stringify({ questions }), { signal });
+				if (signal?.aborted || answer === undefined) throw new Error("用户取消了提问。");
 				let parsed: unknown = answer;
 				try {
 					parsed = JSON.parse(answer);
@@ -1273,7 +1274,7 @@ export default function permissions(pi: ExtensionAPI) {
 			if (worker) {
 				const allowed = worker === "write" ? piWorkerWriteTools : worker === "read" ? piWorkerReadTools : [];
 				if (!allowed.includes(event.toolName)) return {block:true,reason:"此工具未向该角色开放。"};
-				if (!await ctx.ui.confirm(event.toolName, JSON.stringify({toolName:event.toolName,input:event.input}))) return {block:true,reason:"宿主未批准此操作。"};
+				if (!await ctx.ui.confirm(event.toolName, JSON.stringify({toolName:event.toolName,input:event.input}), { signal: ctx.signal }) || ctx.signal?.aborted) return {block:true,reason:"宿主未批准此操作。"};
 			}
 			if (forkChild && (event.toolName === "Agent" || event.toolName === "SendMessage" || event.toolName === "AgentSend")) {
 				return { block: true, reason: "Forked agents cannot fork or spawn agents" };
@@ -1359,8 +1360,9 @@ export default function permissions(pi: ExtensionAPI) {
 				const allowed = await ctx.ui.confirm(
 					`允许执行 ${event.toolName}${decision.remoteMutation ? "（远端写入，仅本次）" : ""}？`,
 					`${confirmReason}\n\n${JSON.stringify(event.input, null, 2)}`,
+					{ signal: ctx.signal },
 				);
-				if (!allowed) return { block: true, reason: "用户未批准此操作。" };
+				if (ctx.signal?.aborted || !allowed) return { block: true, reason: "用户未批准此操作。" };
 				// An approval dialog can stay open while the host revokes this tool or adds a deny rule.
 				const latestPolicy = await loadRuntimePermissionPolicy();
 				const latest = await evaluatePermission(latestPolicy, event);
@@ -1369,6 +1371,7 @@ export default function permissions(pi: ExtensionAPI) {
 				const latestRules = await fileWriteRuleFeedback(latestPolicy, event.toolName, latest.targets);
 				if (latestRules) return latestRules;
 			}
+			if (ctx?.signal?.aborted) return { block: true, reason: "任务已取消。" };
 			const sandboxProfile = process.env.PI_DESKTOP_SANDBOX_PROFILE;
 			if (sandboxProfile && event.toolName === "bash" && typeof (event.input as { command?: unknown })?.command === "string") {
 				const bashInput = event.input as { command: string };

@@ -12,7 +12,7 @@ import { formatWebSearchResults, injectDeepSeekBuiltinSearch, isDeepSeekModel, s
 import { formatCodeIntelligence, formatLspDiagnostics, isLspSupportedFile } from "../src/language-service.ts";
 import { validateToolInvocation } from "../src/tool-control-types.ts";
 import { formatForkedSkillPrompt, parseSkillInvocation, SkillRegistry } from "../src/skill-registry.ts";
-import { buildGoalInitialPrompt, evaluateGoalContinuation, isGoalAchieved, parseGoalCommand, type GoalState } from "../src/goal-mode.ts";
+import { buildGoalInitialPrompt, evaluateGoalContinuation, GoalChildren, goalTurn, isGoalAchieved, ownsGoalTurn, parseGoalCommand, type GoalState } from "../src/goal-mode.ts";
 
 test("#11 PR: auto-merge toggle, comment fetching, and agent prompt formatting", async () => {
 	const dir = await mkdtemp(join(tmpdir(), "pi-pr-test-"));
@@ -352,6 +352,40 @@ test("#23 Skill context: fork frontmatter parsing, save round-trip, and prompt f
 	} finally {
 		await rm(root, { recursive: true, force: true });
 	}
+});
+
+test("/goal parses decimal shorthand and rejects invalid limits", () => {
+	for (const args of ["--max-cost .01 test", "test -c=.01"]) {
+		assert.deepEqual(parseGoalCommand(args), { action: "start", objective: "test", maxTurns: 8, maxCostUsd: 0.01 });
+	}
+	for (const args of ["--max-cost", "--max-cost abc", "-c=-1", "-c=.", "--max-cost 1e2", "--max-turns 1.5", "-n 0", "-c .01 --max-cost 12", "-n 2 --max-turns 9"]) {
+		assert.throws(() => parseGoalCommand(`test ${args}`), /--max-/, args);
+	}
+});
+
+test("/goal identifies goal iterations and delegated task turns independently of wall time", () => {
+	const goal: GoalState = { goalId: "alpha", objective: "test", active: true, status: "running", startedAt: 1, turnsUsed: 1, maxTurns: 3 };
+	const turn = goalTurn(goal);
+	assert.equal(ownsGoalTurn(goal, turn), true);
+	assert.equal(ownsGoalTurn({ ...goal, goalId: "beta" }, turn), false);
+	assert.equal(ownsGoalTurn({ ...goal, turnsUsed: 2 }, turn), false);
+	assert.equal(ownsGoalTurn({ ...goal, goalId: undefined }, { ...turn, goalId: undefined }), false);
+	const children = new GoalChildren("alpha");
+	children.bind("task", 2);
+	assert.equal(children.owns("task", 1), false);
+	assert.equal(children.owns("task", 2), true);
+	assert.equal(children.owns("task", 3), false);
+	assert.equal(new GoalChildren("beta").owns("task", 2), false);
+});
+
+test("/goal reports both completion and actual spending when a final reply exceeds the limit", () => {
+	const goal: GoalState = { objective: "test", active: true, status: "running", startedAt: 1, turnsUsed: 0, maxTurns: 3, maxCostUsd: 0.01 };
+	const { next, shouldContinue } = evaluateGoalContinuation(goal, "Done.\n<goal-achieved/>", 0.012);
+	assert.equal(shouldContinue, false);
+	assert.equal(next.status, "achieved");
+	assert.equal(next.costLimitReached, true);
+	assert.equal(next.spentUsd, 0.012);
+	assert.match(next.stopReason ?? "", /0\.012.*0\.01/);
 });
 
 test("#24 /goal: command parser, completion marker, and turn/cost caps", () => {

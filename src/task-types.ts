@@ -123,6 +123,8 @@ export interface DesktopTask {
 	quarantined?: boolean;
 	/** Runtime-only sanitized view of open interactive requests; never written to disk. */
 	pendingApprovals?: TaskPendingApproval[];
+	/** Live UI only. The slot remains active until the native run has actually stopped. */
+	cancelState?: "stopping" | "retry";
 }
 
 export type PendingTaskTurn = Pick<DesktopTask, "turn" | "status" | "updatedAt" | "result" | "stats" | "error" | "stopReason">;

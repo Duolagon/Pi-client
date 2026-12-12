@@ -14,6 +14,8 @@ test("scrubAgentEnv drops every desktop secret from shell environments", () => {
 		PI_DESKTOP_WEB_SEARCH_KEY: "search-key",
 		PI_DESKTOP_HOST_URL: "http://127.0.0.1:1",
 		PI_DESKTOP_HOST_TOKEN: "token",
+		PI_DESKTOP_PERMIT_URL: "http://127.0.0.1:2",
+		PI_DESKTOP_PERMIT_TOKEN: "permit",
 		PI_DESKTOP_CHILD: "1",
 		PI_DESKTOP_POLICY_FILE: "/tmp/policy.json",
 	};

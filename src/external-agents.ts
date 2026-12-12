@@ -515,9 +515,9 @@ export class ExternalAgents {
 		return Promise.all(targets.map(({ task }) => this.cancel(task.id, owner, options.reason ?? "parent_abort")));
 	}
 	/** Background children that can wake this parent's current goal when they settle. */
-	hasActiveBackgroundChildren(owner: string, since: number): boolean {
+	hasActiveBackgroundChildren(owner: string, owns: (task: ExternalTask) => boolean): boolean {
 		return [...this.tasks.values()].some(({ task, notify }) => notify && task.parentConversationId === owner &&
-			task.createdAt >= since && (active.has(task.status) || this.runtimes.get(task.id)?.executing === true));
+			owns(task) && (active.has(task.status) || this.runtimes.get(task.id)?.executing === true));
 	}
 
 	private notification(record: StoredTask): ExternalNotification {

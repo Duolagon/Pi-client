@@ -1,6 +1,9 @@
 import { readFile } from "node:fs/promises";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { BALANCE_PROVIDER_NAMES, balanceFor, fetchBalance, formatBalance, validBalanceTarget } from "./provider-balance.ts";
+import { secretEnv } from "./env-secrets.ts";
+import { postLoopbackJson } from "./loopback-request.ts";
+import { canSpend, type Boundary, type PermitCheck, type SpendingStop } from "./request-authorization.ts";
 import { sessionCost } from "./model-usage.ts";
 
 interface GuardOptions {
@@ -10,12 +13,27 @@ interface GuardOptions {
 	target(provider: string): unknown;
 }
 
-interface SpendingStop {
-	customType: "desktop_max_cost" | "desktop_min_balance";
-	content: string;
+export interface SpendingGuard {
+	(ctx: ExtensionContext, at: Exclude<Boundary, "summary_receipt">, anticipated?: number): Promise<SpendingStop | undefined>;
+	recordSummary?(entryId: string, amount: number): Promise<void>;
 }
-type Boundary = "input" | "request" | "settle" | "summary" | "cache";
-export type SpendingGuard = (ctx: ExtensionContext, at: Boundary, anticipated?: number) => Promise<SpendingStop | undefined>;
+
+/** One dedicated credential per worker, with no authority to call tools. Fail closed on transport errors. */
+function hostPermit() {
+	const url = secretEnv("PI_DESKTOP_PERMIT_URL");
+	const token = secretEnv("PI_DESKTOP_PERMIT_TOKEN");
+	if (!url && !token) return;
+	return async (check: PermitCheck): Promise<SpendingStop | undefined> => {
+		if (!url || !/^http:\/\/127\.0\.0\.1:\d+$/.test(url) || !token || !/^[a-f0-9]{64}$/.test(token))
+			throw new Error("模型请求授权配置异常。");
+		const { status, body } = await postLoopbackJson(url, "/permit", token, check, AbortSignal.timeout(8000));
+		const result = body as { ok?: boolean; stop?: SpendingStop | null };
+		if (status !== 200 || result?.ok !== true) throw new Error("模型请求授权失败。");
+		if (result.stop === null) return;
+		if (!result.stop || typeof result.stop.content !== "string" || !result.stop.content) throw new Error("模型请求授权响应异常。");
+		return result.stop;
+	};
+}
 
 /**
  * All desktop RPC roles share this decision, including the SDK paths that
@@ -28,17 +46,17 @@ export function registerSpendingGuard(pi: ExtensionAPI, options: GuardOptions): 
 	const floor = options.connectionTest ? 0 : Number(process.env.PI_DESKTOP_MIN_BALANCE);
 	const hasFloor = Number.isFinite(floor) && floor > 0;
 	const hasCap = Boolean(costFile) || process.env.PI_DESKTOP_MAX_COST !== undefined;
-	if (!hasCap && !hasFloor) {
+	const permit = options.connectionTest ? undefined : hostPermit();
+	if (!hasCap && !hasFloor && !permit) {
 		if (options.ephemeral) pi.on("cache_warming_decision", () => ({ action: "stop" }));
 		return async () => undefined;
 	}
 
-	const checkCost = async (ctx: ExtensionContext, anticipated: number) => {
+	const checkCost = async (spent: number, anticipated: number) => {
 		if (!hasCap) return;
 		const limit = costFile ? Number(await readFile(costFile, "utf8").catch(() => "NaN")) : fixed;
 		if (!Number.isFinite(limit) || limit < 0) return "无法确认当前会话的费用额度，本次请求已暂停。";
-		const spent = sessionCost(ctx.sessionManager.getEntries());
-		if (limit - spent > 1e-12 && anticipated <= limit - spent + 1e-12) return;
+		if (canSpend(limit, spent, anticipated)) return;
 		return options.child
 			? `子 Agent 已用完会话剩余的费用额度（$${spent.toFixed(2)}），已自动停止。`
 			: `会话费用额度已用完或已预留，已自动停止。当前对话已用 $${spent.toFixed(4)}，分配上限 $${limit.toFixed(4)}。子任务、压缩、独立评审、侧问和提交说明共用会话额度。`;
@@ -82,13 +100,25 @@ export function registerSpendingGuard(pi: ExtensionAPI, options: GuardOptions): 
 
 	const check: SpendingGuard = async (ctx, at, anticipated = 0) => {
 		try {
-			const cost = await checkCost(ctx, anticipated);
-			if (cost) return { customType: "desktop_max_cost", content: cost };
+			const spent = hasCap ? sessionCost(ctx.sessionManager.getEntries()) : 0;
+			const cost = await checkCost(spent, anticipated);
+			if (cost) {
+				// Reaching a shared limit and completing a goal can coincide. Let the host
+				// classify the final receipt without making a new balance or model request.
+				if (permit && at === "settle") {
+					const stop = await permit({ at, spent, anticipated });
+					if (stop?.customType === "desktop_goal_cost" || stop?.customType === "desktop_cancelled") return stop;
+				}
+				return { customType: "desktop_max_cost", content: cost };
+			}
 			const balance = await checkBalance(ctx, at);
 			if (balance) return { customType: "desktop_min_balance", content: balance };
-			// A slow lookup can overlap an independent reservation.
+			// Never reuse permission to spend. A previous balance lookup can be shared,
+			// but the host checks the current goal, cancellation and sibling reservations again.
+			const current = hasFloor && hasCap ? sessionCost(ctx.sessionManager.getEntries()) : spent;
+			if (permit) return await permit({ at, spent: current, anticipated });
 			if (hasFloor && costFile) {
-				const updated = await checkCost(ctx, anticipated);
+				const updated = await checkCost(current, anticipated);
 				if (updated) return { customType: "desktop_max_cost", content: updated };
 			}
 		} catch {
@@ -96,10 +126,15 @@ export function registerSpendingGuard(pi: ExtensionAPI, options: GuardOptions): 
 			return { customType: "desktop_max_cost", content: "费用检查失败，已暂停请求。请重试。" };
 		}
 	};
+	if (permit) check.recordSummary = async (entryId, spent) => {
+		const stop = await permit({ at: "summary_receipt", entryId, spent, anticipated: 0 });
+		if (stop) throw new Error(stop.content);
+	};
 	let stopped = false;
 	pi.on("input", async (_event, ctx) => {
 		const stop = await check(ctx, "input");
 		if (!stop) return { action: "continue" };
+		if (stop.customType === "desktop_cancelled") return { action: "handled" };
 		try { ctx.ui.notify(stop.content, "warning"); } catch { /* A disconnected UI must not let the request through. */ }
 		return { action: "handled" };
 	});
@@ -108,15 +143,20 @@ export function registerSpendingGuard(pi: ExtensionAPI, options: GuardOptions): 
 		const stop = await check(ctx, "request");
 		if (!stop) return;
 		ctx.abort();
-		if (!stopped) ctx.ui.notify(stop.content, "warning");
+		if (!stopped && stop.customType !== "desktop_cancelled") ctx.ui.notify(stop.content, "warning");
 		stopped = true;
 	});
-	pi.on("turn_end", async (_event, ctx) => {
+	pi.on("turn_end", async (event, ctx) => {
 		if (stopped) return;
 		const stop = await check(ctx, "settle");
 		if (!stop) return;
+		// A complete answer can meet the goal on the last paid request.
+		if (stop.customType === "desktop_goal_cost" && event.message?.role === "assistant" && event.message.stopReason === "stop")
+			return { continue: false, entries: [{ type: "custom_message", ...stop, display: true }] };
 		stopped = true;
 		ctx.abort();
+		// The native aborted assistant entry already records the cancellation in the transcript.
+		if (stop.customType === "desktop_cancelled") return { continue: false };
 		return { continue: false, entries: [{ type: "custom_message", ...stop, display: true }] };
 	});
 	pi.on("cache_warming_decision", async (event, ctx) => {

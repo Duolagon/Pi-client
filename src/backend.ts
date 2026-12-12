@@ -75,6 +75,7 @@ import type { TerminalCreateInput, TerminalEvent, TerminalInfo, TerminalReplay }
 import type { WorktreeCreateInput, WorktreeInfo, WorktreeMergeResult, WorktreeRemoveOptions, WorktreeRemoveResult } from "./worktree-types.ts";
 import type { ChildApprovalRequest, DesktopTask, PendingTaskTurn, TaskEvent, TaskPendingApproval, TaskProgress, TaskProgressActivity, TaskSendInput, TaskSendResult, TaskStartInput, TaskStopReason } from "./task-types.ts";
 import { sanitizeStoredTasks } from "./task-validation.ts";
+import { isActiveTask } from "./task-scope.ts";
 import {
 	CHILD_RUNTIME_IDLE_MS,
 	CHILD_RUNTIME_REAP_INTERVAL_MS,
@@ -151,7 +152,7 @@ import { memoryLimit, memoryName, privateMemoryLabel, readProjectText } from "./
 import { LanguageService, buildWorkspaceOutline, formatCodeIntelligence, formatLspDiagnostics, isLspSupportedFile, type CodeIntelligenceOperation, type CodePosition } from "./language-service.ts";
 import {
 	buildGoalInitialPrompt, DEFAULT_GOAL_MAX_TURNS, evaluateGoalContinuation, goalTurn, MAX_GOAL_TURNS,
-	ownsGoalTurn, type GoalState, type GoalTurn,
+	GoalChildren, goalCostLimitReached, ownsGoalTurn, type GoalState, type GoalTurn,
 } from "./goal-mode.ts";
 import { planRelativePath } from "./plan-path.ts";
 import { buildLaunchShellCommand, launchConfigUrl, readLaunchConfigurations, validateLocalPreviewUrl } from "./launch-config.ts";
@@ -170,6 +171,7 @@ import { evaluatePermission, validatePermissionRule } from "./permission-policy.
 import type { PermissionRule, RuntimePermissionPolicy } from "./permission-types.ts";
 import type { ToolToggleInput, ControlEvent, PermissionSettings, PermissionCheckInput } from "./control-types.ts";
 import { delegatingToolNames, type DesktopToolInfo } from "./tool-control-types.ts";
+import { cancelledStop, canSpend, goalStop, sessionStop, type PermitCheck, type SpendingStop } from "./request-authorization.ts";
 import { ToolHostServer } from "./tool-host-server.ts";
 import { ModelDelegation, runToolUsage } from "./model-delegation.ts";
 import { finalAssistantText, type DelegationMetadata, type ResumeOptions } from "./delegation-types.ts";
@@ -320,6 +322,10 @@ interface SessionRuntime {
 	conversationId: string;
 	/** The latest native agent run, retained while its managed shells can still be stopped. */
 	workingTurn?: WorkingTurn;
+	/** Active goals never survive a runtime restart. Keep task-turn bindings off disk. */
+	goalChildren?: GoalChildren;
+	/** One native cancellation shared by task, foreground and shutdown callers. */
+	aborting?: Promise<unknown>;
 	liveTranscript: LiveTranscript;
 	eventSequence: number;
 	transcriptRevision: number;
@@ -341,6 +347,8 @@ interface SessionRuntime {
 	checkpointId?: string;
 	checkpointStarting?: Promise<void>;
 	costLimitFile?: string;
+	revokePermit?: () => void;
+	goalReceipts?: { id: string; entries: Set<string> };
 	releaseCostReservation?: () => Promise<void>;
 	checkpointUserAnchor?: { previousEntryId: string | null; observedPrompt: boolean };
 	settling?: Promise<void>;
@@ -524,6 +532,8 @@ export class DesktopService {
 	private userBackgroundedTasks = new Set<string>();
 	private scheduling = false;
 	private launches = new Map<string, number>();
+	/** Keep the active slot occupied until the native run and its accounting have stopped. */
+	private taskCancellations = new Map<string, Promise<DesktopTask>>();
 	private commands = new Set<Promise<unknown>>();
 	/** SessionEnd hooks still running; close() waits for them up to the hook timeout cap. */
 	private sessionEndHooks = new Set<Promise<unknown>>();
@@ -1032,6 +1042,73 @@ export class DesktopService {
 		return result;
 	}
 
+	/** Only direct receipts belong here. Tool-result rollups would charge delegated work a second time. */
+	private chargeGoal(runtime: SessionRuntime, cost: unknown, entryId?: string): void {
+		const amount = finiteCount(cost);
+		if (!amount) return;
+		const goal = this.activeRunGoal(runtime.conversationId);
+		if (!goal?.goalId || goal.spentUsd === undefined) return;
+		if (entryId) {
+			if (runtime.goalReceipts?.id !== goal.goalId)
+				runtime.goalReceipts = { id: goal.goalId, entries: new Set() };
+			if (runtime.goalReceipts.entries.has(entryId)) return;
+			runtime.goalReceipts.entries.add(entryId);
+		}
+		goal.spentUsd += amount;
+	}
+
+	/** Revalidate the live root and caller immediately before a provider dispatch. Never RPC back into the caller. */
+	private async sessionPermit(runtime: SessionRuntime, check: PermitCheck): Promise<SpendingStop | undefined> {
+		const id = runtime.conversationId;
+		if (this.runtimes.get(id) !== runtime) return cancelledStop;
+		if (check.at === "summary_receipt") {
+			this.chargeGoal(runtime, check.spent, check.entryId);
+			return;
+		}
+		const task = this.store.tasks.find(item => item.conversationId === id);
+		const cancelled = () => this.cancellingRun(runtime) || this.runtimes.get(id) !== runtime ||
+			task?.status === "cancelled" || task?.status === "interrupted";
+		if (cancelled()) return cancelledStop;
+		const overSession = this.store.settings.maxCostUsd && await this.serializeCost(async () => {
+			if (!this.store.settings.maxCostUsd) return false;
+			if (!task?.parentConversationId)
+				return !canSpend(await this.rootCostLimit(id), check.spent, check.anticipated);
+			const owner = this.rootConversationId(id, false);
+			const used = Math.max(0, check.spent - (task.statsAtTurnStart?.cost ?? 0));
+			const remaining = await this.availableModelCost(owner, task.id).catch(() => 0);
+			return !canSpend(remaining, used, check.anticipated);
+		});
+		if (cancelled()) return cancelledStop;
+		const goal = this.activeRunGoal(id);
+		if (goal?.maxCostUsd !== undefined && !canSpend(goal.maxCostUsd, goal.spentUsd ?? 0, check.anticipated)) {
+			const turn = runtime.workingTurn?.goal;
+			if (turn && check.at !== "cache") {
+				turn.costLimitReached = true;
+				turn.notice = goalStop.content;
+			}
+			return goalStop;
+		}
+		if (overSession) return sessionStop;
+	}
+
+	/** Review and side workers hold a reservation, not a permanent right to use it. */
+	private async bindReviewPermit(env: NodeJS.ProcessEnv, id: string, budget: ReviewBudget, signal: AbortSignal) {
+		const priorStages = budget.spent;
+		return this.toolHost.bindPermit(env, id, async check => {
+			if (signal.aborted || this.closed) return cancelledStop;
+			if (check.at === "summary_receipt") return sessionStop;
+			// The SDK's usage can arrive before its message_end is processed over stdout.
+			const spent = Math.max(budget.spent, priorStages + check.spent);
+			try {
+				await budget.refresh?.();
+			} catch {
+				return sessionStop;
+			}
+			if (signal.aborted || this.closed) return cancelledStop;
+			if (budget.max !== Infinity && !canSpend(budget.max, spent, check.anticipated)) return sessionStop;
+		});
+	}
+
 	private async independentSpend(owner: string, includeChildren: boolean): Promise<number> {
 		const [grail, wolf, extra] = await Promise.all([
 			this.readGrail(owner), this.werewolf.state(owner), this.auxiliaryCosts(owner, includeChildren),
@@ -1140,30 +1217,41 @@ export class DesktopService {
 		return costs;
 	}
 
-	/** Re-read the current setting on settlement, including a cap enabled during a request. */
-	private async reserveIndependentCost(conversationId: string) {
+	/** One live reservation per independent run, including every stage of a review. */
+	private async reserveReviewCost(conversationId: string, budget: ReviewBudget) {
 		const id = randomUUID();
 		const owner = this.rootConversationId(conversationId, false);
+		const cap = budget.max;
 		const reservation = await this.reserveModelCost(conversationId, id, true);
-		return {
-			maxBudgetUsd: reservation?.maxBudgetUsd,
-			refresh: (spent: number) => !this.store.settings.maxCostUsd ? Promise.resolve(Infinity) : this.serializeCost(async () => {
-				if (!this.store.settings.maxCostUsd) return Infinity;
-				const held = this.costReservations.get(id);
-				if (held && held.amount < spent) {
-					held.amount = spent;
-					await this.refreshRootCostLimit(owner);
-				}
-				return this.availableModelCost(owner, id);
-			}),
-			release: async () => {
-				this.childIndependentSpend.delete(conversationId);
-				if (reservation) await reservation.release();
-				else if (this.store.settings.maxCostUsd) await this.serializeCost(() => this.refreshRootCostLimit(owner));
-				if (owner !== conversationId && this.options.onAuxiliaryCosts && !this.closed)
-					this.options.onAuxiliaryCosts({ conversationId: owner, costs: await this.auxiliaryCosts(owner) });
-			},
+		budget.max = Math.min(cap, reservation?.maxBudgetUsd ?? Infinity);
+		// Publish known spend immediately, even while the report is being validated or written.
+		budget.observed = amount => {
+			const held = this.costReservations?.get(id);
+			if (held) held.amount = Math.max(held.amount, amount);
 		};
+		budget.refresh = async () => {
+			if (!this.store.settings.maxCostUsd) {
+				budget.max = cap;
+				return;
+			}
+			budget.max = await this.serializeCost(async () => {
+				if (!this.store.settings.maxCostUsd) return cap;
+				budget.observed?.(budget.spent);
+				await this.refreshRootCostLimit(owner);
+				return Math.min(cap, await this.availableModelCost(owner, id));
+			});
+		};
+		let closing: Promise<void> | undefined;
+		const release = async () => {
+			delete budget.observed;
+			delete budget.refresh;
+			this.childIndependentSpend.delete(conversationId);
+			if (reservation) await reservation.release();
+			else if (this.store.settings.maxCostUsd) await this.serializeCost(() => this.refreshRootCostLimit(owner));
+			if (owner !== conversationId && this.options.onAuxiliaryCosts && !this.closed)
+				this.options.onAuxiliaryCosts({ conversationId: owner, costs: await this.auxiliaryCosts(owner) });
+		};
+		return () => closing ??= release();
 	}
 
 	private async beginAuxiliaryCharge(conversationId: string, source: AuxiliarySource, model: { provider: string; id: string }) {
@@ -1178,8 +1266,8 @@ export class DesktopService {
 			this.auxiliaryRuns.delete(id);
 			resolve();
 		};
-		const reservation = await this.reserveIndependentCost(conversationId).catch(error => { clear(); throw error; });
-		const budget: ReviewBudget = { spent: 0, max: reservation.maxBudgetUsd ?? Infinity };
+		const budget: ReviewBudget = { spent: 0, max: Infinity };
+		const release = await this.reserveReviewCost(conversationId, budget).catch(error => { clear(); throw error; });
 		let finishing: Promise<void> | undefined;
 		const finish = async () => {
 			try {
@@ -1195,11 +1283,11 @@ export class DesktopService {
 						this.options.onAuxiliaryCosts({ conversationId, costs: await this.auxiliaryCosts(conversationId) });
 				});
 			} finally {
-				try { await reservation.release(); } finally { clear(); }
+				try { await release(); } finally { clear(); }
 			}
 		};
 		return {
-			signal: controller.signal, maxBudgetUsd: reservation.maxBudgetUsd,
+			signal: controller.signal, budget, maxBudgetUsd: Number.isFinite(budget.max) ? budget.max : undefined,
 			add: (message: Extract<Message, { role: "assistant" }>) => {
 				if (!finishing && message.usage) addReviewUsage(budget, message.usage, finiteCount(message.usage.cost?.total));
 			},
@@ -2406,7 +2494,7 @@ export class DesktopService {
 				throw new Error(`目标轮数上限需为 1–${MAX_GOAL_TURNS} 的整数。`);
 			}
 			const maxCostUsd = input.maxCostUsd ?? this.store.settings.maxCostUsd;
-			if (maxCostUsd !== undefined && (!Number.isFinite(maxCostUsd) || maxCostUsd < 0.01)) {
+			if (maxCostUsd !== undefined && (!Number.isFinite(maxCostUsd) || maxCostUsd < 0.01 || maxCostUsd > 100000)) {
 				throw new Error("目标费用上限无效。");
 			}
 			const runtime = await this.ensureRuntime(conversation);
@@ -2419,17 +2507,21 @@ export class DesktopService {
 				baselineCostUsd = finiteCount(stats.cost);
 				this.assertRuntimeIdle(runtime);
 			}
+			const goalId = randomUUID();
 			const goal: GoalState = {
+				goalId,
 				objective,
 				maxTurns,
 				turnsUsed: 0,
 				maxCostUsd,
 				baselineCostUsd,
+				spentUsd: 0,
 				active: true,
 				status: "running",
-				startedAt: Math.max(Date.now(), (conversation.goal?.startedAt ?? 0) + 1),
+				startedAt: Date.now(),
 			};
 			conversation.goal = goal;
+			runtime.goalChildren = new GoalChildren(goalId);
 			await this.persist();
 			return goal;
 		});
@@ -2446,18 +2538,39 @@ export class DesktopService {
 		return this.snapshot();
 	}
 
-	/** Stops an active /goal loop on a conversation and aborts any running turn. */
-	stopGoal(conversationId: string): Promise<Snapshot> {
-		return this.serialize(async () => {
-			const conversation = this.conversation(conversationId);
-			if (!stopActiveGoal(conversation, "用户已手动停止目标模式。")) return this.buildSnapshot();
-			await this.persist();
-			const runtime = this.runtimes.get(conversation.id);
-			if (runtime?.agent && (runtime.busy || runtime.state?.isStreaming)) {
-				await runtime.agent.request({ type: "abort" }).catch(() => {});
+	/** Stop this goal's run and delegated turns. An independent prompt may now own the same conversation. */
+	async stopGoal(conversationId: string): Promise<Snapshot> {
+		// Cancellation entry points await this.operation. Capture ownership and publish the stop
+		// synchronously after pending operations, outside the serialize lock.
+		await this.operation;
+		if (this.closed) throw new Error("桌面服务已关闭。");
+		const conversation = this.conversation(conversationId);
+		const goal = conversation.goal;
+		if (!goal?.active) return this.snapshot();
+		const runtime = this.runtimes.get(conversation.id);
+		const run = runtime?.workingTurn;
+		const binding = runtime?.goalChildren;
+		stopActiveGoal(conversation, "用户已手动停止目标模式。");
+		const stops: Promise<unknown>[] = [this.persist()];
+		if (runtime && run?.active && run.goal && ownsGoalTurn(goal, run.goal)) {
+			// A generic foreground stop cascades to *all* foreground children of this conversation.
+			// Abort just the native run here and cancel only bound child turns below.
+			if (runtime.agent) stops.push(this.abortRun(runtime, runtime.agent));
+			stops.push(this.monitors.stopShellsForRun(conversation.id, run.id)
+				.then(() => this.monitors.persistRunShellOutcomes(conversation.id, run.id)));
+		}
+		if (binding && binding.goalId === goal.goalId) {
+			for (const task of this.store.tasks) {
+				if (binding.owns(task.id, task.turn) && ["queued", "running", "waiting_for_input"].includes(task.status))
+					stops.push(this.cancelTask(task.id, "parent_abort"));
 			}
-			return this.buildSnapshot();
-		});
+			for (const task of this.external.list(conversation.id)) {
+				if (binding.owns(task.id, task.turn))
+					stops.push(this.external.cancel(task.id, conversation.id, "parent_abort"));
+			}
+		}
+		await Promise.all(stops);
+		return this.snapshot();
 	}
 
 	/**
@@ -3454,12 +3567,14 @@ export class DesktopService {
 				.map((key) => `Parameter '${key}' is not supported by this client and was ignored.`);
 			// External writers always use a worktree, so they follow the background default too.
 			const background = (input.run_in_background as boolean | undefined) ?? this.store.settings.subagentDefaultBackground !== false;
+			const goal = this.delegatingGoal(context.conversationId);
 			const task = await this.external.start({ executor: input.executor as ExternalProvider,
 				description: input.description as string, prompt: input.prompt as string,
 				model: input.model as string | undefined, effort: input.effort as string | undefined,
 				subagent_type: input.subagent_type as ExternalTaskStartInput["subagent_type"], isolation: input.isolation as ExternalTaskStartInput["isolation"],
 				worktree_id: input.worktree_id as string | undefined, run_in_background: background,
 				output_schema: input.output_schema as ExternalTaskStartInput["output_schema"] }, context.conversationId, context.toolCallId);
+			goal?.bind(task.id, task.turn);
 			const result = await this.external.awaitModelResult(task.id, context.conversationId, background, context.signal);
 			return warnings.length ? { ...result, warnings } : result;
 		}
@@ -3471,7 +3586,9 @@ export class DesktopService {
 				// AgentSend keeps its foreground default; SendMessage follows the background setting.
 				const background = (input.run_in_background as boolean | undefined) ??
 					(request.tool === "AgentSend" ? false : this.store.settings.subagentDefaultBackground !== false);
+				const goal = this.delegatingGoal(context.conversationId);
 				const sent = await this.external.send({ taskId: to, message: input.message as string, runInBackground: background }, context.conversationId);
+				if (sent.sendDisposition !== "steered") goal?.bind(to, sent.turn + (sent.sendDisposition === "queued" ? 1 : 0));
 				const result = await this.external.awaitModelResult(to, context.conversationId, background || Boolean(sent.sendDisposition), context.signal);
 				return sent.sendDisposition ? { ...result, delivery: sent.sendDisposition } : result;
 			}
@@ -3708,12 +3825,26 @@ export class DesktopService {
 		return operation.finally(() => { delete turn.stopOperation; });
 	}
 
+	private abortRun(runtime: SessionRuntime, agent: AgentProcess): Promise<unknown> {
+		if (runtime.aborting) return runtime.aborting;
+		if (runtime.workingTurn?.active) runtime.workingTurn.stopRequested = true;
+		// RPC writes are serialized. Abort must enter the pipe before a rejected dialog
+		// can finish a tool and start another request. The acknowledgement waits for
+		// idle, so release outstanding dialogs without waiting for it.
+		const abort = agent.request({ type: "abort" });
+		const operation = Promise.all([abort, this.cancelDialogs(runtime)]).then(([result]) => result);
+		runtime.aborting = operation.finally(() => { delete runtime.aborting; });
+		return runtime.aborting;
+	}
+
 	private async abortForegroundRun(runtime: SessionRuntime, agent: AgentProcess): Promise<unknown> {
 		// Explicitly independent background agents keep running and report back.
-		await this.delegation.cancelChildren(runtime.conversationId, { foregroundOnly: true, reason: "parent_abort" });
-		await this.external.cancelChildren(runtime.conversationId, { foregroundOnly: true, reason: "parent_abort" });
-		await this.cancelDialogs(runtime);
-		return agent.request({ type: "abort" });
+		const [result] = await Promise.all([
+			this.abortRun(runtime, agent),
+			this.delegation.cancelChildren(runtime.conversationId, { foregroundOnly: true, reason: "parent_abort" }),
+			this.external.cancelChildren(runtime.conversationId, { foregroundOnly: true, reason: "parent_abort" }),
+		]);
+		return result;
 	}
 
 	subscribeExternal(listener: (event: ExternalEvent) => void): () => void { return this.external.subscribe(listener); }
@@ -4094,17 +4225,22 @@ export class DesktopService {
 			text: command.message,
 			attachments: command.images?.map((image, index) => ({ image, name: `图片 ${index + 1}` })) ?? [],
 		};
+		const send = (input: typeof command) => {
+			if (this.cancellingRun(runtime) || runtime.workingTurn?.stopRequested)
+				throw new Error("本轮正在停止，请稍后重新发送。");
+			return agent.request<DesktopPromptResult>(input);
+		};
 		return queue.send(lane, original, async () => {
 			const navigation = runtime.navigation;
-			if (!navigation || !draft?.attachments.length) return agent.request<DesktopPromptResult>(command);
+			if (!navigation || !draft?.attachments.length) return send(command);
 			// Keep real slash-command arguments intact. A slash-prefixed literal
 			// still goes through the normal prompt path and retains its attachments.
 			const slashName = /^\/([^\s]+)/.exec(command.message)?.[1];
 			if (slashName) {
 				const { commands } = await agent.request<{ commands: SlashCommand[] }>({ type: "get_commands" });
-				if (commands.some(({ name }) => name === slashName)) return agent.request<DesktopPromptResult>(command);
+				if (commands.some(({ name }) => name === slashName)) return send(command);
 			}
-			return agent.request<DesktopPromptResult>({
+			return send({
 				...command,
 				message: tagComposerPrompt(command.message, draft, navigation.token),
 			});
@@ -4115,6 +4251,8 @@ export class DesktopService {
 		await this.operation;
 		if (this.closed) throw new Error("桌面服务已关闭。");
 		const active = this.conversation(conversationId);
+		if (["prompt", "steer", "follow_up", "compact"].includes(command.type) && this.taskCancellations.has(active.id))
+			throw new Error("本轮正在停止，请稍后重新发送。");
 		if (launch !== undefined && this.launches.get(active.id) !== launch) throw new Error("任务已取消。");
 		// A message typed into a finished child's own conversation is its next turn: it goes
 		// through the task state machine (turn count, usage, notification) like "继续对话".
@@ -4221,6 +4359,7 @@ export class DesktopService {
 		}
 		if (command.type === "prompt") {
 			if (runtime.workingTurn?.stopOperation) await runtime.workingTurn.stopOperation.catch(() => {});
+			if (runtime.aborting || this.taskCancellations.has(active.id)) throw new Error("本轮正在停止，请稍后重新发送。");
 			if (goal && !ownsGoalTurn(this.conversation(active.id).goal, goal)) return { disposition: "handled" };
 			if (runtime.workingTurn?.active && runtime.workingTurn.stopRequested) throw new Error("本轮正在停止，请稍后重新发送。");
 			const alreadyRunning = runtime.busy || Boolean(runtime.state?.isStreaming);
@@ -4362,6 +4501,7 @@ export class DesktopService {
 		const existing = writes.get(response.id);
 		if (existing) return existing;
 		if (!runtime.pendingUI.has(response.id)) throw new Error("此确认请求不属于当前会话或已失效。");
+		if (!stopping && this.cancellingRun(runtime)) throw new Error("本轮正在停止，确认请求已失效。");
 		const sending = this.deliverUIReply(runtime, response, stopping);
 		writes.set(response.id, sending);
 		try {
@@ -4385,8 +4525,7 @@ export class DesktopService {
 			this.updateTask(task, "running");
 			this.scheduleProgressEmit(runtime, task, true);
 		} else if (task) {
-			task.revision = (task.revision ?? 0) + 1;
-			for (const listener of this.taskListeners) listener({ type: "task_updated", task: structuredClone(task) });
+			this.publishTaskChange(task);
 		}
 	}
 
@@ -5377,15 +5516,6 @@ export class DesktopService {
 			error instanceof Error ? error.message : String(error)));
 	}
 
-	/** Local evidence is always available. Only reserve when a reviewer actually needs a model. */
-	private async reserveReviewCost(conversationId: string, budget: ReviewBudget) {
-		const reservation = await this.reserveIndependentCost(conversationId);
-		const cap = budget.max;
-		budget.max = Math.min(cap, reservation.maxBudgetUsd ?? Infinity);
-		budget.refresh = async () => { budget.max = Math.min(cap, await reservation.refresh(budget.spent)); };
-		return reservation.release;
-	}
-
 	subscribeGrail(listener: (event: GrailEvent) => void): () => void {
 		this.grailListeners.add(listener);
 		return () => this.grailListeners.delete(listener);
@@ -5810,7 +5940,6 @@ export class DesktopService {
 
 		step("comparison");
 		try {
-			await budget.refresh?.();
 			const prompt = buildComparisonPrompt(requirement, steps.blind.solution!, annotated.text, steps.objective,
 				steps.distortion.hits.filter((hit) => hit.review));
 			steps.comparison = await this.grailStage(conversation.id, run, workspace, model, prompt, output => parseComparison(output, lines));
@@ -5905,6 +6034,10 @@ export class DesktopService {
 		const traceId = this.options.tracing ? randomUUID() : "";
 		let outcome: "success" | "error" = "error";
 		try {
+			signal.throwIfAborted();
+			await run.budget.refresh?.();
+			signal.throwIfAborted();
+			if (Date.now() >= run.deadline) throw new DOMException("鉴定超时。", "TimeoutError");
 			const output = await this.grailModelRun(cwd, model, prompt, run.budget, run.deadline, signal, conversationId, "grail", traceId);
 			signal.throwIfAborted();
 			const result = parse(output);
@@ -5927,8 +6060,11 @@ export class DesktopService {
 			PI_DESKTOP_PERMISSION_MODE: role === "session" ? this.store.settings.permission : "read",
 			...networkEnvironment(this.store.settings),
 		};
-		// Sessions get a live reservation file later. Independent workers receive
-		// a fixed share. Neither may inherit overrides from the launching shell.
+		// Static ceilings are local backstops. Only a freshly bound permit can authorize a dispatch.
+		delete env.PI_DESKTOP_PERMIT_URL;
+		delete env.PI_DESKTOP_PERMIT_TOKEN;
+		delete env.PI_DESKTOP_HOST_URL;
+		delete env.PI_DESKTOP_HOST_TOKEN;
 		delete env.PI_DESKTOP_MAX_COST_FILE;
 		delete env.PI_DESKTOP_MAX_COST;
 		delete env.PI_DESKTOP_MIN_BALANCE;
@@ -5963,7 +6099,9 @@ export class DesktopService {
 		let agent: AgentProcess | undefined;
 		let onAbort: (() => void) | undefined;
 		const controls = await mkdtemp(join(tmpdir(), "pi-grail-controls-"));
+		let revokePermit: (() => void) | undefined;
 		try {
+			revokePermit = await this.bindReviewPermit(env, conversationId, budget, signal);
 			env.PI_DESKTOP_CONNECTIONS = JSON.stringify(await this.connectionEnvironment(false, join(controls, "keys")));
 			env.PI_DESKTOP_POLICY_FILE = join(controls, "permission.json");
 			await this.atomicJson(env.PI_DESKTOP_POLICY_FILE, {
@@ -6059,6 +6197,7 @@ export class DesktopService {
 			return last.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join(purpose === "grail" ? "" : "\n");
 		} finally {
 			if (onAbort) signal.removeEventListener("abort", onAbort);
+			revokePermit?.();
 			await agent?.stop();
 			await rm(controls, { recursive: true, force: true });
 		}
@@ -6105,10 +6244,12 @@ export class DesktopService {
 		let preflightNotice: string | undefined;
 		const charge = await this.beginAuxiliaryCharge(conv.id, side ? "btw" : "commit", activeModel);
 		const signal = AbortSignal.any([charge.signal, AbortSignal.timeout(side ? 45000 : 30000)]);
+		let revokePermit: (() => void) | undefined;
 		try {
 			signal.throwIfAborted();
 			temporary = await mkdtemp(join(tmpdir(), "pi-auxiliary-"));
 			const env = this.modelWorkerEnvironment("auxiliary", charge.maxBudgetUsd);
+			revokePermit = await this.bindReviewPermit(env, conv.id, charge.budget, signal);
 			env.PI_DESKTOP_CONNECTIONS = JSON.stringify(await this.connectionEnvironment(false, join(temporary, "keys")));
 			signal.throwIfAborted();
 			const runtimeDir = this.options.runtimeDir ?? dirname(dirname(dirname(this.options.entry!)));
@@ -6170,6 +6311,7 @@ export class DesktopService {
 			throw error;
 		} finally {
 			if (onAbort) signal.removeEventListener("abort", onAbort);
+			revokePermit?.();
 			try {
 				await agent?.stop();
 				if (traceId) this.options.tracing?.finishRun(traceId, charge.signal.aborted ? "aborted" : outcome);
@@ -6825,10 +6967,11 @@ export class DesktopService {
 
 	async listTasks(): Promise<DesktopTask[]> {
 		await this.operation;
-		return structuredClone(this.store.tasks);
+		return this.store.tasks.map(task => this.taskView(task));
 	}
 
 	startTask(input: TaskStartInput, delegation?: DelegationMetadata, signal?: AbortSignal): Promise<DesktopTask> {
+		const goal = delegation && !delegation.workflowId ? this.delegatingGoal(delegation.parentConversationId) : undefined;
 		return this.serialize(async () => {
 			if (this.closed) throw new Error("桌面服务已关闭。");
 			signal?.throwIfAborted();
@@ -7022,6 +7165,7 @@ export class DesktopService {
 					throw error;
 				}
 			}
+			goal?.bind(task.id, task.turn);
 			this.store.tasks.unshift(task);
 			if (delegation && conversation.sessionFile) {
 				await this.writeSubagentMeta(task, conversation, conversation.sessionFile, worktree).catch(() => {});
@@ -7207,8 +7351,7 @@ export class DesktopService {
 			task.undelivered = task.undelivered.filter((prior) => prior.turn !== item.turn);
 			if (!task.undelivered.length) delete task.undelivered;
 		} else return;
-		task.revision = (task.revision ?? 0) + 1;
-		for (const listener of this.taskListeners) listener({ type: "task_updated", task: structuredClone(task) });
+		this.publishTaskChange(task);
 		await this.persist();
 		if (this.store.settings.maxCostUsd) await this.serializeCost(() => this.refreshRootCostLimit(this.rootConversationId(task.conversationId, false)));
 	}
@@ -7247,8 +7390,9 @@ export class DesktopService {
 		for (const item of this.outbox(owner)) {
 			if (queued.has(item.key)) continue;
 			if (mode === "auto" && (this.notifyAttempts.get(item.key) ?? 0) >= MAX_NOTIFY_ATTEMPTS) continue;
-			const deliverAs: NotificationDelivery = mode === "startup" || item.intermediate ? "nextTurn" : "followUp";
 			try {
+				const hold = mode === "startup" || item.intermediate || await this.holdGoalResult(runtime, item);
+				const deliverAs: NotificationDelivery = hold ? "nextTurn" : "followUp";
 				const delivery = await this.deliverOnRuntime(runtime, {
 					customType: TASK_NOTIFICATION_TYPE,
 					key: item.key,
@@ -7320,8 +7464,7 @@ export class DesktopService {
 		if (!task || task.runInBackground) return;
 		if (userInitiated) this.userBackgroundedTasks.add(task.id);
 		task.runInBackground = true;
-		task.revision = (task.revision ?? 0) + 1;
-		for (const listener of this.taskListeners) listener({ type: "task_updated", task: structuredClone(task) });
+		this.publishTaskChange(task);
 		this.waiters.notify(task.id);
 		this.wakeSlotWaiters();
 		await this.persist();
@@ -7339,6 +7482,7 @@ export class DesktopService {
 		await this.operation;
 		if (this.closed) throw new Error("桌面服务已关闭。");
 		const task = this.task(id);
+		if (this.taskCancellations.has(task.conversationId)) throw new Error("此任务正在停止，无法转到后台。");
 		if (!["queued", "running", "waiting_for_input"].includes(task.status) || task.runInBackground) {
 			return structuredClone(task);
 		}
@@ -7386,10 +7530,16 @@ export class DesktopService {
 		await this.operation;
 		if (this.closed) throw new Error("桌面服务已关闭。");
 		const owner = this.conversation(conversationId).id;
-		const pi = await this.delegation.cancelChildren(owner, { backgroundOnly: true, reason: "user_stop" });
-		const external = await this.external.cancelChildren(owner, { backgroundOnly: true, reason: "user_stop" });
-		const monitors = await this.monitors.stopForConversation([owner], "user_stop", { includeRoot: true });
-		return { stopped: pi.length + external.length + monitors };
+		// One slow or failed child must not delay the stop signal to the other executors.
+		const [pi, external, monitors] = await Promise.allSettled([
+			this.delegation.cancelChildren(owner, { backgroundOnly: true, reason: "user_stop" }),
+			this.external.cancelChildren(owner, { backgroundOnly: true, reason: "user_stop" }),
+			this.monitors.stopForConversation([owner], "user_stop", { includeRoot: true }),
+		]);
+		if (pi.status === "rejected") throw pi.reason;
+		if (external.status === "rejected") throw external.reason;
+		if (monitors.status === "rejected") throw monitors.reason;
+		return { stopped: pi.value.length + external.value.length + monitors.value };
 	}
 
 	/**
@@ -7399,9 +7549,12 @@ export class DesktopService {
 	 * tools and maxTurns, and the parent's live policy still applies on top of it.
 	 */
 	resumeTask(id: string, message: string, options: ResumeOptions): Promise<TaskSendResult> {
+		const owner = options.source === "model" && this.store.tasks.find(task => task.id === id)?.parentConversationId;
+		const goal = owner ? this.delegatingGoal(owner) : undefined;
 		return this.serialize(async () => {
 			if (this.closed) throw new Error("桌面服务已关闭。");
 			const task = this.task(id);
+			if (this.taskCancellations.has(task.conversationId)) throw new Error("此任务正在停止，请稍后再发送。");
 			if (typeof message !== "string" || !message.trim() || message.includes("\0") || exceedsLength(message, MAX_SEND_MESSAGE))
 				throw new Error("消息内容无效。");
 			if (task.quarantined) throw new Error("任务记录已损坏，不能继续对话。");
@@ -7414,14 +7567,14 @@ export class DesktopService {
 			};
 			if (["queued", "running", "waiting_for_input"].includes(task.status)) {
 				const runtime = this.runtimes.get(task.conversationId);
+				if (runtime && this.cancellingRun(runtime)) throw new Error("此任务正在停止，请重试停止后再发送。");
 				if (task.status === "queued" || !runtime?.agent || runtime.engineStatus !== "ready" || runtime.stopping || !(runtime.busy || runtime.state?.isStreaming))
 					throw new Error(fromModel ? "The agent has not started its run yet; try again shortly, or stop it with TaskStop" : "子 Agent 尚未开始运行，请稍后再发送。");
 				// RPC steer refuses extension commands; a user's slash command cannot steer a run.
 				if (text.trimStart().startsWith("/")) throw new Error("运行中的子 Agent 不接受斜杠命令。");
 				await runtime.agent.request({ type: "steer", message: text });
 				remember();
-				task.revision = (task.revision ?? 0) + 1;
-				for (const listener of this.taskListeners) listener({ type: "task_updated", task: structuredClone(task) });
+				this.publishTaskChange(task);
 				await this.persist();
 				return { status: "delivered_to_running_agent", task: structuredClone(task) };
 			}
@@ -7442,6 +7595,7 @@ export class DesktopService {
 			}
 			task.priorSilentCostUsd = this.silentCostThroughTurn(task);
 			task.turn = (task.turn ?? 1) + 1;
+			goal?.bind(task.id, task.turn);
 			task.pendingMessage = text;
 			delete task.result;
 			delete task.stopReason;
@@ -7562,25 +7716,54 @@ export class DesktopService {
 	async cancelTask(id: string, reason: TaskStopReason = "user_stop"): Promise<DesktopTask> {
 		await this.operation;
 		const task = this.task(id);
-		await this.monitors.stopForConversation([task.conversationId], reason);
-		await this.delegation.cancelChildren(task.conversationId);
-		await this.external.cancelChildren(task.conversationId);
-		if (!["queued", "running", "waiting_for_input"].includes(task.status)) return structuredClone(task);
-		this.updateTask(task, "cancelled", undefined, reason);
-		this.launches.set(task.conversationId, (this.launches.get(task.conversationId) ?? 0) + 1);
-		const runtime = this.runtimes.get(task.conversationId);
-		if (runtime?.agent && (runtime.busy || runtime.pendingUI.size)) {
-			await this.cancelDialogs(runtime);
-			await runtime.agent.request({ type: "abort" });
-		} else if (runtime) {
-			// A finished workflow turn may still be reading its metrics from the live process.
-			if (task.workflowId) await runtime.settling;
-			await this.stopRuntime(runtime);
-		}
+		const owner = task.conversationId;
+		const existing = this.taskCancellations.get(owner);
+		if (existing) return existing;
+		// Publish the intent before any async child/monitor cleanup. Until acknowledged
+		// the task is still active and cannot be resumed, delivered or rescheduled.
+		const cancellation = Promise.resolve().then(() => this.stopTaskRun(task, reason))
+			.finally(() => {
+				this.taskCancellations.delete(owner);
+				// A rejected stop is retryable. Tell all open views to re-enable the controls.
+				if (isActiveTask(task.status)) this.publishTaskChange(task);
+			});
+		this.taskCancellations.set(owner, cancellation);
+		if (isActiveTask(task.status)) this.publishTaskChange(task);
+		return cancellation;
+	}
+
+	private async stopTaskRun(task: DesktopTask, reason: TaskStopReason): Promise<DesktopTask> {
+		const owner = task.conversationId;
+		const active = isActiveTask(task.status);
+		if (active) this.launches.set(owner, (this.launches.get(owner) ?? 0) + 1);
+		const runtime = active ? this.runtimes.get(owner) : undefined;
+		const stopNative = async () => {
+			if (!runtime) return;
+			if (runtime.agent && (runtime.busy || runtime.pendingUI.size || runtime.state?.isStreaming)) {
+				await this.abortRun(runtime, runtime.agent);
+				await this.waitForTurnInactive(runtime);
+				if (runtime.workingTurn?.active || runtime.busy) throw new Error("尚未确认任务停止，请重试。");
+				await runtime.settling;
+			} else {
+				// An extension may still be starting, or a completed turn may be saving its usage.
+				await runtime.settling;
+				if (!runtime.stopping) await this.stopRuntime(runtime);
+			}
+		};
+		const [native, ...dependents] = await Promise.allSettled([
+			stopNative(),
+			this.monitors.stopForConversation([owner], reason),
+			this.delegation.cancelChildren(owner),
+			this.external.cancelChildren(owner),
+		]);
+		if (native.status === "rejected") throw native.reason;
+		if (active && isActiveTask(task.status))
+			this.updateTask(task, "cancelled", undefined, reason);
 		await this.persist();
 		// A stopped child is delivered once its runtime has settled and recorded its output.
 		if (task.parentConversationId && task.runInBackground) void this.flushNotifications(task.parentConversationId, "auto");
 		void this.scheduleTasks();
+		for (const result of dependents) if (result.status === "rejected") throw result.reason;
 		return structuredClone(task);
 	}
 
@@ -7890,6 +8073,19 @@ export class DesktopService {
 		if (!task) throw new Error("后台任务不存在。");
 		return task;
 	}
+	private taskView(task: DesktopTask): DesktopTask {
+		const view = structuredClone(task);
+		if (!isActiveTask(task.status)) return view;
+		const runtime = this.runtimes.get(task.conversationId);
+		if (this.taskCancellations.has(task.conversationId) || runtime?.aborting) view.cancelState = "stopping";
+		else if (runtime?.workingTurn?.active && runtime.workingTurn.stopRequested) view.cancelState = "retry";
+		if (view.cancelState) delete view.pendingApprovals;
+		return view;
+	}
+	private publishTaskChange(task: DesktopTask): void {
+		task.revision = (task.revision ?? 0) + 1;
+		for (const listener of this.taskListeners) listener({ type: "task_updated", task: this.taskView(task) });
+	}
 	private updateTask(task: DesktopTask, status: DesktopTask["status"], error?: string, stopReason?: TaskStopReason): void {
 		task.status = status;
 		// Hook stderr and provider errors can be large; never persist a value the loader would reject.
@@ -7904,8 +8100,7 @@ export class DesktopService {
 			void this.teams.setMemberStatus(this.rootConversationId(task.conversationId), task.conversationId, memberStatus).catch(() => {});
 		}
 		task.updatedAt = Date.now();
-		task.revision = (task.revision ?? 0) + 1;
-		for (const listener of this.taskListeners) listener({ type: "task_updated", task: structuredClone(task) });
+		this.publishTaskChange(task);
 		void this.persist().catch(() => {});
 		this.waiters.notify(task.id);
 		if (task.workflowId) this.workflowWaiters.notify(task.id);
@@ -8003,23 +8198,61 @@ export class DesktopService {
 		const task = this.store.tasks.find((item) => item.conversationId === conversation.id);
 		if (task) task.checkpointId = checkpoint.id;
 	}
+	/** Look up ownership at the point where a model request or receipt arrives. */
+	private activeRunGoal(conversationId: string): GoalState | undefined {
+		const run = this.runtimes.get(conversationId)?.workingTurn;
+		if (run?.active && run.goal) {
+			const goal = this.store.conversations.find(item => item.id === conversationId)?.goal;
+			if (ownsGoalTurn(goal, run.goal)) return goal;
+		}
+		const task = this.store.tasks.find(item => item.conversationId === conversationId && item.parentConversationId);
+		if (!task) return;
+		const root = this.rootConversationId(conversationId, false);
+		const goal = this.store.conversations.find(item => item.id === root)?.goal;
+		const binding = this.runtimes.get(root)?.goalChildren;
+		if (goal?.active && binding && binding.goalId === goal.goalId && binding.owns(task.id, task.turn))
+			return goal;
+	}
+
+	/** Capture the initiating model's goal before the async task creation can race a stop or replacement. */
+	private delegatingGoal(conversationId: string): GoalChildren | undefined {
+		const goal = this.activeRunGoal(conversationId);
+		if (!goal) return;
+		const binding = this.runtimes.get(this.rootConversationId(conversationId, false))?.goalChildren;
+		return binding && binding.goalId === goal.goalId ? binding : undefined;
+	}
+
 	private goalWaitsForChildren(runtime: SessionRuntime, goal: GoalState): boolean {
+		const children = runtime.goalChildren;
+		if (!children || children.goalId !== goal.goalId) return false;
 		const owner = runtime.conversationId;
 		return this.store.tasks.some((task) => task.parentConversationId === owner && task.runInBackground && !task.notifySuppressed &&
-			task.createdAt >= goal.startedAt && ["queued", "running", "waiting_for_input"].includes(task.status)) ||
-			this.external.hasActiveBackgroundChildren(owner, goal.startedAt) ||
-			this.outbox(owner).some((item) => item.updatedAt >= goal.startedAt && !runtime.queuedNotifications?.has(item.key));
+			children.owns(task.id, task.turn) && ["queued", "running", "waiting_for_input"].includes(task.status)) ||
+			this.external.hasActiveBackgroundChildren(owner, (task) => children.owns(task.id, task.turn)) ||
+			this.outbox(owner).some((item) => children.owns(item.taskId, item.turn) && !runtime.queuedNotifications?.has(item.key));
+	}
+
+	/** A final child receipt may exhaust the goal while its parent is idle. Keep the result
+	 * for the next prompt without launching a new model request just to learn the limit. */
+	private async holdGoalResult(runtime: SessionRuntime, item: OutboxItem): Promise<boolean> {
+		const binding = runtime.goalChildren;
+		if (!binding?.owns(item.taskId, item.turn)) return false;
+		const goal = this.store.conversations.find(entry => entry.id === runtime.conversationId)?.goal;
+		if (!goal?.active || goal.goalId !== binding.goalId) return true;
+		if (!goalCostLimitReached(goal)) return false;
+		const running = runtime.workingTurn?.goal;
+		if (!running || !ownsGoalTurn(goal, running)) await this.settleGoal(runtime, goalTurn(goal), {});
+		return true;
 	}
 
 	/** A child can wake its parent without a prompt. Unrelated notifications must not settle a goal. */
 	private childWakeupGoal(owner: string, details: unknown): GoalTurn | undefined {
 		const goal = this.store.conversations.find(item => item.id === owner)?.goal;
 		if (!goal?.active || !goal.turnsUsed) return;
-		const id = (details as Partial<TaskNotificationDetails> | undefined)?.task_id;
-		if (typeof id !== "string") return;
-		const task = this.store.tasks.find(item => item.id === id) ??
-			(this.external.hasTask(id) ? this.external.snapshot(id) : undefined);
-		if (task?.parentConversationId === owner && task.createdAt >= goal.startedAt) return goalTurn(goal);
+		const { task_id: id, turn } = (details ?? {}) as Partial<TaskNotificationDetails>;
+		if (typeof id !== "string" || typeof turn !== "number") return;
+		const binding = this.runtimes.get(owner)?.goalChildren;
+		if (binding && binding.goalId === goal.goalId && binding.owns(id, turn)) return goalTurn(goal);
 	}
 
 	private async stopGoalTurn(id: string, turn: GoalTurn, reason: string, notice?: string): Promise<void> {
@@ -8036,26 +8269,31 @@ export class DesktopService {
 		const conversation = this.store.conversations.find((item) => item.id === runtime.conversationId);
 		if (!conversation || !ownsGoalTurn(conversation.goal, turn)) return;
 		const goal = conversation.goal;
+		const capped = turn.costLimitReached || goalCostLimitReached(goal);
 		// Only finalized assistant text observed on this native run is admissible.
 		// History can end in another goal's completion marker, even after a valid empty reply.
-		if (handled)
+		if (!capped && handled)
 			return this.stopGoalTurn(conversation.id, turn, "本轮目标未发送到模型，已停止自动继续。请检查费用限制、余额或项目拦截规则。", turn.notice);
-		if (aborted || error || runtime.stopping || this.closed)
+		if (this.closed || runtime.stopping || (!capped && (aborted || error)))
 			return this.stopGoalTurn(conversation.id, turn, error ? `发生错误：${error}` : "目标模式已停止。");
-		if (!turn.reply?.trim())
+		if (!capped && !turn.reply?.trim())
 			return this.stopGoalTurn(conversation.id, turn, "本轮没有收到完整的模型回复，已停止自动继续。");
-		const stats = goal.maxCostUsd !== undefined && runtime.agent && runtime.engineStatus === "ready"
+		const needsStats = goal.maxCostUsd !== undefined && goal.spentUsd === undefined;
+		const stats = needsStats && runtime.agent && runtime.engineStatus === "ready"
 			? await runtime.agent.request<SessionStats>({ type: "get_session_stats" }).catch(() => undefined)
 			: undefined;
 		const live = this.store.conversations.find((item) => item.id === runtime.conversationId);
 		if (!live) return;
 		const current = live.goal;
 		if (!ownsGoalTurn(current, turn) || this.closed || runtime.stopping) return;
-		if (current.maxCostUsd !== undefined && !Number.isFinite(stats?.cost))
+		if (needsStats && !Number.isFinite(stats?.cost))
 			return this.stopGoalTurn(live.id, turn, "无法读取本轮费用，已停止自动继续。");
-		const evaluation = evaluateGoalContinuation(current, turn.reply, finiteCount(stats?.cost));
+		const reply = handled || aborted || error ? "" : turn.reply ?? "";
+		const evaluation = evaluateGoalContinuation(current, reply, finiteCount(stats?.cost), Date.now(), capped);
 		live.goal = evaluation.next;
 		await this.persist();
+		if (live.goal === evaluation.next && evaluation.next.costLimitReached)
+			this.emit({ conversationId: live.id, event: { type: "goal_stopped", goal: evaluation.next, notice: evaluation.next.stopReason } });
 		const nextPrompt = evaluation.continuePrompt;
 		// Active children will wake the parent through their ordinary result delivery.
 		if (!evaluation.shouldContinue || !nextPrompt || this.goalWaitsForChildren(runtime, current)) return;
@@ -8115,7 +8353,7 @@ export class DesktopService {
 			}
 			await this.syncState(runtime).catch(() => {});
 			await this.saveSessionLeaf(runtime).catch(() => {});
-			if (sealedCheckpoint && !handled && !aborted && !error && runtime.workingTurn?.active === false)
+			if (sealedCheckpoint && !handled && !aborted && !error && !this.cancellingRun(runtime) && runtime.workingTurn?.active === false)
 				await this.startWerewolfReview(runtime, sealedCheckpoint).catch((cause) =>
 					this.diagnostic("warn", "werewolf.capture.failed", runtime.conversationId, cause instanceof Error ? cause.message : String(cause)));
 			this.conversation(runtime.conversationId).updatedAt = Date.now();
@@ -8145,7 +8383,7 @@ export class DesktopService {
 					...(limitStop ? { partial: true } : {}),
 				};
 			}
-			if (task && ["running", "waiting_for_input"].includes(task.status)) {
+			if (task && (runtime.engineStatus === "error" || !this.taskCancellations.has(runtime.conversationId)) && ["running", "waiting_for_input"].includes(task.status)) {
 				if (handled) this.updateTask(task, "failed", "本轮任务未发送到模型。请检查费用限制、余额或项目拦截规则。", "error");
 				else if (error) this.updateTask(task, "failed", error, "error");
 				else if (aborted && !limitStop) this.updateTask(task, "cancelled", undefined, task.stopReason ?? "user_stop");
@@ -8232,8 +8470,7 @@ export class DesktopService {
 		if (cursor === "capture" && runtime.agent && runtime.engineStatus === "ready") {
 			try {
 				if (runtime.busy || runtime.state?.isStreaming || runtime.state?.isCompacting || runtime.pendingUI.size) {
-					await this.cancelDialogs(runtime);
-					await runtime.agent.request({ type: "abort" });
+					await this.abortRun(runtime, runtime.agent);
 				}
 				if (runtime.bashBusy) await runtime.agent.request({ type: "abort_bash" });
 				await this.saveSessionLeaf(runtime);
@@ -8259,6 +8496,7 @@ export class DesktopService {
 		const stoppedTask = this.store.tasks.find((item) => item.conversationId === runtime.conversationId);
 		if (stoppedTask) delete stoppedTask.pendingApprovals;
 		if (runtime.navigation) await rm(runtime.navigation.directory, { recursive: true, force: true });
+		runtime.revokePermit?.();
 		if (runtime.controls) {
 			this.toolHost.revoke(runtime.controls.hostToken);
 			await rm(runtime.controls.directory, { recursive: true, force: true });
@@ -8358,6 +8596,7 @@ export class DesktopService {
 			let borrowedActive = runningTasks.filter((task) => this.isSlotBorrower(task)).length;
 			for (const task of this.store.tasks.filter((item) => item.status === "queued").reverse()) {
 				if (this.closed) break;
+				if (this.taskCancellations.has(task.conversationId)) continue;
 				const borrow = this.isSlotBorrower(task);
 				if (borrow ? borrowedActive >= maxBorrowed : baseActive >= maxBase) continue;
 				try {
@@ -8386,7 +8625,7 @@ export class DesktopService {
 				task.status === "cancelled" ||
 				task.status === "interrupted"
 			) {
-				await this.stopRuntime(runtime);
+				if (!runtime.stopping && !this.taskCancellations.has(task.conversationId)) await this.stopRuntime(runtime);
 				return;
 			}
 			const agent = this.requireAgent(runtime);
@@ -8412,7 +8651,7 @@ export class DesktopService {
 		} catch (error) {
 			const runtime = this.runtimes.get(task.conversationId);
 			if (runtime) await this.releaseRuntimeCost(runtime);
-			if (!this.closed && task.status !== "cancelled" && task.status !== "interrupted")
+			if (!this.closed && !this.taskCancellations.has(task.conversationId) && task.status !== "cancelled" && task.status !== "interrupted")
 				this.updateTask(task, "failed", error instanceof Error ? error.message : String(error), "error");
 			void this.scheduleTasks();
 		}
@@ -8544,6 +8783,7 @@ export class DesktopService {
 			}
 			if (runtime.stopping || this.closed) throw new Error("会话已关闭。");
 			const env = this.modelWorkerEnvironment("session");
+			runtime.revokePermit = await this.toolHost.bindPermit(env, conversation.id, check => this.sessionPermit(runtime, check));
 			runtime.keyDir = join(this.options.dataDir, `keys-${conversation.id}-${randomBytes(8).toString("hex")}`);
 			env.PI_DESKTOP_CONNECTIONS = JSON.stringify(await this.connectionEnvironment(true, runtime.keyDir));
 			delete env.PI_DESKTOP_FALLBACK_MODEL;
@@ -8726,8 +8966,9 @@ export class DesktopService {
 				args,
 				env,
 				onEvent: (event) => {
-					if (this.runtimes.get(runtime.conversationId) !== runtime || runtime.stopping) return;
-					if (runtime.replacing && event.type !== "extension_ui_request") return;
+					if (this.runtimes.get(runtime.conversationId) !== runtime) return;
+					if ((runtime.stopping || runtime.replacing) && event.type !== "extension_ui_request") return;
+					if (runtime.stopping && event.type === "extension_ui_request" && !["confirm", "select", "input", "editor"].includes(event.method)) return;
 					this.onEvent(runtime, event);
 				},
 			});
@@ -8884,6 +9125,10 @@ export class DesktopService {
 
 	private syncTaskPendingApprovals(runtime: SessionRuntime, task: DesktopTask | undefined): void {
 		if (!task) return;
+		if (this.cancellingRun(runtime)) {
+			delete task.pendingApprovals;
+			return;
+		}
 		const approvals: TaskPendingApproval[] = [];
 		for (const req of runtime.pendingUI.values()) {
 			if (!["confirm", "select", "input", "editor"].includes(req.method)) continue;
@@ -8934,8 +9179,20 @@ export class DesktopService {
 		return results;
 	}
 
+	private cancellingRun(runtime: SessionRuntime): boolean {
+		return Boolean(this.closed || runtime.stopping || runtime.aborting ||
+			(runtime.workingTurn?.active && runtime.workingTurn.stopRequested) || this.taskCancellations?.has(runtime.conversationId));
+	}
+
 	private onEvent(runtime: SessionRuntime, event: DesktopEvent["event"]): void {
 		const conversationId = runtime.conversationId;
+		// A dialog can arrive after the cancellation snapshot was drained. It must
+		// never reach the parent, an approval hook or the renderer in that window.
+		if (event.type === "extension_ui_request" && ["confirm", "select", "input", "editor"].includes(event.method) &&
+			this.cancellingRun(runtime)) {
+			void runtime.agent?.respond({ type: "extension_ui_response", id: event.id, cancelled: true }).catch(() => {});
+			return;
+		}
 		const sequence = ++this.eventSequence;
 		runtime.eventSequence = sequence;
 		runtime.lastActivity = Date.now();
@@ -9009,8 +9266,8 @@ export class DesktopService {
 			runtime.stopHookRanThisTurn = false;
 			this.consumeQueuedNotifications(runtime);
 			if (runtime.state) runtime.state.isStreaming = true;
-			if (runtime.workingTurn?.stopRequested || (task && (task.status === "cancelled" || task.status === "interrupted"))) {
-				void runtime.agent?.request({ type: "abort" }).catch(() => {});
+			if (this.cancellingRun(runtime) || (task && (task.status === "cancelled" || task.status === "interrupted"))) {
+				if (runtime.agent) void this.abortRun(runtime, runtime.agent).catch(() => {});
 			} else if (task) {
 				// A new run starts without the previous run's stop reason or result; while it
 				// runs, readers see the live output and the new result is recorded when it settles.
@@ -9064,7 +9321,10 @@ export class DesktopService {
 		}
 		if (runningTurn?.active && runningTurn.goal && event.type === "extension_ui_request" && event.method === "notify")
 			runningTurn.goal.notice = event.message;
+		if (event.type === "entry_appended" && event.entry.type === "usage")
+			this.chargeGoal(runtime, event.entry.usage.cost?.total, event.entry.id);
 		if (event.type === "message_end" && event.message.role === "assistant") {
+			this.chargeGoal(runtime, event.message.usage?.cost?.total);
 			runtime.outputTruncated = event.message.stopReason === "length";
 			if (event.message.stopReason === "error")
 				runtime.lastError = event.message.errorMessage ?? "模型请求失败。";
@@ -9298,7 +9558,7 @@ export class DesktopService {
 			engineStatus: runtime ? runtime.engineStatus : "ready",
 			engineError: runtime ? runtime.engineError : this.engineError,
 			snapshotWarning: partialSnapshot && runtime?.engineStatus === "ready" ? (missingMessages ? "messages" : "metadata") : undefined,
-			pendingUI: runtime ? [...runtime.pendingUI.values()] : [],
+			pendingUI: runtime && !this.cancellingRun(runtime) ? [...runtime.pendingUI.values()] : [],
 			thinkingLevels,
 			commands,
 			archived,

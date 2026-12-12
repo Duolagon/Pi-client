@@ -82,7 +82,8 @@ test("desktop shutdown records a workflow child's metered turn before closing it
 		const record = internals.recordRunStats.bind(service);
 		const metering = Promise.withResolvers<DesktopTask>();
 		const release = Promise.withResolvers<void>();
-		const stopping = Promise.withResolvers<void>();
+		const stopping = Promise.withResolvers<DesktopTask>();
+		const terminal: DesktopTask[] = [];
 		t.mock.method(internals, "recordRunStats", async (runtime: unknown, task: DesktopTask) => {
 			if (task.workflowId) {
 				metering.resolve(task);
@@ -91,23 +92,28 @@ test("desktop shutdown records a workflow child's metered turn before closing it
 			await record(runtime, task);
 		});
 		const unsubscribe = service.subscribeTasks(event => {
-			if (event.type === "task_updated" && event.task.workflowId && event.task.status === "cancelled") stopping.resolve();
+			if (event.type !== "task_updated" || !event.task.workflowId) return;
+			if (event.task.cancelState === "stopping") stopping.resolve(event.task);
+			if (["completed", "failed", "cancelled", "interrupted"].includes(event.task.status)) terminal.push(event.task);
 		});
 		let closing: Promise<void> | undefined;
 		try {
 			const workflow = await service.startWorkflow(conversationId, { script: 'return agent({ prompt: "check fixture", subagentType: "Explore" });' });
 			const task = await metering.promise;
 			closing = service.close();
-			// A failed run may already have released its waiters; either outcome must let cleanup proceed.
-			const terminal = new Promise<void>(resolveDone => service.subscribeWorkflows(({ workflow: wf }) => {
-				if (wf.id === workflow.id && wf.status !== "running") resolveDone();
-			}));
-			await Promise.race([stopping.promise, terminal]);
+			// Hold accounting until the stop is requested. Waiting for the terminal event
+			// here would deadlock the test: that event must include the final usage.
+			const pending = await Promise.race([stopping.promise, delay(5000, undefined, { ref: false }).then(() => {
+				throw new Error("workflow shutdown did not signal its child");
+			})]);
+			assert.equal(pending.id, task.id);
+			assert.deepEqual(terminal, []);
 			release.resolve();
 			await closing;
 			const stored = JSON.parse(await readFile(join(fixture.dataDir, "workflows", workflow.id + ".json"), "utf8")).workflow;
 			assert.equal(stored.status, "cancelled");
 			assert.ok(task.stats && task.stats.tokens.total > 0);
+			assert.deepEqual(terminal.map(item => [item.id, item.status, item.stats]), [[task.id, "cancelled", task.stats]]);
 			assert.equal(stored.budget.spentTokens, task.stats.tokens.total);
 			assert.equal(stored.budget.spentCost, task.stats.cost);
 		} finally {
