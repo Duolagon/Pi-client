@@ -725,6 +725,8 @@ export interface Snapshot {
 	stats?: SessionStats;
 	engineStatus: "ready" | "starting" | "error";
 	engineError?: string;
+	/** A recoverable read failure for this snapshot only. The Pi process is still available. */
+	snapshotWarning?: "metadata" | "messages";
 	pendingUI: RpcExtensionUIRequest[];
 	thinkingLevels: ThinkingLevel[];
 	commands: SlashCommand[];

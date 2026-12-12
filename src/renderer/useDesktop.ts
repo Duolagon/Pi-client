@@ -9,6 +9,11 @@ import { applyEvent, transcript, type Transcript } from "./messages.ts";
 type CompactionEnd = Extract<DesktopEvent["event"], { type: "compaction_end" }>;
 type CompactionCompletion = Pick<CompactionEnd, "reason"> & Pick<NonNullable<CompactionEnd["result"]>, "tokensBefore" | "estimatedTokensAfter">;
 
+const snapshotWarnings = {
+	metadata: "部分会话信息暂时无法刷新，仍可继续对话。",
+	messages: "部分消息暂时无法同步，重新打开会话可重试。",
+} satisfies Record<NonNullable<Snapshot["snapshotWarning"]>, string>;
+
 function estimatePacketBytes(packet: DesktopEvent): number {
 	const ev = packet.event;
 	if (ev.type === "message_update") {
@@ -92,6 +97,7 @@ export function useDesktop(api: DesktopAPI) {
 	}, []);
 	const [error, setError] = useState("");
 	const [notice, setNotice] = useState("");
+	const previousSnapshotWarning = useRef("");
 	const [compactionCompletions, setCompactionCompletions] = useState<Record<string, CompactionCompletion>>({});
 	const dismissCompaction = (id: string) => setCompactionCompletions((previous) => {
 		if (!previous[id]) return previous;
@@ -160,14 +166,17 @@ export function useDesktop(api: DesktopAPI) {
 	const apply = useCallback((next: Snapshot) => {
 		const id = next.active?.id;
 		const sequence = next.eventSequence ?? 0;
-		if (id && (droppedThrough.current.get(id) ?? 0) > sequence) {
+		if (id && next.eventSequence !== undefined && (droppedThrough.current.get(id) ?? 0) > sequence) {
 			// A long IPC pause exceeded the bounded replay window. Fetch a new full projection.
 			void refreshLatest.current();
 			return;
 		}
 		const changed = activeId.current !== next.active?.id;
+		// An incomplete refresh must not erase messages already delivered to this conversation.
+		const keepHistory = !changed && id && (next.snapshotWarning === "messages" ||
+			(next.engineStatus === "error" && !next.messages.length));
 		activeId.current = next.active?.id;
-		appliedSequence.current = sequence;
+		appliedSequence.current = keepHistory ? Math.max(sequence, appliedSequence.current) : sequence;
 		setSnapshot(next);
 		setActivity(next.activity ?? {});
 		const currentPhase = next.pendingUI.length ? "approval"
@@ -178,21 +187,35 @@ export function useDesktop(api: DesktopAPI) {
 			...previous,
 			[id]: currentPhase === "running" && previous[id] === "retrying" ? "retrying" : currentPhase,
 		}));
-		if (historyRaf.current !== null) {
-			cancelAnimationFrame(historyRaf.current);
-			historyRaf.current = null;
+		if (keepHistory) {
+			flushPendingHistory();
+			setHistory((current) => {
+				if (!current.messages.length) return transcript(next.messages, next.liveTranscript);
+				return next.engineStatus === "error" ? { ...current, streamingIndex: null, tools: {} } : current;
+			});
+		} else {
+			if (historyRaf.current !== null) {
+				cancelAnimationFrame(historyRaf.current);
+				historyRaf.current = null;
+			}
+			pendingHistoryEvents.current = [];
+			setHistory(transcript(next.messages, next.liveTranscript));
 		}
-		pendingHistoryEvents.current = [];
 		flushTerminal();
 		setBashBusy(Boolean(next.bashBusy));
-		setHistory(transcript(next.messages, next.liveTranscript));
 		setRunning(Boolean(next.state?.isStreaming || next.state?.isCompacting));
 		setRequests(next.pendingUI.filter((request) => ["confirm", "select", "input", "editor"].includes(request.method)));
+		const warning = next.snapshotWarning ? snapshotWarnings[next.snapshotWarning] : "";
+		const previousWarning = previousSnapshotWarning.current;
+		previousSnapshotWarning.current = warning;
 		if (changed) {
 			putDraft(id ? { ...emptyDraft, ...drafts.current.get(id) } : emptyDraft);
 			setDraftLoading(Boolean(id && !loadedDrafts.current.has(id)));
 			if (id && !loadedDrafts.current.has(id)) void loadDraft(id);
-			setNotice("");
+			setNotice(warning);
+		} else if (previousWarning !== warning) {
+			// Clear only our own warning after recovery; never replace an unrelated message.
+			setNotice(current => !current || current === previousWarning ? warning : current);
 		}
 		if (id && next.eventSequence !== undefined) {
 			for (const { packet } of buffered.current) {
@@ -210,7 +233,7 @@ export function useDesktop(api: DesktopAPI) {
 			}
 		}
 		setRevision((value) => value + 1);
-	}, [loadDraft]);
+	}, [loadDraft, flushPendingHistory, flushTerminal]);
 	const refresh = useCallback(async () => {
 		if (selecting.current) return;
 		const token = ++generation.current;
@@ -222,6 +245,12 @@ export function useDesktop(api: DesktopAPI) {
 		}
 	}, [api, apply, fail]);
 	refreshLatest.current = refresh;
+	useEffect(() => {
+		// Retry once per incident. A persistent warning must not create a polling loop.
+		if (!snapshot?.snapshotWarning) return;
+		const timer = window.setTimeout(() => void refresh(), 1500);
+		return () => window.clearTimeout(timer);
+	}, [snapshot?.active?.id, Boolean(snapshot?.snapshotWarning), refresh]);
 	listener.current = (packet, replay = false) => {
 		const { conversationId, event, sequence, queuedPromptGroups, turn } = packet;
 		if (!replay && sequence !== undefined) {

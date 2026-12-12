@@ -182,8 +182,9 @@ export function scoreTurn(
 	for (const message of turnMessages) {
 		switch (message.role) {
 			case "assistant":
-				modelError ||= message.stopReason === "error";
-				aborted ||= message.stopReason === "aborted";
+				// Retries share the same turn. A later response supersedes the attempt's terminal state.
+				modelError = message.stopReason === "error";
+				aborted = message.stopReason === "aborted";
 				for (const call of message.content) {
 					if (call.type !== "toolCall") continue;
 						attempts.set(call.id, toolAttemptKey(call));

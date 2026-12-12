@@ -113,7 +113,8 @@ export class AgentProcess {
 				reject: fail,
 			});
 			signal?.addEventListener("abort", onAbort, { once: true });
-			void this.write({ ...command, id }, signal).catch((error: Error) => this.fail(error));
+			// A rejected write belongs to this request. Stream/process errors still fail all requests.
+			void this.write({ ...command, id }, signal).catch(fail);
 		});
 	}
 
@@ -141,7 +142,7 @@ export class AgentProcess {
 
 	private write(record: unknown, signal?: AbortSignal): Promise<void> {
 		// Serialize writes and wait for callbacks to honor pipe backpressure.
-		this.writes = this.writes.then(
+		const write = this.writes.then(
 			() =>
 				new Promise<void>((resolve, reject) => {
 					if (this.failure) return reject(this.failure);
@@ -149,7 +150,9 @@ export class AgentProcess {
 					this.child.stdin.write(`${JSON.stringify(record)}\n`, (error) => (error ? reject(error) : resolve()));
 				}),
 		);
-		return this.writes;
+		// Only the caller receives this write's rejection. The next write checks transport health anew.
+		this.writes = write.catch(() => {});
+		return write;
 	}
 
 	private fail(error: Error): void {

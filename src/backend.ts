@@ -323,6 +323,8 @@ interface SessionRuntime {
 	busy: boolean;
 	bashBusy: boolean;
 	pendingUI: Map<string, RpcExtensionUIRequest>;
+	/** Replies from the parent, child view and abort path must share one write. */
+	uiWrites?: Map<string, Promise<void>>;
 	/** Recently answered UI request ids in this runtime, so duplicate replies are idempotent. */
 	answeredUI: Set<string>;
 	checkpointId?: string;
@@ -4144,18 +4146,39 @@ export class DesktopService {
 		if (targetConvId) {
 			runtime = this.runtimes.get(targetConvId);
 			if (runtime?.answeredUI.has(response.id)) return;
-			if (!runtime?.pendingUI.has(response.id)) throw new Error("此确认请求不属于当前会话或已失效。");
+			if (!runtime) throw new Error("此确认请求不属于当前会话或已失效。");
 		} else {
 			if ([...this.runtimes.values()].some((item) => item.answeredUI.has(response.id))) return;
-			runtime = [...this.runtimes.values()].find((item) => item.pendingUI.has(response.id));
+			runtime = [...this.runtimes.values()].find((item) => item.pendingUI.has(response.id) || item.uiWrites?.has(response.id));
 			if (!runtime) throw new Error("此确认请求已失效。");
 		}
-		runtime.pendingUI.delete(response.id);
+		return this.replyToUI(runtime, response);
+	}
+
+	private async replyToUI(runtime: SessionRuntime, response: RpcExtensionUIResponse, stopping = false): Promise<void> {
+		const writes = runtime.uiWrites ??= new Map<string, Promise<void>>();
+		const existing = writes.get(response.id);
+		if (existing) return existing;
+		if (!runtime.pendingUI.has(response.id)) throw new Error("此确认请求不属于当前会话或已失效。");
+		const sending = this.deliverUIReply(runtime, response, stopping);
+		writes.set(response.id, sending);
+		try {
+			await sending;
+		} finally {
+			writes.delete(response.id);
+		}
+	}
+
+	private async deliverUIReply(runtime: SessionRuntime, response: RpcExtensionUIResponse, stopping: boolean): Promise<void> {
+		// A failed write must leave the prompt available, including after a renderer reload.
+		await this.requireAgent(runtime).respond(response);
 		runtime.answeredUI.add(response.id);
 		while (runtime.answeredUI.size > 128) runtime.answeredUI.delete(runtime.answeredUI.values().next().value!);
+		// A settlement or process failure can invalidate the request while stdin drains.
+		if (!runtime.pendingUI.delete(response.id)) return;
 		const task = this.store.tasks.find((item) => item.conversationId === runtime.conversationId);
 		this.syncTaskPendingApprovals(runtime, task);
-		await this.requireAgent(runtime).respond(response);
+		if (stopping) return;
 		if (task && !runtime.pendingUI.size && task.status === "waiting_for_input") {
 			this.updateTask(task, "running");
 			this.scheduleProgressEmit(runtime, task, true);
@@ -8636,6 +8659,8 @@ export class DesktopService {
 			].includes(event.type)
 		)
 			runtime.transcriptRevision++;
+		// Keep the failed attempt for diagnostics, but settle this turn with the retry outcome.
+		if (event.type === "auto_retry_end" && event.success) runtime.lastError = undefined;
 		const modelNotice = temporaryModelNotice(event);
 		if (modelNotice) {
 			if (event.type === "entry_appended") runtime.transcriptRevision++;
@@ -8818,44 +8843,70 @@ export class DesktopService {
 		let commands: SlashCommand[] = [];
 		let liveTranscript: LiveTranscript | undefined;
 		let eventSequence: number | undefined;
+		let partialSnapshot = false;
+		let missingMessages = false;
 		const conversation = conversationId ? this.conversation(conversationId) : undefined;
 		const archived = Boolean(conversation && !(await this.projectAvailable(conversation)));
 		if (runtime && runtime.agent && runtime.engineStatus === "ready") {
 			const agent = runtime.agent;
-			try {
-				const [usage, levels, slash] = await Promise.all([
-					agent.request<SessionStats>({ type: "get_session_stats" }),
-					agent.request<{ levels: ThinkingLevel[] }>({ type: "get_available_thinking_levels" }),
-					agent.request<{ commands: SlashCommand[] }>({ type: "get_commands" }),
-				]);
-				let state: RpcSessionState;
-				let transcript: { messages: Message[] };
-				// Retry only when messages are appended/replaced, never for ordinary token deltas.
-				for (;;) {
-					const revision = runtime.transcriptRevision;
-					[state, transcript] = await Promise.all([
-						agent.request<RpcSessionState>({ type: "get_state" }),
-						agent.request<{ messages: Message[] }>({ type: "get_messages" }),
-					]);
-					if (revision === runtime.transcriptRevision || agent !== runtime.agent) break;
+			// Individual RPC failures (e.g. a stats timeout) do not mean the process died.
+			// Only the process lifecycle may change engineStatus; each snapshot tries again.
+			const partial = (error: unknown) => {
+				if (!partialSnapshot) this.diagnostic("warn", "snapshot.partial", runtime.conversationId, String(error));
+				partialSnapshot = true;
+				return undefined;
+			};
+			// Optional metadata must not hold an approval behind the normal 45-second RPC timeout.
+			const metadataDeadline = AbortSignal.timeout(4000);
+			const [usage, levels, slash] = await Promise.all([
+				agent.request<SessionStats>({ type: "get_session_stats" }, metadataDeadline).catch(partial),
+				agent.request<{ levels: ThinkingLevel[] }>({ type: "get_available_thinking_levels" }, metadataDeadline).catch(partial),
+				agent.request<{ commands: SlashCommand[] }>({ type: "get_commands" }, metadataDeadline).catch(partial),
+			]);
+			stats = usage;
+			thinkingLevels = levels?.levels ?? [];
+			commands = slash?.commands.filter((item) => item.name !== runtime.navigation?.command && item.name !== runtime.controls?.command) ?? [];
+			const readMessages = async () => {
+				try {
+					return await agent.request<{ messages: Message[] }>({ type: "get_messages" });
+				} catch (error) {
+					if (runtime.engineStatus !== "ready" || runtime.agent !== agent) return partial(error);
+					// A new session may not have a file yet. Retry this read once without another full RPC timeout.
+					return agent.request<{ messages: Message[] }>({ type: "get_messages" }, AbortSignal.timeout(2000)).catch(partial);
 				}
-				if (agent !== runtime.agent) return this.buildSnapshot(conversationId);
+			};
+			// A busy turn can keep changing the message list. Bound retries and let the
+			// renderer retain its live projection until the next stable snapshot.
+			let attempts = 0;
+			while (runtime.engineStatus === "ready" && runtime.agent === agent) {
+				const revision = runtime.transcriptRevision;
+				const [state, transcript] = await Promise.all([
+					agent.request<RpcSessionState>({ type: "get_state" }).catch(partial),
+					readMessages(),
+				]);
+				if (runtime.engineStatus !== "ready" || runtime.agent !== agent) break;
+				if (transcript && revision !== runtime.transcriptRevision) {
+					if (++attempts < 3) continue;
+					missingMessages = partialSnapshot = true;
+				}
 				liveTranscript = runtime.liveTranscript;
 				eventSequence = runtime.eventSequence;
-				runtime.state = safeState(state);
-				messages = transcript.messages;
-				stats = usage;
-				thinkingLevels = levels.levels;
-				commands = slash.commands.filter((item) => item.name !== runtime.navigation?.command && item.name !== runtime.controls?.command);
-			} catch (error) {
-				runtime.engineStatus = "error";
-				runtime.engineError = error instanceof Error ? error.message : String(error);
+				if (state) runtime.state = safeState(state);
+				if (transcript && !missingMessages) messages = transcript.messages;
+				else missingMessages = true;
+				break;
 			}
+			if (agent !== runtime.agent || this.runtimes.get(runtime.conversationId) !== runtime)
+				return this.buildSnapshot(conversationId);
 		}
-		if ((!runtime?.agent || archived) && conversation?.sessionFile && this.historyAvailable) {
-			messages = (
-				await this.history.inspect({ sessionFile: conversation.sessionFile, leafId: conversation.sessionLeafId })
-			).messages;
+		const historyFile = conversation?.sessionFile ?? runtime?.state?.sessionFile;
+		if ((!runtime?.agent || runtime.engineStatus === "error" || archived || missingMessages) && historyFile && this.historyAvailable) {
+			try {
+				messages = (await this.history.inspect({ sessionFile: historyFile, leafId: conversation?.sessionLeafId })).messages;
+			} catch (error) {
+				// A failed recovery read must not hide an active approval or the process error.
+				if (!missingMessages && runtime?.engineStatus !== "error") throw error;
+			}
 		} else if (archived && conversation?.sessionFile) {
 			const sessionFile = await realpath(conversation.sessionFile);
 			const sessionRoot = await realpath(join(this.options.dataDir, "sessions"));
@@ -8902,7 +8953,8 @@ export class DesktopService {
 			projects: this.store.projects,
 			conversations,
 			active: conversationId ? annotateConversation(this.conversation(conversationId)) : undefined,
-			state: runtime ? runtime.state : undefined,
+			state: runtime?.state && runtime.engineStatus === "error"
+				? { ...runtime.state, isStreaming: false, isCompacting: false } : runtime?.state,
 			models: runtime ? runtime.models : [],
 			providerPresets,
 			settings: {
@@ -8915,6 +8967,7 @@ export class DesktopService {
 			stats,
 			engineStatus: runtime ? runtime.engineStatus : "ready",
 			engineError: runtime ? runtime.engineError : this.engineError,
+			snapshotWarning: partialSnapshot && runtime?.engineStatus === "ready" ? (missingMessages ? "messages" : "metadata") : undefined,
 			pendingUI: runtime ? [...runtime.pendingUI.values()] : [],
 			thinkingLevels,
 			commands,
@@ -8968,9 +9021,10 @@ export class DesktopService {
 	}
 
 	private async cancelDialogs(runtime: SessionRuntime): Promise<void> {
-		const ids = [...runtime.pendingUI.keys()];
-		runtime.pendingUI.clear();
-		for (const id of ids) await runtime.agent?.respond({ type: "extension_ui_response", id, cancelled: true });
+		for (const id of [...runtime.pendingUI.keys()]) {
+			if (runtime.pendingUI.has(id))
+				await this.replyToUI(runtime, { type: "extension_ui_response", id, cancelled: true }, true);
+		}
 	}
 
 	private persist(): Promise<void> {
