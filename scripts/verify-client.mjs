@@ -583,6 +583,36 @@ async function verifyClient() {
 	await page.getByText("本次回复已停止。", { exact: true }).waitFor();
 	checks.push("stream restoration after reload and abort");
 
+	await submit("仅推理触顶验证");
+	const noAnswer = page.getByText("已达到输出上限，尚未生成正文。", { exact: true });
+	await noAnswer.waitFor();
+	await idle();
+	await page.reload();
+	await ready();
+	await noAnswer.waitFor();
+	const continueDraft = page.getByRole("button", { name: "填入继续请求", exact: true });
+	const userCount = async () => (await snapshot()).messages.filter(message => message.role === "user").length;
+	const beforeContinue = await userCount();
+	await input.fill("保留已有想法");
+	await continueDraft.click();
+	await until(async () => (await input.inputValue()).includes("简明答复"), "output limit continuation draft");
+	const draftText = await input.inputValue();
+	assert.ok(draftText.startsWith("保留已有想法"));
+	assert.ok(!draftText.includes("本地推理内容"));
+	assert.equal(await userCount(), beforeContinue, "preparing a continuation cannot automatically send it");
+	await input.fill("");
+	await submit("部分正文触顶验证");
+	await page.getByText("已达到输出上限，回复不完整。", { exact: true }).waitFor();
+	await idle();
+	await page.getByText("已返回的正文片段", { exact: true }).waitFor();
+	await continueDraft.waitFor();
+	assert.equal(await continueDraft.count(), 1, "only the latest reply has a continuation shortcut");
+	await continueDraft.click();
+	await until(async () => (await input.inputValue()).includes("从上次中断处继续"), "partial answer continuation draft");
+	assert.equal(await userCount(), beforeContinue + 1);
+	await input.fill("");
+	checks.push("reasoning-only and partial output limits survive reload and offer a draft without sending");
+
 	await page.getByRole("button", { name: "新建会话", exact: true }).click();
 	await ready();
 	const personalFile = join(project, "personal-notes.txt");
@@ -2126,13 +2156,31 @@ async function verifyClient() {
 	await sidebarWindow.dispose();
 	checks.push("sidebar disclosures, discoverable session menu and scroll restoration after collapse");
 
-	await newChat();
-	await setPermissionMode("auto");
 	const statusAccordion = page.locator(".cc-conversation-status summary");
 	const sideQuestion = page.locator(".cc-btw-card");
 	const sideAnswer = sideQuestion.getByText(/^本地侧问回复。/);
+	const sideLoading = sideQuestion.getByText("正在独立思考…", { exact: true });
+	const recordedCalls = () => page.evaluate(async () => (await window.pi.usageStats()).totals.messages);
+	const waitForSideCalls = async (count) => {
+		await until(async () => await recordedCalls() >= count, "side question usage recorded");
+		await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+	};
+	const beforeSwitch = await recordedCalls();
+	await submit("/btw 验证侧问面板跨会话");
+	await sideLoading.waitFor();
+	await newChat();
+	await sideQuestion.waitFor({ state: "detached" });
+	await waitForSideCalls(beforeSwitch + 1);
+	assert.equal(await sideQuestion.count(), 0, "the first conversation's pending answer cannot appear in the second");
+	const sideHud = page.locator(".cc-status-hud-trigger");
+	assert.doesNotMatch(await sideHud.innerText(), /\$0\.0012/, "costs from another session must not appear");
+	await setPermissionMode("auto");
 	await submit("/btw 验证侧问面板一");
 	await sideAnswer.waitFor();
+	await sideHud.filter({ hasText: "$0.0012" }).click();
+	await page.getByRole("region", { name: "会话遥测明细", exact: true }).getByText(/侧问 \$0\.001230/).waitFor();
+	await page.keyboard.press("Escape");
+	checks.push("/btw charges update the originating session's status line and cost breakdown without a reload");
 	await statusAccordion.click();
 	assert.equal(await statusAccordion.getAttribute("aria-expanded"), "false");
 	await submit("/btw 验证侧问面板二");
@@ -2144,6 +2192,26 @@ async function verifyClient() {
 	await statusAccordion.click();
 	await sideQuestion.getByRole("button", { name: "关闭", exact: true }).click();
 	checks.push("/btw opens a collapsed conversation activity disclosure and respects manual collapse after submission");
+
+	const beforeClose = await recordedCalls();
+	await submit("/btw 验证侧问面板关闭");
+	await sideLoading.waitFor();
+	await sideQuestion.getByRole("button", { name: "关闭", exact: true }).click();
+	await waitForSideCalls(beforeClose + 1);
+	assert.equal(await sideQuestion.count(), 0, "closing a pending side question cannot be undone by its answer");
+	await submit("/btw 验证侧问无正文截断");
+	await sideQuestion.getByRole("status").filter({ hasText: "已达到输出上限，尚未生成正文。" }).waitFor();
+	assert.doesNotMatch(await sideQuestion.innerText(), /本地推理内容/);
+	const beforeRepeat = await recordedCalls();
+	await submit("/btw 验证侧问面板稍后返回");
+	await sideLoading.waitFor();
+	await submit("/btw 验证侧问部分正文截断");
+	await sideQuestion.getByText("已返回的正文片段", { exact: true }).waitFor();
+	await waitForSideCalls(beforeRepeat + 2);
+	assert.equal(await sideQuestion.getByRole("status").innerText(), "已达到输出上限，回复不完整。");
+	assert.equal(await sideAnswer.count(), 0, "the earlier response cannot overwrite the latest answer");
+	await sideQuestion.getByRole("button", { name: "关闭", exact: true }).click();
+	checks.push("/btw isolates each conversation, ignores closed or superseded requests and explains both kinds of truncation");
 
 	const imagePath = join(project, "timeline-image.png");
 	await writeFile(imagePath, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==", "base64"));

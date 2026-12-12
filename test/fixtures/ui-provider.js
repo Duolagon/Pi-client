@@ -1,6 +1,6 @@
 // Scripted local model for real desktop interaction tests and README captures.
 import { controllerStep, patchToken } from "./helpers/multi-role-wire.mjs";
-import { getCurrentTools, fauxAssistantMessage, fauxProvider, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, getCurrentTools, fauxAssistantMessage, fauxProvider, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
 
 const options = {
 	provider: "desktop-demo",
@@ -40,16 +40,30 @@ export default function uiProvider(pi) {
 				slow.setResponses([fauxAssistantMessage(summary)]);
 				return slow.provider.streamSimple(model, context, streamOptions);
 			}
-			if (process.env.PI_DESKTOP_CONNECTION_TEST === "1" && prompt.includes("验证侧问面板")) {
+			const auxiliary = process.env.PI_DESKTOP_AUXILIARY === "1";
+			if (auxiliary && prompt.includes("验证侧问面板")) {
 				slow.setResponses([fauxAssistantMessage("本地侧问回复。".repeat(8))]);
-				return slow.provider.streamSimple(model, context, streamOptions);
+				const source = slow.provider.streamSimple(model, context, streamOptions);
+				const metered = createAssistantMessageEventStream();
+				void (async () => {
+					for await (const event of source) {
+						if (event.type === "done") event.message.usage.cost = { input: 0.00123, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.00123 };
+						metered.push(event);
+					}
+					metered.end(await source.result());
+				})();
+				return metered;
 			}
 			if (prompt.includes("停止生成验证")) {
 				slow.setResponses([fauxAssistantMessage("流式恢复验证：" + "正在检查项目结构与测试结果。".repeat(500))]);
 				return slow.provider.streamSimple(model, context, streamOptions);
 			}
 			let response;
-			if (prompt.startsWith("ROLE_PARENT ")) {
+			if (prompt === "仅推理触顶验证" || (auxiliary && prompt.includes("验证侧问无正文截断"))) {
+				response = fauxAssistantMessage(fauxThinking("本地推理内容不能进入后续草稿。"), { stopReason: "length" });
+			} else if (prompt === "部分正文触顶验证" || (auxiliary && prompt.includes("验证侧问部分正文截断"))) {
+				response = fauxAssistantMessage("已返回的正文片段", { stopReason: "length" });
+			} else if (prompt.startsWith("ROLE_PARENT ")) {
 				const step = controllerStep(prompt, results, `pi:${model.id}:${streamOptions?.reasoning}`);
 				response = step.args ? fauxAssistantMessage(fauxToolCall("Agent", step.args), { stopReason: "toolUse" }) : fauxAssistantMessage(step.text);
 			} else if (prompt.startsWith("ROLE_WRITE ")) {
