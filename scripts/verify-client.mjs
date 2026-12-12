@@ -1031,6 +1031,23 @@ async function verifyClient() {
 
 	await openMore("项目记忆与状态");
 	await page.getByRole("dialog", { name: "项目记忆与会话状态", exact: true }).waitFor();
+	const memoryEditor = page.getByRole("textbox", { name: "编辑 AGENTS.md", exact: true });
+	const ruleInput = page.getByRole("textbox", { name: "新建规则文件名", exact: true });
+	await memoryEditor.fill("unsaved guide");
+	await ruleInput.fill("前端");
+	await page.getByRole("button", { name: "新建规则", exact: true }).click();
+	const ruleEditor = page.getByRole("textbox", { name: "编辑 .claude/rules/前端.md", exact: true });
+	await ruleEditor.fill("unsaved rule");
+	await page.getByRole("button", { name: "关闭对话框", exact: true }).click();
+	await openMore("项目记忆与状态");
+	await until(async () => await memoryEditor.inputValue() === "unsaved guide", "retained guide after reopening");
+	await ruleInput.fill("前端.md");
+	await page.getByRole("button", { name: "打开已有规则", exact: true }).click();
+	assert.equal(await ruleEditor.inputValue(), "unsaved rule");
+	await page.getByRole("button", { name: "删除此规则", exact: true }).click();
+	await page.getByRole("button", { name: "确认删除规则", exact: true }).click();
+	assert.equal(await memoryEditor.inputValue(), "unsaved guide");
+	checks.push("memory drafts survive creating, reopening and deleting a Chinese rule without replacing a duplicate");
 	await page.getByRole("textbox", { name: "编辑 AGENTS.md", exact: true }).fill("# Verify Project Rules\n");
 	await page.getByRole("button", { name: "保存 AGENTS.md", exact: true }).click();
 	await until(async () => {

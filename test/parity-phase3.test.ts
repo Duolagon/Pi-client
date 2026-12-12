@@ -320,9 +320,19 @@ test("DesktopService and IPC expose plan files, context report, hooks, skills, b
 		assert.equal(savedPlan.exists, true);
 		const readBack = await invoke<PlanFileState>("pi:plan:read");
 		assert.equal(readBack.content, "# Implementation Plan\n1. Step A");
+		const createRule = (name: string, body: string) =>
+			invoke("pi:workspace:create-memory-rule", `.claude/rules/${name}.md`, body, snap.active!.id);
+		await assert.rejects(createRule("前端", "blocked"), /Plan 模式/);
 		await assert.rejects(invoke("pi:workspace:write-memory-file", "AGENTS.md", "blocked"), /Plan 模式/);
 
 		await service.saveSettings({ permission: "ask", theme: "light" });
+		const attempts = await Promise.allSettled([createRule("前端", "one"), createRule("前端", "two")]);
+		assert.equal(attempts.filter(r => r.status === "fulfilled").length, 1);
+		await createRule("后端", "three");
+		await assert.rejects(createRule("前端", "overwritten"), /已存在/);
+		const rulePath = join(snap.active!.project, ".claude/rules");
+		assert.equal(await readFile(join(rulePath, "前端.md"), "utf8"), attempts[0].status === "fulfilled" ? "one" : "two");
+		assert.equal(await readFile(join(rulePath, "后端.md"), "utf8"), "three");
 		await invoke("pi:workspace:write-memory-file", ".claude/rules/testing.md", "Run node --test.");
 		const report = await invoke<ContextBreakdown>("pi:workspace:context-report");
 		assert.ok(report.sources.some((s) => s.relativePath === ".claude/rules/testing.md" && s.exists));

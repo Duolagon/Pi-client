@@ -1,6 +1,6 @@
 import { privateMemoryLabel, rulePaths, scopedRule, truncatedInstruction } from "./project-memory.ts";
 import { managedFile, writeManagedFile } from "./managed-path.ts";
-import { open, realpath, stat, rm } from "node:fs/promises";
+import { open, realpath, stat, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { DesktopToolInfo } from "./tool-control-types.ts";
@@ -136,7 +136,7 @@ export function validateWritableMemoryRelativePath(rel: string): string {
 	const allowedRoots = new Set(["AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md"]);
 	if (allowedRoots.has(trimmed)) return trimmed;
 	if (
-		/^\.(?:claude|pi)\/rules\/(?:[A-Za-z0-9._-]{1,120}\/){0,8}[A-Za-z0-9._-]{1,120}\.md$/.test(trimmed) &&
+		/^\.(?:claude|pi)\/rules\/(?:[\p{L}\p{M}\p{N}._-]{1,120}\/){0,8}[\p{L}\p{M}\p{N}._-]{1,120}\.md$/u.test(trimmed) &&
 		!trimmed.split("/").some((segment) => segment === "." || segment === "..")
 	) {
 		return trimmed;
@@ -144,12 +144,20 @@ export function validateWritableMemoryRelativePath(rel: string): string {
 	throw new Error("仅允许编辑根目录 AGENTS.md / AGENTS.override.md / CLAUDE.md / CLAUDE.local.md 或 .claude/rules/*.md。");
 }
 
-export async function writeProjectMemoryFile(project: string, relativePath: string, content: string): Promise<ContextMemorySource> {
+export async function writeProjectMemoryFile(project: string, relativePath: string, content: string, createRule = false): Promise<ContextMemorySource> {
 	const root = await realpath(project).catch(() => project);
 	const valid = validateWritableMemoryRelativePath(relativePath);
+	if (createRule && !valid.includes("/rules/")) throw new Error("仅支持新建规则文件。");
 	const parts = valid.split("/");
 	const target = (await managedFile(root, parts.slice(0, -1), parts.at(-1)!, true))!;
-	await writeManagedFile(target, content);
+	if (createRule) {
+		try {
+			await writeFile(target, content, { flag: "wx", mode: 0o600 });
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error(`${valid} 已存在，请打开已有规则或更换名称。`);
+			throw error;
+		}
+	} else await writeManagedFile(target, content);
 	return readSource(valid, valid, target, valid.includes("/rules/") ? "rule" : valid === "CLAUDE.local.md" ? "local" : "project", true, root, root);
 }
 

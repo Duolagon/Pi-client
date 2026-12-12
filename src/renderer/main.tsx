@@ -290,6 +290,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const requestTasksTab = (tab: "tasks" | "workflows") => setTasksTab((prev) => ({ tab, seq: (prev?.seq ?? 0) + 1 }));
 	const [taskInitialId, setTaskInitialId] = useState<string | undefined>(undefined);
 	const [sessionsOpen, setSessionsOpen] = useState(false);
+	const memoryDrafts = useRef(new Map<string, string>());
 	const [memoryTab, setMemoryTab] = useState<"memory" | "context" | "status" | null>(null);
 	const [paletteOpen, setPaletteOpen] = useState(false);
 	const [kaggleBrowserConversation, setKaggleBrowserConversation] = useState<string>();
@@ -4235,6 +4236,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 				<MemoryStatusDialog
 					key={snapshot.active?.id}
 					initialTab={memoryTab}
+					drafts={memoryDrafts.current}
 					snapshot={snapshot}
 					gitBranch={gitSummary?.branch}
 					onInitPrompt={sendInitPrompt}

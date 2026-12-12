@@ -873,11 +873,12 @@ export interface DesktopAPI {
 	gitDiscard(input: GitDiscardInput & { expectedVersion: string }): Promise<GitDiscardResult>;
 	gitCommit(message: string, conversationId?: string, expectedStagedVersion?: string): Promise<GitCommitResult>;
 	draftCommitMessage?(conversationId?: string): Promise<GitCommitDraft>;
-	readMemory(): Promise<MemoryFileEntry[]>;
+	readMemory(conversationId?: string): Promise<MemoryFileEntry[]>;
 	writeMemory(file: "AGENTS.md" | "CLAUDE.md", content: string): Promise<MemoryFileEntry>;
-	contextReport(): Promise<ContextBreakdown>;
-	writeMemoryFile(relativePath: string, content: string): Promise<ContextMemorySource>;
-	deleteMemoryRule(relativePath: string): Promise<ContextBreakdown>;
+	contextReport(conversationId?: string): Promise<ContextBreakdown>;
+	createMemoryRule(relativePath: string, content: string, conversationId: string): Promise<ContextMemorySource>;
+	writeMemoryFile(relativePath: string, content: string, conversationId?: string): Promise<ContextMemorySource>;
+	deleteMemoryRule(relativePath: string, conversationId?: string): Promise<ContextBreakdown>;
 	readPlan(conversationId?: string): Promise<PlanFileState>;
 	writePlan(content: string, conversationId?: string): Promise<PlanFileState>;
 	btw(question: string): Promise<BtwResult>;

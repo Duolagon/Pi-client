@@ -255,6 +255,8 @@ Pi 内置 Agent 每次模型调用使用 24 KiB 的工具正文预算。超出�
 
 `pi.inspectCode(conversationId, path, { line, column }?)` 在已信任项目启动适配的本地语言服务器。返回的行列从 1 开始，定义只能跳转到项目内文件。 `pi.writeMemoryFile("本机项目记忆", content)` 写入应用数据区，正文上限 24 KiB。项目规则和本机项目记忆会进入受信任项目的模型上下文。
 
+新建规则使用 `pi.createMemoryRule(relativePath, content, conversationId)`。仅允许项目内的 `.claude/rules/*.md` 或 `.pi/rules/*.md` 规则路径，支持中文文件名。后端以独占方式创建，重名时拒绝写入。编辑已有文件使用 `pi.writeMemoryFile(relativePath, content, conversationId?)`，该接口可以替换目标内容。`pi.contextReport(conversationId?)`、`pi.readMemory(conversationId?)` 和 `pi.deleteMemoryRule(relativePath, conversationId?)` 也支持指定会话。编辑器传入打开时的会话 ID，避免切换项目后误写其他目录。
+
 受信任项目中，文件引用和文件工具按目标路径发现子目录的 `AGENTS.md`、`AGENTS.override.md`、`CLAUDE.md` 及本地规则。命中的规则文件须符合当前会话的读取权限。结构化文件工具首次直接写入时，如果当前模型请求尚未看到对应规则，工具会返回规则并要求模型按规则重试。
 
 ## Git 检查点

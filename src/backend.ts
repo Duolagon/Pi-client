@@ -1861,6 +1861,12 @@ export class DesktopService {
 		return writeProjectMemoryFile(conv.project, relativePath, content);
 	}
 
+	async createMemoryRule(relativePath: string, content: string, conversationId: string): Promise<ContextMemorySource> {
+		await this.operation;
+		this.assertWritableMode("新建规则文件", conversationId);
+		return writeProjectMemoryFile(this.conversation(conversationId).project, relativePath, content, true);
+	}
+
 	async deleteMemoryRule(relativePath: string, conversationId?: string): Promise<ContextBreakdown> {
 		await this.operation;
 		this.assertWritableMode("删除规则文件", conversationId);

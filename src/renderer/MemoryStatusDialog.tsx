@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useReducer, useEffect, useRef, useState } from "react";
 import { Archive, BookOpen, Info, Layers, Plus, Save, Sparkles, Trash2 } from "lucide-react";
 import { Modal } from "../prototype/ui.tsx";
 import { SlidingTabList } from "./SegmentedTabs.tsx";
@@ -15,6 +15,7 @@ const promptStateLabels: Record<NonNullable<ContextMemorySource["promptState"]>,
 
 export function MemoryStatusDialog({
 	initialTab = "memory",
+	drafts,
 	snapshot,
 	gitBranch,
 	onInitPrompt,
@@ -25,6 +26,7 @@ export function MemoryStatusDialog({
 	close,
 	fail,
 }: {
+	drafts: Map<string, string>;
 	initialTab?: "memory" | "context" | "status";
 	snapshot: Snapshot;
 	gitBranch?: string;
@@ -40,7 +42,7 @@ export function MemoryStatusDialog({
 	const [report, setReport] = useState<ContextBreakdown | null>(null);
 	const [sources, setSources] = useState<ContextMemorySource[]>([]);
 	const [activePath, setActivePath] = useState<string>("AGENTS.md");
-	const [draft, setDraft] = useState("");
+	const [, refreshDrafts] = useReducer((n: number) => n + 1, 0);
 	const [newRuleName, setNewRuleName] = useState("");
 	const [loading, setLoading] = useState(true);
 	const [saving, setSaving] = useState(false);
@@ -59,12 +61,12 @@ export function MemoryStatusDialog({
 
 	const refreshReport = async (conversationId: string, isCurrent: () => boolean) => {
 		if (loadedConversation.current === conversationId) {
-			const ctx = await window.pi.contextReport();
+			const ctx = await window.pi.contextReport(conversationId);
 			if (isCurrent()) setReport(ctx);
 			return;
 		}
 		const [ctx, toolList] = await Promise.all([
-			window.pi.contextReport().catch(() => null),
+			window.pi.contextReport(conversationId).catch(() => null),
 			window.pi.tools.list(conversationId).catch(() => []),
 		]);
 		if (!isCurrent()) return;
@@ -75,12 +77,9 @@ export function MemoryStatusDialog({
 				ctx.sources.find((s) => s.relativePath === activePath) ??
 				ctx.sources.find((s) => s.relativePath === "AGENTS.md") ??
 				ctx.sources[0];
-			if (preferred) {
-				setActivePath(preferred.relativePath);
-				setDraft(preferred.content);
-			}
+			if (preferred) setActivePath(preferred.relativePath);
 		} else {
-			const fallback = await window.pi.readMemory();
+			const fallback = await window.pi.readMemory(conversationId);
 			if (!isCurrent()) return;
 			const mapped: ContextMemorySource[] = fallback.map((m) => ({
 				id: m.file,
@@ -96,10 +95,7 @@ export function MemoryStatusDialog({
 			}));
 			setSources(mapped);
 			const preferred = mapped.find((s) => s.relativePath === "AGENTS.md") ?? mapped[0];
-			if (preferred) {
-				setActivePath(preferred.relativePath);
-				setDraft(preferred.content);
-			}
+			if (preferred) setActivePath(preferred.relativePath);
 		}
 		setTools(toolList);
 		loadedConversation.current = conversationId;
@@ -119,25 +115,25 @@ export function MemoryStatusDialog({
 	}, [activeId, liveModel?.provider, liveModel?.id, liveContext?.contextWindow, liveContext?.tokens, reportRevision]);
 
 	const activeSource = sources.find((s) => s.relativePath === activePath);
-	// Unsaved edits survive switching between memory sources, like provider drafts in settings.
-	const draftEdits = useRef(new Map<string, string>());
-
+	// Use the absolute source path, so the same relative name in other projects stays independent.
+	const draft = activeSource ? drafts.get(activeSource.path) ?? activeSource.content : "";
 	const switchSource = (rel: string) => {
-		if (rel === activePath) return;
-		if (draft !== (activeSource?.content ?? "")) draftEdits.current.set(activePath, draft);
-		else draftEdits.current.delete(activePath);
 		setActivePath(rel);
 		setConfirmRuleDelete(false);
-		const found = sources.find((item) => item.relativePath === rel);
-		setDraft(draftEdits.current.get(rel) ?? found?.content ?? "");
+	};
+	const editDraft = (text: string) => {
+		if (!activeSource) return;
+		if (text === activeSource.content) drafts.delete(activeSource.path);
+		else drafts.set(activeSource.path, text);
+		refreshDrafts();
 	};
 
 	const saveMemory = async () => {
-		if (!activeSource?.editable || loading || saving) return;
+		if (!activeId || !activeSource?.editable || loading || saving) return;
 		setSaving(true);
 		try {
-			const updated = await window.pi.writeMemoryFile(activePath, draft);
-			draftEdits.current.delete(activePath);
+			const updated = await window.pi.writeMemoryFile(activePath, draft, activeId);
+			if (drafts.get(activeSource.path) === draft) drafts.delete(activeSource.path);
 			setSources((prev) => {
 				const exists = prev.some((s) => s.relativePath === updated.relativePath);
 				return exists ? prev.map((s) => (s.relativePath === updated.relativePath ? updated : s)) : [...prev, updated];
@@ -150,17 +146,23 @@ export function MemoryStatusDialog({
 		}
 	};
 
+	const slug = newRuleName.trim().normalize("NFC").replace(/\.md$/i, "");
+	const rel = `.claude/rules/${slug}.md`;
+	const validName = /^[\p{L}\p{M}\p{N}._-]{1,120}$/u.test(slug) && new TextEncoder().encode(slug).length <= 210;
+	const existing = sources.find(source => source.relativePath === rel);
 	const createRule = async () => {
-		const slug = newRuleName.trim().replace(/[^A-Za-z0-9._-]/g, "-").replace(/\.md$/i, "");
-		if (!slug) return;
-		const rel = `.claude/rules/${slug}.md`;
+		if (!activeId || !validName) return;
+		if (existing) {
+			switchSource(rel);
+			setNewRuleName("");
+			return;
+		}
 		setSaving(true);
 		try {
 			const template = `---\npaths: src/**\n---\n\n# ${slug}\n\n`;
-			const created = await window.pi.writeMemoryFile(rel, template);
+			const created = await window.pi.createMemoryRule(rel, template, activeId);
 			setSources((prev) => [...prev, created]);
-			setActivePath(created.relativePath);
-			setDraft(created.content);
+			switchSource(created.relativePath);
 			setNewRuleName("");
 			onNotice(`已创建规则 ${rel}`);
 		} catch (error) {
@@ -171,17 +173,15 @@ export function MemoryStatusDialog({
 	};
 
 	const deleteRule = async () => {
-		if (!activePath.includes("/rules/")) return;
+		if (!activeId || !activeSource || !activePath.includes("/rules/")) return;
 		setSaving(true);
 		try {
-			const next = await window.pi.deleteMemoryRule(activePath);
+			const next = await window.pi.deleteMemoryRule(activePath, activeId);
+			drafts.delete(activeSource.path);
 			setReport(next);
 			setSources(next.sources);
 			const fallback = next.sources.find((s) => s.relativePath === "AGENTS.md") ?? next.sources[0];
-			if (fallback) {
-				setActivePath(fallback.relativePath);
-				setDraft(fallback.content);
-			}
+			if (fallback) switchSource(fallback.relativePath);
 			onNotice(`已删除 ${activePath}`);
 		} catch (error) {
 			fail(error);
@@ -243,7 +243,7 @@ export function MemoryStatusDialog({
 										disabled={saving}
 										title={entry.path}
 									>
-										{entry.relativePath} {entry.exists ? `(${entry.estimatedTokens}t)` : "(新建)"}
+										{entry.relativePath}{drafts.has(entry.path) ? " · 未保存" : ""} {entry.exists ? `(${entry.estimatedTokens}t)` : "(新建)"}
 									</button>
 								))}
 							</SlidingTabList>
@@ -270,10 +270,10 @@ export function MemoryStatusDialog({
 							<button
 								type="button"
 								className="cc-mini-btn"
-								disabled={loading || saving || !newRuleName.trim() || !snapshot.active || restricted}
+								disabled={loading || saving || !validName || !snapshot.active || restricted}
 								onClick={() => void createRule()}
 							>
-								<Plus size={12} /> 新建规则
+								<Plus size={12} /> {existing ? "打开已有规则" : "新建规则"}
 							</button>
 							{activePath.includes("/rules/") && activeSource?.exists && (
 								confirmRuleDelete ? (
@@ -300,6 +300,9 @@ export function MemoryStatusDialog({
 								)
 							)}
 						</div>
+						{newRuleName.trim() && <p className="subtle-note" role="status">
+							{validName ? (existing ? `${rel} 已存在，打开不会覆盖内容。` : rel) : "请使用较短的字母、汉字、数字、点、下划线或连字符。"}
+						</p>}
 						{activeSource && activeSource.imports.length > 0 && (
 							<div className="cc-imports-row">
 								<span className="subtle-note">@import 引用：</span>
@@ -315,16 +318,22 @@ export function MemoryStatusDialog({
 						)}
 						{activeSource?.promptState && <p className="subtle-note">{promptStateLabels[activeSource.promptState]}</p>}
 						{activeSource?.previewTruncated && <p className="subtle-note">此处仅预览文件前 256 KiB。请在编辑器中修改完整文件。</p>}
+						{sources.some(source => drafts.has(source.path)) && <p className="subtle-note">
+							草稿仅在当前窗口保留，退出前请保存。未保存文件：{sources.filter(source => drafts.has(source.path)).map(source => source.relativePath).join("、")}
+						</p>}
 						{loading && <p className="subtle-note" role="status">正在加载项目记忆…</p>}
 						<textarea
 							className="cc-memory-editor"
 							aria-label={`编辑 ${activePath}`}
 							placeholder={`在此编写 ${activePath} 项目规范、构建命令与架构约定…`}
 							value={draft}
-							onChange={(e) => setDraft(e.target.value)}
+							onChange={(e) => editDraft(e.target.value)}
 							disabled={!canEdit}
 						/>
 						<div className="dialog-actions">
+							{activeSource && drafts.has(activeSource.path) && (
+								<button type="button" className="cc-mini-btn" disabled={saving} onClick={() => editDraft(activeSource.content)}>放弃当前草稿</button>
+							)}
 							<button type="button" className="secondary-button" onClick={close}>
 								关闭
 							</button>

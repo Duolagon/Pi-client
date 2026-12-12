@@ -157,7 +157,7 @@ export function installWorkspaceHandlers(
 		if (version !== undefined && !/^[a-f0-9]{64}$/.test(version)) throw new Error("Git 暂存版本无效。");
 		return service.gitCommit(string(message, "提交说明", 32768), optionalId(conversationId), version);
 	});
-	handle("pi:workspace:read-memory", () => service.readMemory());
+	handle("pi:workspace:read-memory", (conversationId) => service.readMemory(optionalId(conversationId)));
 	handle("pi:workspace:write-memory", (file, content) => {
 		if (file !== "AGENTS.md" && file !== "CLAUDE.md") throw new Error("记忆文件名无效。");
 		return service.writeMemory(file, string(content, "记忆内容", 1024 * 1024));
@@ -169,12 +169,15 @@ export function installWorkspaceHandlers(
 			column: integer(location.column, "列号", 1, 1000000),
 		} : undefined);
 	});
-	handle("pi:workspace:context-report", () => service.contextReport());
-	handle("pi:workspace:write-memory-file", (relativePath, content) =>
-		service.writeMemoryFile(string(relativePath, "记忆文件路径", 500), string(content, "记忆内容", 1024 * 1024)),
+	handle("pi:workspace:context-report", (conversationId) => service.contextReport(optionalId(conversationId)));
+	handle("pi:workspace:create-memory-rule", (relativePath, content, conversationId) =>
+		service.createMemoryRule(string(relativePath, "规则文件路径", 500), string(content, "规则内容", 1024 * 1024), id(conversationId)),
 	);
-	handle("pi:workspace:delete-memory-rule", (relativePath) =>
-		service.deleteMemoryRule(string(relativePath, "规则文件路径", 500)),
+	handle("pi:workspace:write-memory-file", (relativePath, content, conversationId) =>
+		service.writeMemoryFile(string(relativePath, "记忆文件路径", 500), string(content, "记忆内容", 1024 * 1024), optionalId(conversationId)),
+	);
+	handle("pi:workspace:delete-memory-rule", (relativePath, conversationId) =>
+		service.deleteMemoryRule(string(relativePath, "规则文件路径", 500), optionalId(conversationId)),
 	);
 	handle("pi:plan:read", (conversationId) => service.readPlan(optionalId(conversationId)));
 	handle("pi:plan:write", (content, conversationId) =>
