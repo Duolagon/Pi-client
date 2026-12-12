@@ -113,6 +113,7 @@ const env = {
 	PI_DESKTOP_DATA_DIR: join(root, "desktop"),
 	PI_DESKTOP_WORKSPACE: project,
 	PI_OFFLINE: "1",
+	PI_TEST_GOAL_LOG: join(root, "goal-requests.log"),
 	ACP_TEST_CONFIG: "1",
 };
 for (const key of Object.keys(env))
@@ -2292,6 +2293,21 @@ async function verifyClient() {
 	checks.push("native PR merge options work in a narrow Git inspector with no CI checks");
 
 	await page.getByRole("button", { name: "代码修改", exact: true }).click();
+	await newChat();
+	await submit("/goal --max-cost .01 --max-turns 1 验证目标逐笔限额");
+	await until(async () => (await snapshot()).active?.goal?.status === "max_cost", "goal budget stops within a tool loop");
+	await idle();
+	const goalResult = await snapshot();
+	assert.equal(goalResult.active.goal.spentUsd, 0.012);
+	assert.equal(goalResult.active.goal.maxCostUsd, 0.01);
+	// Pi may emit an empty, zero-cost aborted assistant entry after stopping a tool loop.
+	// Count actual dispatches at the provider boundary independently of message rendering.
+	assert.equal(await readFile(env.PI_TEST_GOAL_LOG, "utf8"), "request\n");
+	const billed = goalResult.messages.filter(message => message.role === "assistant" && message.usage?.cost?.total > 0);
+	assert.deepEqual(billed.map(message => message.stopReason), ["toolUse"]);
+	await submit("/goal");
+	await page.getByRole("status").filter({ hasText: /已达费用上限.*已用.*超过目标费用上限/ }).first().waitFor();
+	checks.push("goal spend and stop reason are visible and a second model call is blocked before sending");
 	await newChat();
 	const fixtureReply = page.getByText("已收到补充指令，客户端与 Pi 引擎连接正常。", { exact: true });
 	for (const [index, message] of ["保留上下文压缩前的早期需求。", "这条指令留在近期上下文中。"].entries()) {

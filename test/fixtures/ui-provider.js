@@ -1,4 +1,5 @@
 // Scripted local model for real desktop interaction tests and README captures.
+import { appendFileSync } from "node:fs";
 import { controllerStep, patchToken } from "./helpers/multi-role-wire.mjs";
 import { createAssistantMessageEventStream, getCurrentTools, fauxAssistantMessage, fauxProvider, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
 
@@ -45,13 +46,20 @@ export default function uiProvider(pi) {
 				return slow.provider.streamSimple(model, context, streamOptions);
 			}
 			const auxiliary = process.env.PI_DESKTOP_AUXILIARY === "1";
-			if (auxiliary && prompt.includes("验证侧问面板")) {
-				slow.setResponses([fauxAssistantMessage("本地侧问回复。".repeat(8))]);
-				const source = slow.provider.streamSimple(model, context, streamOptions);
+			const goalProbe = !auxiliary && prompt.includes("验证目标逐笔限额");
+			if (goalProbe && process.env.PI_TEST_GOAL_LOG) appendFileSync(process.env.PI_TEST_GOAL_LOG, "request\n");
+			if (goalProbe || (auxiliary && prompt.includes("验证侧问面板"))) {
+				const demo = goalProbe ? fast : slow;
+				const cost = goalProbe ? 0.012 : 0.00123;
+				demo.setResponses([goalProbe
+					? results.length ? fauxAssistantMessage("目标超限后仍在执行。") :
+						fauxAssistantMessage(fauxToolCall("read", { path: "package.json" }), { stopReason: "toolUse" })
+					: fauxAssistantMessage("本地侧问回复。".repeat(8))]);
+				const source = demo.provider.streamSimple(model, context, streamOptions);
 				const metered = createAssistantMessageEventStream();
 				void (async () => {
 					for await (const event of source) {
-						if (event.type === "done") event.message.usage.cost = { input: 0.00123, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.00123 };
+						if (event.type === "done") event.message.usage.cost = { input: cost, output: 0, cacheRead: 0, cacheWrite: 0, total: cost };
 						metered.push(event);
 					}
 					metered.end(await source.result());
