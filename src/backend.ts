@@ -5170,6 +5170,7 @@ export class DesktopService {
 		const replyAnchor = { entryId: reply.id, timestamp: reply.message.timestamp, checkpointId: checkpoint.id };
 		void this.werewolf.start(conversation.id, replyAnchor,
 			{ requirements, reply: replyText.slice(0, 32000), receipts: receipts.slice(-40), evidence,
+				unchanged: !checkpoint.changes.length && !checkpoint.excludedFiles,
 				authorModel: reply.message.model ? [reply.message.provider, reply.message.model].filter(Boolean).join("/") : undefined,
 				reviewerModel: model && `${model.provider}/${model.id}`,
 				turn: prefix.filter(entry => entry.type === "message" && entry.message.role === "user").length,

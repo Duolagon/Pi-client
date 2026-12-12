@@ -74,10 +74,11 @@ function ReviewIcon({ status, size = 13 }: { status: WerewolfReview["status"]; s
 export function WerewolfBadge({ review, onOpen }: { review: WerewolfReview; onOpen: () => void }) {
 	const metrics = werewolfMetrics(review.claims);
 	if (review.status === "pending") {
+		const conflict = metrics.contradicted > 0;
 		return (
-			<button type="button" className="cc-werewolf-badge pending" aria-haspopup="dialog" onClick={onOpen}>
-				<ReviewIcon status="pending" size={13} />
-				<span>声明核验中</span>
+			<button type="button" className={`cc-werewolf-badge ${conflict ? "contradicted" : "pending"}`} aria-haspopup="dialog" onClick={onOpen}>
+				<ReviewIcon status={conflict ? "contradicted" : "pending"} size={13} />
+				<span>{conflict ? "发现矛盾 · 核验中" : "声明核验中"}</span>
 			</button>
 		);
 	}
@@ -717,7 +718,7 @@ export function WerewolfReportDialog({
 						{visibleClaims.map((claim, index) => {
 							const cat = classifyWerewolfClaim(claim);
 							const probeInfo = parseProbeSignature(claim.evidence?.reproduction);
-							const canConfrontItem = Boolean(onConfront && ((cat === "contradicted" && claim.recheck?.status !== "verified") || cat === "gap"));
+							const canConfrontItem = Boolean(onConfront && review.status !== "pending" && ((cat === "contradicted" && claim.recheck?.status !== "verified") || cat === "gap"));
 							return (
 								<li
 									key={claim.id}
@@ -792,7 +793,7 @@ export function WerewolfReportDialog({
 					) : (
 						<span />
 					)}
-					<button type="button" className={onConfront && actionableCount > 0 ? "secondary-button" : "primary-button"} onClick={close}>
+					<button type="button" className={onConfront && fullConfrontPrompt && actionableCount > 0 ? "secondary-button" : "primary-button"} onClick={close}>
 						<Check size={13} />
 						<span>关闭</span>
 					</button>

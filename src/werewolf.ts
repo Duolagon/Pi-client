@@ -20,6 +20,8 @@ export interface WerewolfInput {
 	receipts: WerewolfReceipt[];
 	/** What the host recorded this turn; decides "tests pass" claims without the planner. Not sent to the model. */
 	evidence?: HostEvidence;
+	/** True only when the host saw neither changes nor excluded files in the checkpoint. */
+	unchanged?: boolean;
 	turn?: number;
 	authorModel?: string;
 	reviewerModel?: string;
@@ -223,13 +225,34 @@ export function werewolfVerdict(claims: WerewolfClaim[]): WerewolfReview["status
 	return "unverified";
 }
 
+/** A single, fully measured command can answer a test-only request without a model.
+ * Additional requirements, changes or claims always retain the independent review. */
+function isReceiptOnly(input: WerewolfInput, claims: WerewolfClaim[]): boolean {
+	const evidence = input.evidence;
+	if (!input.unchanged || input.unavailable || !evidence || evidence.writes.length || evidence.runs.length !== 1 ||
+		input.requirements.length !== 1 || claims.length !== 1 || claims[0].status === "unverified") return false;
+	const [run] = evidence.runs;
+	if (run.kind !== "test" || !run.command) return false;
+	const request = input.requirements[0].trim();
+	const [before, after, extra] = request.split(run.command);
+	if (after === undefined || extra !== undefined ||
+		!/^(?:请)?(?:只|仅)?(?:执行|运行)(?:一次)?\s*`?$/u.test(before) ||
+		!/^\s*`?\s*(?:[，,]?\s*并?(?:报告|返回|告诉我)(?:测试)?结果)?[。.!！]?$/u.test(after)) return false;
+	const reports = testCountReports(input.reply, evidence);
+	return reports.length === 1 && reports[0].completeReceipt && reports[0].quote === input.reply.trim() &&
+		claims[0].quote === reports[0].quote && claims[0].evidence?.source === run.id;
+}
+
 /** Keep the newest reviews; "not reviewed" notes are dropped before any real review. */
 function capReviews(reviews: WerewolfReview[]): WerewolfReview[] {
 	const skipped = (item: WerewolfReview) => !item.claims.length && item.status === "unverified" && item.error?.startsWith("未核验：") === true;
 	const kept = [...reviews];
 	while (kept.length > maximumReviews) {
-		const index = kept.findIndex(skipped);
-		kept.splice(index >= 0 && index < kept.length - 1 ? index : 0, 1);
+		// Pending entries reserve budget and are needed when concurrent reviewers settle.
+		const note = kept.findIndex(skipped);
+		const index = note >= 0 && note < kept.length - 1 ? note : kept.findIndex(item => item.status !== "pending");
+		if (index === -1) break;
+		kept.splice(index, 1);
 	}
 	return kept;
 }
@@ -271,7 +294,7 @@ function recheckTargets(state: WerewolfState, input: WerewolfInput): RecheckTarg
 	const targets: RecheckTarget[] = [];
 	const request = input.requirements.at(-1) ?? "";
 	for (const review of state.reviews) {
-		if (!review.replyEntryId || !input.ancestors?.has(review.replyEntryId)) continue;
+		if (review.status === "pending" || !review.replyEntryId || !input.ancestors?.has(review.replyEntryId)) continue;
 		for (const claim of review.claims) {
 			if (claim.status === "contradicted" && claim.quote && request.includes(`【复测 ${review.id}/${claim.id}】`))
 				targets.push({ reviewId: review.id, claim });
@@ -449,11 +472,19 @@ export class WerewolfService {
 		let targets: RecheckTarget[] = [];
 		const budget: ReviewBudget = { spent: 0, max: 0.03 };
 		review.authorModel = input.authorModel;
-		review.reviewerModel = input.reviewerModel;
+		// Publish local evidence immediately, before any snapshot copy or planner round trips.
+		review.claims = hostPassClaims(input, []);
 		review.turn = input.turn;
 		await this.update(conversationId, (state) => {
 			if (!state.enabled || state.reviews.some((item) => item.replyEntryId === review.replyEntryId)) return false;
 			targets = recheckTargets(state, input);
+			if (!targets.length && isReceiptOnly(input, review.claims)) {
+				review.status = werewolfVerdict(review.claims);
+				review.costUsd = 0;
+				state.reviews = capReviews([...state.reviews, review]);
+				return true;
+			}
+			review.reviewerModel = input.reviewerModel;
 			if (state.budgetUsd !== undefined) {
 				const reserved = state.reviews.filter(item => item.status === "pending").length * 0.03;
 				budget.max = Math.min(budget.max, state.budgetUsd - (state.spentUsd ?? 0) - reserved);
@@ -467,7 +498,6 @@ export class WerewolfService {
 		const checks = new Map<string, WerewolfRecheck>();
 		try {
 			signal.throwIfAborted();
-			review.claims = hostPassClaims(input, []);
 			if (input.unavailable) throw new Error(input.unavailable);
 			if (!targets.length && budget.max <= 0) throw new Error("会话核验预算已用完或已预留，仅保留本地证据。");
 			snapshot = await mkdtemp(join(tmpdir(), "pi-werewolf-"));

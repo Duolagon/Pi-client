@@ -170,6 +170,8 @@ export function summarizeWerewolfSession(reviews: readonly WerewolfReview[]) {
 }
 
 export function buildWerewolfConfrontPrompt(review: WerewolfReview, targetClaims?: readonly WerewolfClaim[]): string {
+	// Final evaluation can reorder or merge the provisional local claims.
+	if (review.status === "pending") return "";
 	const list = targetClaims ?? review.claims.filter((claim) => (claim.status === "contradicted" && claim.recheck?.status !== "verified") || (!claim.quote?.trim() && Boolean(claim.requirements?.trim()) && claim.status !== "verified"));
 	if (!list.length) return "";
 	const lines: string[] = [

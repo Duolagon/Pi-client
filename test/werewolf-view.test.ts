@@ -82,6 +82,9 @@ test("werewolf helpers format probe formulas, session summaries, and confront re
 	};
 	review.turn = 4;
 	review.authorModel = "local/writer";
+	const pending = { ...review, status: "pending" as const };
+	assert.equal(buildWerewolfConfrontPrompt(pending), "");
+	assert.equal(buildWerewolfConfrontPrompt(pending, [contradictedClaim]), "");
 	const prompt = buildWerewolfConfrontPrompt(review);
 	assert.match(prompt, /第 4 轮 · local\/writer/);
 	assert.match(prompt, /【复测 rev-1\/c1】/);
