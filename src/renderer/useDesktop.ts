@@ -297,6 +297,12 @@ export function useDesktop(api: DesktopAPI) {
 			appliedSequence.current = sequence;
 		}
 		if (turn) setSnapshot((previous) => previous?.active?.id === conversationId ? { ...previous, turn } : previous);
+		if (event.type === "goal_stopped") {
+			// A blocked continuation can stop before Pi emits any native lifecycle events.
+			setNotice(event.notice || event.goal.stopReason || "目标模式已停止。");
+			void refresh();
+			return;
+		}
 		if (event.type === "desktop_error") {
 			flushPendingHistory();
 			fail(event.message);

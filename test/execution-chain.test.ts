@@ -13,25 +13,29 @@ import { checkpointByEntry, checkpointSummary, checkpointTitle, completionCheckp
 import type { GitCheckpoint } from "../src/git-types.ts";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 
+function settlementFixture() {
+	const runtime = { conversationId: "c", liveTranscript: { tools: {} }, pendingUI: new Map(), transcriptRevision: 0 };
+	const outcomes: { aborted?: boolean; error?: string; handled?: boolean }[] = [];
+	const host = Object.assign(Object.create(DesktopService.prototype), {
+		options: {}, eventSequence: 0, store: { tasks: [] },
+		emit() {}, onConversationSettled() {}, syncTaskPendingApprovals() {}, turnSnapshot() {},
+		async finishRuntime(_runtime: unknown, outcome: typeof outcomes[number]) { outcomes.push(outcome); },
+	});
+	return { send: (event: unknown) => host.onEvent(runtime, event), outcomes };
+}
+
 test("successful retries clear the prior model error before host settlement and UI grading", async () => {
 	for (const success of [true, false]) {
-		const runtime = { conversationId: "c", liveTranscript: { tools: {} }, pendingUI: new Map(), transcriptRevision: 0 };
-		const outcomes: (string | undefined)[] = [];
-		const host = Object.assign(Object.create(DesktopService.prototype), {
-			options: {}, eventSequence: 0, store: { tasks: [] },
-			emit() {}, onConversationSettled() {}, syncTaskPendingApprovals() {}, turnSnapshot() {},
-			async finishRuntime(_runtime: unknown, _aborted: boolean, error?: string) { outcomes.push(error); },
-		});
+		const { send, outcomes } = settlementFixture();
 		const failed = fauxAssistantMessage("", { stopReason: "error", errorMessage: "503" });
 		const finished = fauxAssistantMessage("OK");
-		const send = (event: unknown) => host.onEvent(runtime, event);
 		send({ type: "message_end", message: failed });
 		send({ type: "auto_retry_start", attempt: 1 });
 		if (success) send({ type: "message_end", message: finished });
 		send({ type: "auto_retry_end", success, attempt: 1 });
 		send({ type: "agent_settled", aborted: false });
 		await Promise.resolve();
-		assert.deepEqual(outcomes, [success ? undefined : "503"]);
+		assert.deepEqual(outcomes, [{ aborted: false, error: success ? undefined : "503" }]);
 		const turn = success ? [failed, finished] : [failed];
 		assert.equal(scoreTurn(turn).signals.modelError, !success);
 		assert.equal(summarizeTurn(turn).error, success ? undefined : "503");
@@ -102,19 +106,15 @@ test("stats include independent reports once, skip pending/expired/foreign data 
 
 test("length-limited replies cannot complete a background task or goal, even after retry", async () => {
 	for (const retried of [false, true]) {
-		const runtime = { conversationId: "c", liveTranscript: { tools: {} }, pendingUI: new Map(), transcriptRevision: 0 };
-		const outcomes: (string | undefined)[] = [];
-		const host = Object.assign(Object.create(DesktopService.prototype), {
-			options: {}, eventSequence: 0, store: { tasks: [] },
-			emit() {}, onConversationSettled() {}, syncTaskPendingApprovals() {}, turnSnapshot() {},
-			async finishRuntime(_runtime: unknown, _aborted: boolean, error?: string) { outcomes.push(error); },
-		});
-		const send = (event: unknown) => host.onEvent(runtime, event);
+		const { send, outcomes } = settlementFixture();
 		if (retried) send({ type: "message_end", message: fauxAssistantMessage("", { stopReason: "error" }) });
 		send({ type: "message_end", message: fauxAssistantMessage("partial", { stopReason: "length" }) });
 		if (retried) send({ type: "auto_retry_end", success: true, attempt: 1 });
 		send({ type: "agent_settled", aborted: false });
 		await Promise.resolve();
-		assert.match(outcomes[0] ?? "", /输出上限/);
+		assert.equal(outcomes.length, 1);
+		assert.equal(outcomes[0].aborted, false);
+		assert.equal(outcomes[0].handled, undefined);
+		assert.match(outcomes[0].error ?? "", /输出上限/);
 	}
 });

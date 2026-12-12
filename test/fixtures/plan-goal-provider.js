@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { setTimeout as wait } from "node:timers/promises";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, fauxThinking, fauxToolCall, getCurrentTools } from "@earendil-works/pi-ai";
 
 const options = {
 	provider: "desktop-test",
@@ -12,8 +12,12 @@ const faux = fauxProvider(options);
 const tool = (name, args) => fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
 
 export default function planGoalFixture(pi) {
+	pi.on("input", (event) => {
+		if (event.text === "TASK_INTERCEPT" || (event.text.includes("GOAL_INTERCEPT") && event.text.includes("[目标模式自动继续")))
+			return { action: "handled" };
+	});
 	pi.on("before_agent_start", (event, ctx) => {
-		if (event.prompt === "GOAL_HISTORY_FIXTURE") {
+		if (event.prompt === "GOAL_HISTORY_FIXTURE" || event.prompt.includes("GOAL_PRIOR_COMPLETE")) {
 			ctx.sessionManager.appendUsage("fixture-history", options.provider, "desktop-test-1", {
 				input: 0, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 5,
 				cost: { input: 0, output: 1.5, cacheRead: 0, cacheWrite: 0, total: 1.5 },
@@ -58,7 +62,14 @@ export default function planGoalFixture(pi) {
 				response = results.length < steps.length ? tool(...steps[results.length]) : fauxAssistantMessage("PLAN_FIXTURE_COMPLETE");
 			} else if (text === "GOAL_HISTORY_FIXTURE") {
 				response = fauxAssistantMessage("Earlier output.");
-			} else if (text === "GOAL_CHILD_GATED") {
+			} else if (text.includes("GOAL_PRIOR_COMPLETE") || text === "GOAL_STANDALONE" ||
+				(text.includes("GOAL_TWO_ROUNDS") && text.includes("[目标模式自动继续"))) {
+				response = fauxAssistantMessage("Complete.\n<goal-achieved/>");
+			} else if (text.includes("GOAL_TRUNCATED")) {
+				response = fauxAssistantMessage("Truncated.\n<goal-achieved/>", { stopReason: "length" });
+			} else if (text.includes("GOAL_EMPTY_REPLY")) {
+				response = fauxAssistantMessage(fauxThinking("Not a final answer.\n<goal-achieved/>"));
+			} else if (text === "GOAL_CHILD_GATED" || text.includes("GOAL_WAIT_FOR_STOP")) {
 				response = async (_context, opts) => {
 					const end = Date.now() + 12000;
 					while (!existsSync(process.env.PI_TEST_GOAL_CHILD_GATE) && Date.now() < end && !opts?.signal?.aborted)

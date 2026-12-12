@@ -28,16 +28,16 @@ async function setup() {
 	return { fixture, service, options, gate, close: async () => { await service.close(); await fixture.cleanup(); } };
 }
 
-function settled(service: DesktopService, conversationId: string): Promise<DesktopEvent> {
+function settled(service: DesktopService, conversationId: string, remaining = 1, expected: "agent_settled" | "goal_stopped" = "agent_settled"): Promise<DesktopEvent> {
 	return new Promise((resolve, reject) => {
 		const unsubscribe = service.subscribe((event) => {
-			if (event.conversationId === conversationId && event.event.type === "agent_settled") {
+			if (event.conversationId === conversationId && event.event.type === expected && --remaining === 0) {
 				clearTimeout(timer);
 				unsubscribe();
 				resolve(event);
 			}
 		});
-		const timer = setTimeout(() => { unsubscribe(); reject(new Error("Expected agent settlement")); }, 12000);
+		const timer = setTimeout(() => { unsubscribe(); reject(new Error(`Expected ${expected}`)); }, 12000);
 	});
 }
 
@@ -107,6 +107,14 @@ test("Goal uses its own budget and waits for a background child before continuin
 		assert.equal(awaiting.active?.goal?.turnsUsed, 1);
 		assert.equal(awaiting.active?.goal?.active, true);
 		assert.equal((await service.listTasks())[0].status, "running");
+		// A separate user prompt may produce a marker while the goal waits. It has no claim to this iteration.
+		const unrelated = settled(service, id);
+		await service.command({ type: "prompt", message: "GOAL_STANDALONE" }, id);
+		await unrelated;
+		const stillWaiting = await service.snapshot();
+		assert.match(JSON.stringify(stillWaiting.messages.at(-1)), /<goal-achieved\/>/);
+		assert.equal(stillWaiting.active?.goal?.active, true);
+		assert.equal(stillWaiting.active?.goal?.turnsUsed, 1);
 		const finalTurn = settled(service, id);
 		await writeFile(data.gate, "");
 		await finalTurn;
@@ -116,6 +124,138 @@ test("Goal uses its own budget and waits for a background child before continuin
 	} finally {
 		await data.close();
 	}
+});
+
+test("Truncated and intercepted child turns cannot claim a previous result", { timeout: 30000 }, async () => {
+	const data = await setup();
+	try {
+		const { service } = data;
+		const parentConversationId = (await service.initialize()).active!.id;
+		const child = await service.startTask({ message: "GOAL_STANDALONE", isolation: "shared" }, {
+			parentConversationId, parentToolCallId: "child-check", subagentType: "Explore",
+			delegationDepth: 1, readOnly: true, runInBackground: false,
+		});
+		const afterTurn = async (turn: number) => {
+			for (let i = 0; i < 300; i++) {
+				const task = (await service.listTasks()).find(item => item.id === child.id)!;
+				if ((task.turn ?? 1) === turn && !["queued", "running", "waiting_for_input"].includes(task.status)) return task;
+				await wait(30);
+			}
+			throw new Error(`Timed out waiting for child turn ${turn}`);
+		};
+		const first = await afterTurn(1);
+		assert.equal(first.status, "completed");
+		assert.match(first.result?.text ?? "", /<goal-achieved\/>/);
+		await service.sendToTask({ taskId: child.id, message: "GOAL_EMPTY_REPLY", notifyParent: false });
+		const empty = await afterTurn(2);
+		assert.equal(empty.status, "failed");
+		assert.equal(empty.result?.text, "");
+		await service.sendToTask({ taskId: child.id, message: "GOAL_TRUNCATED", notifyParent: false });
+		const truncated = await afterTurn(3);
+		assert.equal(truncated.status, "failed");
+		assert.match(truncated.error ?? "", /输出上限/);
+		assert.match(truncated.result?.text ?? "", /Truncated/);
+		await service.sendToTask({ taskId: child.id, message: "TASK_INTERCEPT", notifyParent: false });
+		const blocked = await afterTurn(4);
+		assert.equal(blocked.status, "failed");
+		assert.match(blocked.error ?? "", /未发送/);
+		assert.equal(blocked.result, undefined);
+	} finally {
+		await data.close();
+	}
+});
+
+test("An exhausted session cannot reuse a previous goal's marker or consume turns without a request", { timeout: 30000 }, async () => {
+	const data = await setup();
+	try {
+		const { service } = data;
+		const id = (await service.initialize()).active!.id;
+		const completed = settled(service, id);
+		await service.startGoal(id, { objective: "GOAL_PRIOR_COMPLETE", maxTurns: 2 });
+		await completed;
+		const before = await service.snapshot();
+		assert.equal(before.active?.goal?.status, "achieved");
+		assert.ok((before.stats?.cost ?? 0) > 0.01);
+		await service.saveSettings({ permission: "ask", theme: "light", maxCostUsd: 0.01 });
+		const events: DesktopEvent["event"][] = [];
+		const off = service.subscribe(packet => { if (packet.conversationId === id) events.push(packet.event); });
+		const launch = await service.startGoal(id, { objective: "This new goal cannot run", maxTurns: 2 });
+		const after = await service.snapshot();
+		off();
+		assert.equal(events.some(e => e.type === "agent_start"), false);
+		assert.deepEqual(after.messages, before.messages);
+		assert.deepEqual(launch.active?.goal, after.active?.goal);
+		assert.equal(after.active?.goal?.status, "stopped");
+		assert.equal(after.active?.goal?.active, false);
+		assert.equal(after.active?.goal?.turnsUsed, 0);
+		assert.match(after.active?.goal?.stopReason ?? "", /未发送/);
+		assert.equal(events.filter(e => e.type === "goal_stopped").length, 1);
+		const persisted = JSON.parse(await readFile(join(data.options.dataDir, "desktop.json"), "utf8"));
+		assert.equal(persisted.conversations[0].goal.status, "stopped");
+		assert.equal(persisted.conversations[0].goal.turnsUsed, 0);
+	} finally { await data.close(); }
+});
+
+test("A handled continuation stops after one actual goal turn, even without a native settlement", { timeout: 25000 }, async () => {
+	const data = await setup();
+	try {
+		const { service } = data;
+		const id = (await service.initialize()).active!.id;
+		const events: DesktopEvent["event"][] = [];
+		const off = service.subscribe(packet => { if (packet.conversationId === id) events.push(packet.event); });
+		const stopped = settled(service, id, 1, "goal_stopped");
+		await service.startGoal(id, { objective: "GOAL_INTERCEPT", maxTurns: 4 });
+		await stopped;
+		const after = await service.snapshot();
+		off();
+		assert.equal(after.active?.goal?.status, "stopped");
+		assert.equal(after.active?.goal?.turnsUsed, 1);
+		assert.equal(events.filter(e => e.type === "agent_start").length, 1);
+		assert.equal(events.filter(e => e.type === "agent_settled").length, 1);
+		assert.equal(events.filter(e => e.type === "goal_stopped").length, 1);
+		assert.equal(after.state?.isStreaming, false);
+	} finally { await data.close(); }
+});
+
+test("A fresh, complete reply is required for goal completion, including after a successful multi-turn run", { timeout: 30000 }, async () => {
+	const data = await setup();
+	try {
+		const { service } = data;
+		const id = (await service.initialize()).active!.id;
+		const run = async (objective: string, turns = 1) => {
+			const complete = settled(service, id, turns);
+			await service.startGoal(id, { objective, maxTurns: 2 });
+			await complete;
+			const state = (await service.snapshot()).active!.goal!;
+			assert.equal(state.active, false);
+			return state;
+		};
+		const normal = await run("GOAL_TWO_ROUNDS", 2);
+		assert.equal(normal.status, "achieved");
+		assert.equal(normal.turnsUsed, 2);
+		const empty = await run("GOAL_EMPTY_REPLY");
+		assert.equal(empty.status, "stopped");
+		assert.equal(empty.turnsUsed, 0);
+		const truncated = await run("GOAL_TRUNCATED");
+		assert.equal(truncated.status, "stopped");
+		assert.match(truncated.stopReason ?? "", /输出上限/);
+	} finally { await data.close(); }
+});
+
+test("Stopping a live goal prevents its eventual settlement from overwriting the user's stop", { timeout: 25000 }, async () => {
+	const data = await setup();
+	try {
+		const { service } = data;
+		const id = (await service.initialize()).active!.id;
+		const completion = settled(service, id);
+		await service.startGoal(id, { objective: "GOAL_WAIT_FOR_STOP", maxTurns: 3 });
+		await service.stopGoal(id);
+		await completion;
+		const goal = (await service.snapshot()).active!.goal!;
+		assert.equal(goal.status, "stopped");
+		assert.equal(goal.turnsUsed, 0);
+		assert.match(goal.stopReason ?? "", /手动停止/);
+	} finally { await data.close(); }
 });
 
 test("Restart persists the stopped state of an interrupted goal", { timeout: 18000 }, async () => {

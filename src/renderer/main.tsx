@@ -1173,9 +1173,10 @@ function Desktop({ api }: { api: DesktopAPI }) {
 				const parsed = parseGoalCommand(argument);
 				if (parsed.action === "status") {
 					const g = snapshot.active?.goal;
+					const labels = { running: "进行中", stopped: "已停止", achieved: "已完成", max_turns: "已达轮数上限", max_cost: "已达费用上限" };
 					app.setNotice(
 						g
-							? `目标模式（${g.active ? "进行中" : g.status} · ${g.turnsUsed}/${g.maxTurns} 轮${g.maxCostUsd ? ` · 上限 $${g.maxCostUsd}` : ""}）：${g.objective}${g.stopReason ? `（${g.stopReason}）` : ""}`
+							? `目标模式（${labels[g.status]} · ${g.turnsUsed}/${g.maxTurns} 轮${g.maxCostUsd ? ` · 上限 $${g.maxCostUsd}` : ""}）：${g.objective}${g.stopReason ? `（${g.stopReason}）` : ""}`
 							: "用法：/goal [--max-turns 8] [--max-cost 2] <目标描述>；用 /goal stop 停止。",
 					);
 					return;
@@ -1195,7 +1196,8 @@ function Desktop({ api }: { api: DesktopAPI }) {
 						maxTurns: parsed.maxTurns,
 						maxCostUsd: parsed.maxCostUsd,
 					});
-					app.setNotice(`目标模式已启动（最多 ${parsed.maxTurns} 轮${parsed.maxCostUsd ? `，上限 $${parsed.maxCostUsd}` : ""}）。`);
+					if (next.active?.id === id && next.active.goal?.active)
+						app.setNotice(`目标模式已启动（最多 ${parsed.maxTurns} 轮${parsed.maxCostUsd ? `，上限 $${parsed.maxCostUsd}` : ""}）。`);
 					return next;
 				});
 			} catch (cause) {

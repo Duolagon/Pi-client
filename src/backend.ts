@@ -149,7 +149,10 @@ import { connectionMode, validateEndpoint } from "./model-connections.ts";
 import { providerModels, providerPresets } from "./provider-presets.ts";
 import { memoryLimit, memoryName, privateMemoryLabel, readProjectText } from "./project-memory.ts";
 import { LanguageService, buildWorkspaceOutline, formatCodeIntelligence, formatLspDiagnostics, isLspSupportedFile, type CodeIntelligenceOperation, type CodePosition } from "./language-service.ts";
-import { buildGoalInitialPrompt, DEFAULT_GOAL_MAX_TURNS, evaluateGoalContinuation, MAX_GOAL_TURNS, type GoalState } from "./goal-mode.ts";
+import {
+	buildGoalInitialPrompt, DEFAULT_GOAL_MAX_TURNS, evaluateGoalContinuation, goalTurn, MAX_GOAL_TURNS,
+	ownsGoalTurn, type GoalState, type GoalTurn,
+} from "./goal-mode.ts";
 import { planRelativePath } from "./plan-path.ts";
 import { buildLaunchShellCommand, launchConfigUrl, readLaunchConfigurations, validateLocalPreviewUrl } from "./launch-config.ts";
 import { DEFAULT_LOCAL_PREVIEW_URL, formatPreviewInspectSummary, type PreviewInspectInput, type PreviewInspectResult, type PreviewInteraction } from "./preview-check-types.ts";
@@ -401,9 +404,16 @@ interface SessionRuntime {
 interface WorkingTurn {
 	id: string;
 	active: boolean;
+	/** Undefined before dispatch, then the latest assistant text from this task run only. */
+	taskReply?: string;
+	goal?: GoalTurn;
 	stopRequested?: boolean;
 	stopOperation?: Promise<{ stoppedShells: string[]; foregroundStopped: boolean }>;
 }
+/** Input guards may finish a command before Pi starts a run. No assistant reply exists in that case. */
+type TurnOutcome =
+	| { handled: true; aborted?: never; error?: never }
+	| { handled?: false; aborted?: boolean; error?: string };
 /** One undelivered background result, rebuilt from the task record on every flush. */
 interface OutboxItem {
 	/** A completed turn already has a queued continuation. Deliver it without starting a separate acceptance turn. */
@@ -2386,7 +2396,7 @@ export class DesktopService {
 		conversationId: string,
 		input: { objective: string; maxTurns?: number; maxCostUsd?: number },
 	): Promise<Snapshot> {
-		const { goal, snapshot } = await this.serialize(async () => {
+		const goal = await this.serialize(async () => {
 			const conversation = this.conversation(conversationId);
 			const objective = input.objective.trim().slice(0, 4000);
 			if (!objective) throw new Error("目标描述不能为空。");
@@ -2420,20 +2430,19 @@ export class DesktopService {
 			};
 			conversation.goal = goal;
 			await this.persist();
-			return { goal, snapshot: await this.buildSnapshot() };
+			return goal;
 		});
 		// Kick off the first turn outside the serialize lock so normal prompt streaming runs cleanly.
 		try {
 			const current = this.conversation(conversationId).goal;
-			if (current?.active && current.startedAt === goal.startedAt)
-				await this.command({ type: "prompt", message: buildGoalInitialPrompt(goal) }, conversationId);
+			if (ownsGoalTurn(current, goal))
+				await this.sendGoalPrompt(conversationId, goal, buildGoalInitialPrompt(goal));
 		} catch (error) {
-			const conversation = this.conversation(conversationId);
-			if (conversation.goal?.startedAt === goal.startedAt && stopActiveGoal(conversation, error instanceof Error ? error.message : String(error)))
-				await this.persist();
+			await this.stopGoalTurn(conversationId, goal, error instanceof Error ? error.message : String(error));
 			throw error;
 		}
-		return snapshot;
+		// An intercepted input never emits agent_settled. Return its actual outcome to the caller.
+		return this.snapshot();
 	}
 
 	/** Stops an active /goal loop on a conversation and aborts any running turn. */
@@ -4005,7 +4014,14 @@ export class DesktopService {
 	}
 
 	command(command: Command, conversationId?: string, launch?: number, draft?: ComposerDraft): Promise<unknown> {
-		const result = this.executeCommand(command, conversationId, launch, draft);
+		return this.trackCommand(this.executeCommand(command, conversationId, launch, draft));
+	}
+
+	private sendGoalPrompt(id: string, goal: GoalState, message: string): Promise<unknown> {
+		return this.trackCommand(this.executeCommand({ type: "prompt", message }, id, undefined, undefined, goalTurn(goal)));
+	}
+
+	private trackCommand(result: Promise<unknown>): Promise<unknown> {
 		this.commands.add(result);
 		void result.then(
 			() => this.commands.delete(result),
@@ -4094,7 +4110,7 @@ export class DesktopService {
 		});
 	}
 
-	private async executeCommand(command: Command, conversationId?: string, launch?: number, draft?: ComposerDraft): Promise<unknown> {
+	private async executeCommand(command: Command, conversationId?: string, launch?: number, draft?: ComposerDraft, goal?: GoalTurn): Promise<unknown> {
 		await this.operation;
 		if (this.closed) throw new Error("桌面服务已关闭。");
 		const active = this.conversation(conversationId);
@@ -4188,7 +4204,7 @@ export class DesktopService {
 				return await agent.request<BashResult>(sandboxCmd);
 			} finally {
 				runtime.bashBusy = false;
-				runtime.settling = this.finishRuntime(runtime, false);
+				runtime.settling = this.finishRuntime(runtime, {});
 				await runtime.settling;
 				this.onConversationSettled(active.id);
 			}
@@ -4204,13 +4220,15 @@ export class DesktopService {
 		}
 		if (command.type === "prompt") {
 			if (runtime.workingTurn?.stopOperation) await runtime.workingTurn.stopOperation.catch(() => {});
+			if (goal && !ownsGoalTurn(this.conversation(active.id).goal, goal)) return { disposition: "handled" };
 			if (runtime.workingTurn?.active && runtime.workingTurn.stopRequested) throw new Error("本轮正在停止，请稍后重新发送。");
 			const alreadyRunning = runtime.busy || Boolean(runtime.state?.isStreaming);
+			if (goal && alreadyRunning) throw new Error("会话已启动其他任务，本轮目标未发送。");
 			if (!alreadyRunning) {
 				this.assertPathAvailable(active.project, active.id);
 				if (runtime.bashBusy) throw new Error("请先停止当前终端命令。");
 				runtime.busy = true;
-				runtime.workingTurn = { id: randomUUID(), active: true };
+				runtime.workingTurn = { id: randomUUID(), active: true, goal };
 				runtime.lastError = undefined;
 				if (runtime.state) runtime.state.isStreaming = true;
 			}
@@ -4251,14 +4269,14 @@ export class DesktopService {
 				if (this.closed || (launch !== undefined && this.launches.get(active.id) !== launch))
 					throw new Error("任务已取消。");
 				if (runtime.workingTurn?.stopRequested) throw new Error("本轮任务已停止。");
+				if (goal && !ownsGoalTurn(this.conversation(active.id).goal, goal)) throw new Error("目标已切换或停止。");
 				const result = await this.requestQueuedInput(runtime, agent, promptToSend, draft);
-				if (result.disposition === "handled") {
-					if (!alreadyRunning) {
-						runtime.busy = false;
-						if (runtime.workingTurn) runtime.workingTurn.active = false;
-						runtime.settling = this.finishRuntime(runtime, false);
-						await runtime.settling;
-					}
+				if (result.disposition === "handled" && !alreadyRunning) {
+					runtime.busy = false;
+					if (runtime.state) runtime.state.isStreaming = false;
+					if (runtime.workingTurn) runtime.workingTurn.active = false;
+					runtime.settling = this.finishRuntime(runtime, { handled: true });
+					await runtime.settling;
 				}
 				return result;
 			} catch (error) {
@@ -4266,7 +4284,7 @@ export class DesktopService {
 					runtime.busy = false;
 					if (runtime.workingTurn) runtime.workingTurn.active = false;
 					if (runtime.state) runtime.state.isStreaming = false;
-					runtime.settling = this.finishRuntime(runtime, false, error instanceof Error ? error.message : String(error));
+					runtime.settling = this.finishRuntime(runtime, { error: error instanceof Error ? error.message : String(error) });
 					await runtime.settling;
 				}
 				throw error;
@@ -7008,25 +7026,11 @@ export class DesktopService {
 		return this.buildSnapshot(task.conversationId);
 	}
 
-	/** Latest assistant text of an active child, read only from an already-running process. */
+	/** Never expose an earlier child turn while its continuation is queued or starting. */
 	private async peekTaskOutput(id: string): Promise<string | undefined> {
 		const runtime = this.runtimes.get(this.task(id).conversationId);
 		if (!runtime?.agent || runtime.engineStatus !== "ready" || runtime.stopping) return undefined;
-		const { messages } = await runtime.agent.request<{ messages: Message[] }>({ type: "get_messages" });
-		return finalAssistantText(messages);
-	}
-
-	/** Final assistant text from the live process, or from the saved transcript once it has exited. */
-	private async childFinalText(runtime: SessionRuntime): Promise<string | undefined> {
-		if (runtime.agent && runtime.engineStatus === "ready") {
-			const { messages } = await runtime.agent.request<{ messages: Message[] }>({ type: "get_messages" });
-			return finalAssistantText(messages);
-		}
-		const conversation = this.conversation(runtime.conversationId);
-		const sessionFile = conversation.sessionFile ?? runtime.state?.sessionFile;
-		if (!sessionFile || !this.historyAvailable) return undefined;
-		const { messages } = await this.history.inspect({ sessionFile, leafId: conversation.sessionLeafId });
-		return finalAssistantText(messages);
+		return runtime.workingTurn?.active ? runtime.workingTurn.taskReply : undefined;
 	}
 
 	/** Final assistant text read only from a conversation's saved transcript. */
@@ -7949,30 +7953,49 @@ export class DesktopService {
 			this.outbox(owner).some((item) => item.updatedAt >= goal.startedAt && !runtime.queuedNotifications?.has(item.key));
 	}
 
-	private async settleGoal(runtime: SessionRuntime, aborted: boolean, error?: string): Promise<void> {
+	/** A child can wake its parent without a prompt. Unrelated notifications must not settle a goal. */
+	private childWakeupGoal(owner: string, details: unknown): GoalTurn | undefined {
+		const goal = this.store.conversations.find(item => item.id === owner)?.goal;
+		if (!goal?.active || !goal.turnsUsed) return;
+		const id = (details as Partial<TaskNotificationDetails> | undefined)?.task_id;
+		if (typeof id !== "string") return;
+		const task = this.store.tasks.find(item => item.id === id) ??
+			(this.external.hasTask(id) ? this.external.snapshot(id) : undefined);
+		if (task?.parentConversationId === owner && task.createdAt >= goal.startedAt) return goalTurn(goal);
+	}
+
+	private async stopGoalTurn(id: string, turn: GoalTurn, reason: string, notice?: string): Promise<void> {
+		const conversation = this.store.conversations.find(item => item.id === id);
+		if (!conversation || !ownsGoalTurn(conversation.goal, turn)) return;
+		stopActiveGoal(conversation, reason);
+		const stopped = conversation.goal;
+		await this.persist();
+		if (conversation.goal === stopped)
+			this.emit({ conversationId: id, event: { type: "goal_stopped", goal: stopped, notice } });
+	}
+
+	private async settleGoal(runtime: SessionRuntime, turn: GoalTurn, { handled, aborted, error }: TurnOutcome): Promise<void> {
 		const conversation = this.store.conversations.find((item) => item.id === runtime.conversationId);
-		if (!conversation) return;
+		if (!conversation || !ownsGoalTurn(conversation.goal, turn)) return;
 		const goal = conversation.goal;
-		if (!goal?.active) return;
-		if (aborted || error || runtime.stopping || this.closed) {
-			stopActiveGoal(conversation, error ? `发生错误：${error}` : "目标模式已停止。");
-			await this.persist();
-			return;
-		}
-		const latestText = (await this.childFinalText(runtime).catch(() => "")) ?? "";
+		// Only finalized assistant text observed on this native run is admissible.
+		// History can end in another goal's completion marker, even after a valid empty reply.
+		if (handled)
+			return this.stopGoalTurn(conversation.id, turn, "本轮目标未发送到模型，已停止自动继续。请检查费用限制、余额或项目拦截规则。", turn.notice);
+		if (aborted || error || runtime.stopping || this.closed)
+			return this.stopGoalTurn(conversation.id, turn, error ? `发生错误：${error}` : "目标模式已停止。");
+		if (!turn.reply?.trim())
+			return this.stopGoalTurn(conversation.id, turn, "本轮没有收到完整的模型回复，已停止自动继续。");
 		const stats = goal.maxCostUsd !== undefined && runtime.agent && runtime.engineStatus === "ready"
 			? await runtime.agent.request<SessionStats>({ type: "get_session_stats" }).catch(() => undefined)
 			: undefined;
 		const live = this.store.conversations.find((item) => item.id === runtime.conversationId);
 		if (!live) return;
 		const current = live.goal;
-		if (!current?.active || current.startedAt !== goal.startedAt || this.closed || runtime.stopping) return;
-		if (current.maxCostUsd !== undefined && !Number.isFinite(stats?.cost)) {
-			stopActiveGoal(live, "无法读取本轮费用，已停止自动继续。");
-			await this.persist();
-			return;
-		}
-		const evaluation = evaluateGoalContinuation(current, latestText, finiteCount(stats?.cost));
+		if (!ownsGoalTurn(current, turn) || this.closed || runtime.stopping) return;
+		if (current.maxCostUsd !== undefined && !Number.isFinite(stats?.cost))
+			return this.stopGoalTurn(live.id, turn, "无法读取本轮费用，已停止自动继续。");
+		const evaluation = evaluateGoalContinuation(current, turn.reply, finiteCount(stats?.cost));
 		live.goal = evaluation.next;
 		await this.persist();
 		const nextPrompt = evaluation.continuePrompt;
@@ -7980,18 +8003,20 @@ export class DesktopService {
 		if (!evaluation.shouldContinue || !nextPrompt || this.goalWaitsForChildren(runtime, current)) return;
 		setImmediate(() => {
 			const owner = this.store.conversations.find((item) => item.id === runtime.conversationId);
-			if (this.closed || !owner?.goal?.active || owner.goal.startedAt !== current.startedAt ||
-				owner.goal.turnsUsed !== evaluation.next.turnsUsed || runtime.stopping || runtime.busy ||
+			if (this.closed || !owner || !ownsGoalTurn(owner.goal, evaluation.next) || runtime.stopping || runtime.busy ||
 				this.goalWaitsForChildren(runtime, current)) return;
-			void this.command({ type: "prompt", message: nextPrompt }, owner.id).catch((cause) => {
-				const latest = this.store.conversations.find((item) => item.id === owner.id);
-				if (latest?.goal?.startedAt === current.startedAt && stopActiveGoal(latest, cause instanceof Error ? cause.message : String(cause)))
-					void this.persist().catch(() => {});
-			});
+			void this.sendGoalPrompt(owner.id, evaluation.next, nextPrompt).catch((cause) =>
+				this.stopGoalTurn(owner.id, evaluation.next, cause instanceof Error ? cause.message : String(cause)).catch(() => {}));
 		});
 	}
 
-	private async finishRuntime(runtime: SessionRuntime, aborted: boolean, error?: string): Promise<void> {
+	private async finishRuntime(runtime: SessionRuntime, outcome: TurnOutcome): Promise<void> {
+		const { handled, aborted, error } = outcome;
+		// Consume once, before asynchronous checkpoint and accounting work. A shell command,
+		// duplicate settlement or later notification cannot reuse this run's goal result.
+		const turn = runtime.workingTurn;
+		const goal = turn?.goal;
+		if (turn) delete turn.goal;
 		this.clearTaskProgressTimer(runtime);
 		const runningTier = runtime.runningTier;
 		runtime.runningTier = undefined;
@@ -8032,7 +8057,7 @@ export class DesktopService {
 			}
 			await this.syncState(runtime).catch(() => {});
 			await this.saveSessionLeaf(runtime).catch(() => {});
-			if (sealedCheckpoint && !aborted && !error && runtime.workingTurn?.active === false)
+			if (sealedCheckpoint && !handled && !aborted && !error && runtime.workingTurn?.active === false)
 				await this.startWerewolfReview(runtime, sealedCheckpoint).catch((cause) =>
 					this.diagnostic("warn", "werewolf.capture.failed", runtime.conversationId, cause instanceof Error ? cause.message : String(cause)));
 			this.conversation(runtime.conversationId).updatedAt = Date.now();
@@ -8048,31 +8073,31 @@ export class DesktopService {
 				await this.recordRunStats(runtime, task).catch(() => {});
 				this.userBackgroundedTasks.delete(task.id);
 			}
-			if (task?.parentConversationId) {
-				// Record the result even when the process is already gone, so reading it later
-				// never needs to start the child again.
-				const text = await this.childFinalText(runtime).catch(() => undefined);
+			if (task?.parentConversationId && turn?.taskReply !== undefined && !handled) {
+				// This transcript may contain an inherited session and several older completed turns.
+				const text = turn.taskReply;
 				const progress = runtime.progress;
 				const readPaths = progress?.taskId === task.id && progress.turn === (task.turn ?? 1)
 					? [...progress.readPaths]
 					: [];
-				if (text !== undefined)
-					task.result = {
-						text: text.slice(0, MAX_AGENT_OUTPUT),
-						truncated: text.length > MAX_AGENT_OUTPUT,
-						...(readPaths.length ? { readPaths } : {}),
-						...(limitStop ? { partial: true } : {}),
-					};
-				else if (limitStop && task.result) task.result.partial = true;
+				task.result = {
+					text: text.slice(0, MAX_AGENT_OUTPUT),
+					truncated: text.length > MAX_AGENT_OUTPUT,
+					...(readPaths.length ? { readPaths } : {}),
+					...(limitStop ? { partial: true } : {}),
+				};
 			}
 			if (task && ["running", "waiting_for_input"].includes(task.status)) {
-				if (error) this.updateTask(task, "failed", error, "error");
+				if (handled) this.updateTask(task, "failed", "本轮任务未发送到模型。请检查费用限制、余额或项目拦截规则。", "error");
+				else if (error) this.updateTask(task, "failed", error, "error");
 				else if (aborted && !limitStop) this.updateTask(task, "cancelled", undefined, task.stopReason ?? "user_stop");
+				else if (!limitStop && turn?.taskReply !== undefined && !turn.taskReply.trim())
+					this.updateTask(task, "failed", "本轮任务没有收到模型回复正文。", "error");
 				else this.updateTask(task, "completed");
 			}
 			await this.persist();
-			if (!task?.parentConversationId) await this.settleGoal(runtime, aborted, error);
-			if (!runtime.stopping && !this.closed && !runtime.stopHookRanThisTurn) {
+			if (goal && !task?.parentConversationId) await this.settleGoal(runtime, goal, outcome);
+			if (!handled && !runtime.stopping && !this.closed && !runtime.stopHookRanThisTurn) {
 				if (task?.parentConversationId) {
 					const meta = await this.hookContextFor(runtime.conversationId);
 					await this.runStopOrSubagentStopHook({
@@ -8089,6 +8114,7 @@ export class DesktopService {
 			}
 		} catch (failure) {
 			const message = `无法完成 Git 恢复点：${failure instanceof Error ? failure.message : String(failure)}`;
+			if (goal) await this.stopGoalTurn(runtime.conversationId, goal, message).catch(() => {});
 			const task = this.store.tasks.find((item) => item.conversationId === runtime.conversationId);
 			if (task && task.status !== "cancelled" && task.status !== "interrupted")
 				this.updateTask(task, "failed", message, "error");
@@ -8169,7 +8195,7 @@ export class DesktopService {
 		}
 		runtime.shellEnv = undefined;
 		if (runtime.settling) await runtime.settling;
-		if (runtime.checkpointId) await this.finishRuntime(runtime, true);
+		if (runtime.checkpointId) await this.finishRuntime(runtime, { aborted: true });
 		if (runtime.turnTier) await this.setTurnTier(runtime, undefined).catch(() => {});
 		runtime.pendingUI.clear();
 		const stoppedTask = this.store.tasks.find((item) => item.conversationId === runtime.conversationId);
@@ -8929,6 +8955,7 @@ export class DesktopService {
 		if (event.type === "agent_start") {
 			runtime.busy = true;
 			runtime.outputTruncated = false;
+			if (runtime.workingTurn?.goal) runtime.workingTurn.goal.reply = undefined;
 			if (runtime.codingTierFile && !runtime.runningTier) {
 				// Notifications can start an agent turn without going through the composer.
 				runtime.runningTier = this.configuredTier(conversationId);
@@ -8936,6 +8963,7 @@ export class DesktopService {
 			}
 			if (!runtime.workingTurn?.active && !runtime.workingTurn?.stopOperation)
 				runtime.workingTurn = { id: randomUUID(), active: true };
+			if (task) runtime.workingTurn.taskReply = "";
 			runtime.stopHookRanThisTurn = false;
 			this.consumeQueuedNotifications(runtime);
 			if (runtime.state) runtime.state.isStreaming = true;
@@ -8977,6 +9005,21 @@ export class DesktopService {
 		if (event.type === "compaction_end" && event.result && !event.aborted) this.firePostCompact(conversationId, event.reason, event.result.summary);
 		// Results deferred while an idle parent compacted are sent once compaction ends.
 		if (event.type === "compaction_end" && !runtime.busy) void this.flushNotifications(conversationId, "auto");
+		const runningTurn = runtime.workingTurn;
+		if (runningTurn?.active && event.type === "message_end") {
+			const message = event.message;
+			if (!runningTurn.goal && message.role === "custom" && message.customType === TASK_NOTIFICATION_TYPE)
+				runningTurn.goal = this.childWakeupGoal(conversationId, message.details);
+			if ((runningTurn.goal || task) && (message.role === "user" || message.role === "assistant")) {
+				const text = message.role === "assistant" ? finalAssistantText([message]) : "";
+				const complete = message.role === "assistant" && message.stopReason === "stop";
+				if (runningTurn.goal) runningTurn.goal.reply = complete ? text : undefined;
+				// An abort or tool-only message may follow useful partial text in this same task.
+				if (task && (text || complete || message.role === "user")) runningTurn.taskReply = text;
+			}
+		}
+		if (runningTurn?.active && runningTurn.goal && event.type === "extension_ui_request" && event.method === "notify")
+			runningTurn.goal.notice = event.message;
 		if (event.type === "message_end" && event.message.role === "assistant") {
 			runtime.outputTruncated = event.message.stopReason === "length";
 			if (event.message.stopReason === "error")
@@ -9006,7 +9049,7 @@ export class DesktopService {
 			runtime.pendingUI.clear();
 			this.syncTaskPendingApprovals(runtime, task);
 			const error = runtime.outputTruncated ? "模型已达到输出上限，回复不完整。" : runtime.lastError;
-			runtime.settling = this.finishRuntime(runtime, event.aborted, error);
+			runtime.settling = this.finishRuntime(runtime, { aborted: event.aborted, error });
 			// Settlement is emitted after host cleanup; allocate its delivery sequence at that point.
 			const turn = this.turnSnapshot(runtime);
 			void runtime.settling.finally(() => {
@@ -9026,7 +9069,7 @@ export class DesktopService {
 			this.diagnostic("error", /^Pi 进程已退出/.test(event.message) ? "pi_process_exited" : "engine_error", conversationId, event.message);
 			runtime.pendingUI.clear();
 			this.syncTaskPendingApprovals(runtime, task);
-			runtime.settling = this.finishRuntime(runtime, false, event.message);
+			runtime.settling = this.finishRuntime(runtime, { error: event.message });
 		}
 		if (event.type === "session_info_changed") {
 			const conversation = this.conversation(conversationId);

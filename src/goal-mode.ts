@@ -19,6 +19,22 @@ export interface GoalState {
 	stopReason?: string;
 }
 
+/** A pending native run owns exactly one iteration of one goal. Never persist its reply. */
+export interface GoalTurn {
+	startedAt: number;
+	turnsUsed: number;
+	reply?: string;
+	notice?: string;
+}
+
+export function goalTurn(goal: GoalState): GoalTurn {
+	return { startedAt: goal.startedAt, turnsUsed: goal.turnsUsed };
+}
+
+export function ownsGoalTurn(goal: GoalState | undefined, turn: GoalTurn): goal is GoalState {
+	return !!goal?.active && goal.startedAt === turn.startedAt && goal.turnsUsed === turn.turnsUsed;
+}
+
 export const DEFAULT_GOAL_MAX_TURNS = 8;
 export const MAX_GOAL_TURNS = 50;
 export const GOAL_COMPLETE_MARKER = "<goal-achieved/>";

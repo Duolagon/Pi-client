@@ -765,6 +765,7 @@ export type DesktopEvent = {
 	event:
 		| JsonAgentSessionEvent
 		| RpcExtensionUIRequest
+		| { type: "goal_stopped"; goal: GoalState; notice?: string }
 		| { type: "desktop_error"; message: string }
 		| { type: "extension_error"; extensionPath: string; event: string; error: string };
 };
