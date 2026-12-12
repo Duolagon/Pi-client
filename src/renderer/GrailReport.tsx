@@ -106,7 +106,8 @@ export function GrailReportDialog({
 					<span className={`cc-grail-grade tone-${gradeTone(verdict.grade)}`}>{wording.grades[verdict.grade]}</span>
 					<small className="subtle-note">
 						第 {verdict.wish + 1} 个需求 · {new Date(verdict.finishedAt).toLocaleString()}
-						{verdict.model ? ` · 评审 ${verdict.model.provider}/${verdict.model.id}` : ""} · 花费 {formatCost(verdict.costUsd)}
+						{verdict.blindCharge && ` · 盲解 ${verdict.blindCharge.model}（${formatCost(verdict.blindCharge.usage.cost)}）`}
+						{verdict.model && (!verdict.blindCharge || verdict.steps.comparison) && ` · ${verdict.blindCharge ? "对照" : "评审"} ${verdict.model.provider}/${verdict.model.id}`} · 花费 {formatCost(verdict.costUsd)}
 					</small>
 				</div>
 				{previous && <p className="cc-grail-previous">{previous}</p>}

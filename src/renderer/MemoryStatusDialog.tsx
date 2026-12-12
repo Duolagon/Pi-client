@@ -417,7 +417,9 @@ export function MemoryStatusDialog({
 								>
 									<i className="conv" /> 对话消息 {conversationTokens !== null ? `(${conversationTokens.toLocaleString()} tok)` : "（待统计）"}
 								</span>
-								<span>缓存命中率：{report?.cacheHitPercent ?? 0}%</span>
+								<span title="缓存读取量占输入、缓存读取和缓存写入总量的比例">
+									会话累计缓存命中率 {report?.cacheHitPercent === undefined ? "暂无数据" : report.cacheHitPercent.toFixed(1) + "%"}
+								</span>
 							</div>
 						</div>
 

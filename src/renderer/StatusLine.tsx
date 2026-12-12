@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Archive, BarChart3, Layers } from "lucide-react";
 import type { Provider, ProviderBalanceResult, Snapshot } from "../shared.ts";
 import { sessionDollars, type SessionUsage } from "../session-usage.ts";
+import { cacheHitPercent, type ProviderMetrics } from "../provider-metrics.ts";
 import { SurfacePresence } from "./Presence.tsx";
 import { desktopProvider } from "./status-line-state.ts";
 
@@ -110,6 +111,60 @@ function ContextRing({ pct }: { pct: number }) {
 	);
 }
 
+const outcomes: Record<ProviderMetrics["outcome"], string> = {
+	stop: "完成", length: "输出截断", toolUse: "调用工具", aborted: "已取消", error: "失败", pending: "等待中", deferred: "已延后",
+};
+
+function latency(ms: number) {
+	return ms < 1000 ? ms + " 毫秒" : (ms / 1000).toFixed(1) + " 秒";
+}
+
+function RequestHistory({ samples }: { samples: ProviderMetrics[] }) {
+	const last = samples[0];
+	const rate = cacheHitPercent(last.tokens);
+	return (
+		<details className="cc-request-history">
+			<summary>
+				<span>最近请求</span>
+				<strong>{rate === undefined ? outcomes[last.outcome] : `缓存命中 ${rate.toFixed(1)}%`}</strong>
+			</summary>
+			<ol>
+				{samples.map((sample, index) => {
+					const tokens = sample.tokens;
+					const cached = cacheHitPercent(tokens);
+					return (
+						<li key={index}>
+							<div>
+								<strong>{index ? `前 ${index} 次` : "最近一次"} · {outcomes[sample.outcome]}</strong>
+								<span>{latency(sample.elapsedMs)}</span>
+							</div>
+							{sample.responseCount > 0 && <div className="cc-request-status">
+								HTTP {sample.responseCount > sample.statuses.length ? "… → " : ""}{sample.statuses.join(" → ")}
+							</div>}
+							{sample.firstDeltaMs !== undefined && <span>首段 {latency(sample.firstDeltaMs)} · </span>}
+							{tokens ? (
+								<span>输入 {(tokens.input + tokens.cacheRead + tokens.cacheWrite).toLocaleString()} · 输出 {tokens.output.toLocaleString()}
+									{cached !== undefined && ` · 缓存命中 ${cached.toFixed(1)}%`}</span>
+							) : <span>未收到用量</span>}
+							{sample.estimatedCostUsd !== undefined && <span> · 估算 {sessionDollars(sample.estimatedCostUsd)}</span>}
+							{sample.miss && <aside className="cc-request-miss">
+								约 {sample.miss.tokens.toLocaleString()} 个输入 Token 未复用
+								{sample.miss.extraUsd !== undefined && `，估计多花 ${sessionDollars(sample.miss.extraUsd)}`}
+								<div>
+									{sample.miss.modelChanged && "模型已切换 · "}
+									距上次请求 {latency(sample.miss.gapSeconds * 1000)}
+								</div>
+							</aside>}
+						</li>
+					);
+				})}
+			</ol>
+			<p>仅本次运行的当前对话，最多 8 条。首段含推理或工具参数。部分服务不返回 HTTP 状态。</p>
+			{samples.some(s => s.miss) && <p>未复用量按相邻请求的输入规模估算，可能包含提示词变化。费用差额已包含在请求估算中。</p>}
+		</details>
+	);
+}
+
 /** Compact status line: model, context usage ring, session cost, git branch, account balance & interactive Telemetry HUD. */
 export function StatusLine({
 	snapshot,
@@ -152,7 +207,7 @@ export function StatusLine({
 	}, [hudOpen]);
 
 	const stats = snapshot.stats;
-	const { btw, commit, delegated, cost: recordedCost, tokens, reviewCosts } = usage;
+	const { btw, commit, delegated, pendingTaskUsage, cost: recordedCost, tokens, reviewCosts } = usage;
 	const contextUsage = stats?.contextUsage;
 	const contextPct = contextUsage?.percent ?? undefined;
 	const contextPending = contextUsage?.tokens === null;
@@ -164,8 +219,9 @@ export function StatusLine({
 	const balance = balanceLabel(useProviderBalance(provider, balanceEnabled, running));
 	const modelName = model ? model.name || model.id : undefined;
 	const visibleModelName = hideModel ? undefined : modelName;
-	const showUsage = Boolean(contextPending || contextPct !== undefined || tokens.total > 0 || recordedCost > 0);
-	const interactive = Boolean(onOpenContext || onOpenStats || stats || tokens.total || balance || recordedCost > 0);
+	const showUsage = Boolean(contextPending || contextPct !== undefined || tokens.total > 0 || recordedCost > 0 ||
+		snapshot.reservedCostUsd || snapshot.recentRequests?.length);
+	const interactive = Boolean(onOpenContext || onOpenStats || stats || showUsage || balance);
 	const showIdleCtxRing = hideModel && !showUsage && Boolean(snapshot.active && interactive);
 	if (!visibleModelName && !showUsage && !gitBranch && !balance && !showIdleCtxRing) return null;
 
@@ -200,7 +256,7 @@ export function StatusLine({
 					</span>
 				)}
 				{recordedCost > 0 && (
-					<span className="cc-status-item" title="本会话已记录费用，含独立核验、鉴定、侧问和提交说明">
+					<span className="cc-status-item" title="会话估算费用，含子任务、独立核验、鉴定、侧问和提交说明">
 						{sessionDollars(recordedCost)}
 					</span>
 				)}
@@ -268,6 +324,13 @@ export function StatusLine({
 							<p className="cc-telemetry-balance">侧问 ${btw.toFixed(6)} · 提交说明 ${commit.toFixed(6)}</p>
 						)}
 						{delegated > 0 && <p className="cc-telemetry-balance">子会话独立请求 ${delegated.toFixed(6)}</p>}
+						{pendingTaskUsage && <p className="cc-telemetry-balance">
+							子任务待入账 {pendingTaskUsage.tokens.total.toLocaleString()} tokens · {sessionDollars(pendingTaskUsage.cost)}（已计入合计）
+						</p>}
+						{snapshot.reservedCostUsd !== undefined && <p className="cc-telemetry-balance">
+							并发预留 {sessionDollars(snapshot.reservedCostUsd)}（未计入合计）
+						</p>}
+						{snapshot.recentRequests?.length ? <RequestHistory key={snapshot.active?.id} samples={snapshot.recentRequests} /> : null}
 						{balance && <p className="cc-telemetry-balance">{balance.title.replace(/^账户余额（[^）]+）\n?/, "")}</p>}
 						{(onOpenContext || onOpenStats || (onCompact && canCompact)) && (
 							<div className="cc-telemetry-actions">

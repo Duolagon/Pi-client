@@ -24,6 +24,7 @@ import { SmoothCollapse } from "./SmoothCollapse.tsx";
 import { validateEndpoint } from "../model-connections.ts";
 import { parseForegroundMinutes } from "./settings-input.ts";
 import { MODEL_ROUTING_ROLES, type ModelRoutingRole } from "../agent-types.ts";
+import { reviewRoutes } from "../model-routing.ts";
 import { MultiProfileEditor } from "./MultiProfileEditor.tsx";
 import "./settings-dialog.css";
 
@@ -72,6 +73,7 @@ const searchFields: Record<Section, SearchField[]> = {
 		{ label: "实验性 Agent Teams 多成员协作" },
 	],
 	routing: [
+		{ label: "标准档智能模型路由", keywords: "自动分流 智能调度 盲解 虚拟模型" },
 		{ label: "备用模型", keywords: "fallback" },
 		{ label: "鉴定评审模型", keywords: "grail 圣杯鉴定 质量鉴定" },
 		{ label: "单次鉴定费用上限", keywords: "单次鉴定预算" },
@@ -228,6 +230,7 @@ export function SettingsDialog({
 	const [agentTeams, setAgentTeams] = useState<boolean>(settings.agentTeams === true);
 	const initialRouting = routingKeys(settings.modelRouting);
 	const [routing, setRouting] = useState<Record<ModelRoutingRole, string>>(initialRouting);
+	const [autoRoute, setAutoRoute] = useState(settings.autoRoute === true);
 	const initialFallback = settings.fallbackModel ? `${settings.fallbackModel.provider}/${settings.fallbackModel.id}` : "";
 	const [fallbackModel, setFallbackModel] = useState(initialFallback);
 	const initialGrailModel = settings.grailModel ? `${settings.grailModel.provider}/${settings.grailModel.id}` : "";
@@ -297,6 +300,13 @@ export function SettingsDialog({
 	// An independent judgement needs a reviewer other than the model that wrote the code.
 	const writer = sessionModel ?? settings.defaultModel;
 	const mainModelKey = writer ? `${writer.provider}/${writer.id}` : "";
+	const selectedRoutes: NonNullable<Settings["modelRouting"]> = {};
+	for (const role of MODEL_ROUTING_ROLES) {
+		const ref = parseRoutingKey(routing[role]);
+		if (ref) selectedRoutes[role] = ref;
+	}
+	const quality = reviewRoutes({ autoRoute, modelRouting: selectedRoutes, grailModel: parseRoutingKey(grailModel) }, models, writer);
+	const modelLabel = (ref?: { provider: string; id: string }) => ref ? `${ref.provider}/${ref.id}` : "会话模型";
 	const reachable = (value: string) => models.some((m) => `${m.provider}/${m.id}` === value);
 	// An empty choice, or one this session cannot reach, falls back to the session model.
 	const sameAsMain = (value: string, fallsBackWhenUnreachable = false) =>
@@ -326,7 +336,7 @@ export function SettingsDialog({
 			cronEnabled !== (settings.cronEnabled !== false) ||
 			agentTeams !== (settings.agentTeams === true) ||
 			disableAllHooks !== (settings.disableAllHooks === true),
-		routing: MODEL_ROUTING_ROLES.some((role) => routing[role] !== initialRouting[role]) ||
+		routing: autoRoute !== Boolean(settings.autoRoute) || MODEL_ROUTING_ROLES.some((role) => routing[role] !== initialRouting[role]) ||
 			fallbackModel !== initialFallback ||
 			grailModel !== initialGrailModel ||
 			grailCostText.trim() !== initialGrailCost ||
@@ -581,13 +591,9 @@ export function SettingsDialog({
 			};
 			if (MODEL_ROUTING_ROLES.some((role) => routing[role] !== initialRouting[role])) {
 				// The backend replaces the whole map, so an omitted role means "inherit".
-				const next: NonNullable<Settings["modelRouting"]> = {};
-				for (const role of MODEL_ROUTING_ROLES) {
-					const ref = parseRoutingKey(routing[role]);
-					if (ref) next[role] = ref;
-				}
-				update.modelRouting = next;
+				update.modelRouting = selectedRoutes;
 			}
+			if (autoRoute !== Boolean(settings.autoRoute)) update.autoRoute = autoRoute;
 			if (fallbackModel !== initialFallback) update.fallbackModel = parseRoutingKey(fallbackModel) ?? null;
 			if (grailModel !== initialGrailModel) update.grailModel = parseRoutingKey(grailModel) ?? null;
 			if (grailCostText.trim() !== initialGrailCost) update.grailMaxCost = grailCost;
@@ -1519,6 +1525,25 @@ export function SettingsDialog({
 							<p className="subtle-note">为模型过载、质量鉴定和不同的子 Agent 分别选择模型。</p>
 						</div>
 						<div className="field-label">
+							<label className="live-setting-toggle">
+								<input type="checkbox" aria-label="标准档智能模型路由" checked={autoRoute}
+									disabled={pending} onChange={event => setAutoRoute(event.target.checked)} />
+								<span>标准档智能模型路由</span>
+							</label>
+							<small>简短问答、方案设计和代码审查分别使用下方 Explore、Plan、Review 的模型。改代码和不确定的请求沿用主模型。工具续跑沿用本轮模型。</small>
+							{autoRoute && <>
+								<small>所选服务商会收到会话上下文。路由在本机判断，切换模型可能影响缓存。</small>
+								{!Object.values(routing).some(reachable) &&
+									<small className="field-warning">尚未选择可用的角色模型，请在下方选择至少一个。</small>}
+								<small>盲解用 Plan，对照优先用鉴定评审模型。狼人杀先核对本机证据，需要模型时优先用 Review，其次用 Plan。</small>
+								<small style={{ overflowWrap: "anywhere" }}>
+									盲解 · {modelLabel(quality.blind)}<br />
+									对照 · {modelLabel(quality.comparison)}<br />
+									狼人杀 · {modelLabel(quality.werewolf)}
+								</small>
+							</>}
+						</div>
+						<div className="field-label">
 							备用模型（主模型过载时仅接手当前回合）
 							<SelectPopover
 								ariaLabel="备用模型"
@@ -1551,7 +1576,7 @@ export function SettingsDialog({
 									value={grailModel}
 									disabled={pending}
 									options={[
-										{ value: "", label: "跟随当前会话" },
+										{ value: "", label: autoRoute ? "跟随 Review，未配置时使用会话模型" : "跟随当前会话" },
 										...(grailModel && !models.some((m) => `${m.provider}/${m.id}` === grailModel)
 											? [{ value: grailModel, label: `${grailModel}（当前不可用）` }]
 											: []),
@@ -1563,7 +1588,7 @@ export function SettingsDialog({
 									onChange={(val) => setGrailModel(val)}
 								/>
 								<small>建议选当前最强、且不同于写代码的模型。鉴定只在你主动发起时运行，结果不会发给写代码的 Agent。</small>
-								{sameAsMain(grailModel) && (
+								{sameAsMain(quality.comparison ? modelLabel(quality.comparison) : "") && (
 									<small className="field-warning" role="note">
 										{grailModel ? "评审模型与当前会话写代码的模型相同" : "当前跟随会话模型，评审和写代码会是同一个模型"}，同一模型容易认可自己的写法，鉴定的独立性会打折扣。
 									</small>
@@ -1630,9 +1655,9 @@ export function SettingsDialog({
 											onChange={(val) => setRouting((current) => ({ ...current, [role]: val }))}
 										/>
 										<small>{ROUTING_LABELS[role].hint}</small>
-										{role === "review" && sameAsMain(value, true) && (
+										{role === "review" && sameAsMain(quality.werewolf ? modelLabel(quality.werewolf) : "", true) && (
 											<small className="field-warning" role="note">
-												狼人核验也使用这里的模型。现在它和写代码的是同一个模型，核验更容易放过自己的错误说法。
+												当前核验与写代码使用同一个模型。可为 Review 选择其他模型，减少自我确认偏差。
 											</small>
 										)}
 									</div>
