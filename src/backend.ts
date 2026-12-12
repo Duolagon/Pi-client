@@ -6273,7 +6273,7 @@ export class DesktopService {
 	}
 
 	/** Validate one billed stage locally. A normal provider stop alone is not a successful judgement. */
-	private async grailStage<T extends { status: "ok" | "unavailable" }>(
+	private async grailStage<T extends { status: "ok" | "unavailable"; reason?: string }>(
 		conversationId: string, run: GrailRun, cwd: string, model: { provider: string; id: string },
 		prompt: string, parse: (output: string) => T,
 	): Promise<T> {
@@ -6285,10 +6285,12 @@ export class DesktopService {
 			await run.budget.refresh?.();
 			signal.throwIfAborted();
 			if (Date.now() >= run.deadline) throw new DOMException("鉴定超时。", "TimeoutError");
+			const prior = run.budget.spent;
 			const output = await this.grailModelRun(cwd, model, prompt, run.budget, run.deadline, signal, conversationId, "grail", traceId);
 			signal.throwIfAborted();
 			const result = parse(output);
 			if (result.status === "ok") outcome = "success";
+			else result.reason = `${result.reason ?? "无法解析评审结果。"} 模型正常结束（stop），本阶段已计费 $${(run.budget.spent - prior).toFixed(8)}，未自动重试。`;
 			return result;
 		} finally {
 			if (traceId) this.options.tracing?.finishRun(traceId, signal.reason?.name === "AbortError" ? "aborted" : signal.aborted ? "error" : outcome);
@@ -6437,7 +6439,7 @@ export class DesktopService {
 				if (result?.disposition === "handled") throw new Error(preflightNotice ?? "评审请求已在发送前停止。");
 			})(), completion]);
 			signal.throwIfAborted();
-			if (last?.stopReason === "length") throw new Error("评审回复达到输出上限，无法使用不完整的结果。");
+			if (last?.stopReason === "length") throw new Error("评审回复达到输出上限（length），无法使用不完整的结果。");
 			if (!last || last.stopReason !== "stop")
 				throw new Error(last?.errorMessage ?? preflightNotice ?? "评审模型没有返回有效回复。");
 			// A provider may split a JSON string into several visible text blocks.

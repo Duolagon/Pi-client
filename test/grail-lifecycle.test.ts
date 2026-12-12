@@ -200,6 +200,7 @@ test("a normal stop with malformed comparison JSON keeps its charge, fails the t
 	};
 	const result = await judge.grailStage(id, run, fixture.project, { provider: "local", id: "test" }, "local", raw => parseComparison(raw, []));
 	assert.equal(result.status, "unavailable");
+	assert.match(result.reason ?? "", /JSON 不完整.*stop.*0\.00100000.*未自动重试/);
 	assert.deepEqual(outcomes, ["error"]);
 	assert.equal(run.budget.spent, 0.001);
 	assert.equal(run.budget.usage?.messages, 1);

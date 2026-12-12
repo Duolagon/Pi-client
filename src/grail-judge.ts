@@ -407,7 +407,7 @@ export async function runObjectiveChecks(options: {
 	return finish("pass");
 }
 
-type ReviewDocument = { value: Record<string, unknown>; reason?: never } | { value?: never; reason: string };
+type ReviewDocument = { value: Record<string, unknown>; reason?: never } | { value?: never; reason: string; incomplete?: true };
 
 /** Read complete top-level documents once. A nested example or a partial response cannot stand in for a verdict. */
 function reviewDocument(source: string, stage: string, fields: readonly string[]): ReviewDocument {
@@ -446,7 +446,7 @@ function reviewDocument(source: string, stage: string, fields: readonly string[]
 			candidate = object;
 		}
 	}
-	if (depth) return { reason: `${stage}的 JSON 不完整。` };
+	if (depth) return { reason: `${stage}的 JSON 不完整。`, incomplete: true };
 	if (candidate) return { value: candidate };
 	if (hasObject) return { reason: fields.length === 1
 		? `${stage}的 JSON 缺少 ${fields[0]} 字段。`
@@ -467,7 +467,7 @@ export function buildBlindPrompt(requirement: string[]): string {
 	return [
 		"【圣杯盲解】你是独立的资深评审。下面是用户对一个代码任务的全部要求（含中途补充和纠正，以最终要求为准）。",
 		"你只能用只读工具查看当前目录下的仓库，不能修改任何文件。仓库可能已经包含别人对这个任务的改动，请自己判断问题的根因，给出你认为最好的解法要点。",
-		"最终回复只输出一个 JSON 对象。不要输出分析过程、示例或代码围栏。files、hardSpots、tests 都是字符串数组。",
+		"最终回复只输出一个 JSON 对象。不要输出分析过程、示例或代码围栏。每项简短作答，files、hardSpots、tests 都是字符串数组，各列至多 8 条。请检查引号转义和末尾闭合的 ] 与 }。",
 		'{"rootCause":"根因在哪里","cutPoint":"该在哪一处下刀","files":["大致要改的文件"],"sizeEstimate":"大致代码量","hardSpots":["难点：并发、边界、失败路径等"],"tests":["需要的测试"]}',
 		'如果给不出像样的解法，输出 {"unable":"原因"}。',
 		"",
@@ -485,8 +485,19 @@ function texts(value: unknown): string[] | undefined {
 }
 
 export function parseBlindSolution(output: string): GrailBlindResult {
-	const { value, reason } = reviewDocument(output, "盲解", ["rootCause", "cutPoint", "files", "sizeEstimate", "hardSpots", "tests", "unable"]);
-	if (!value) return { status: "unavailable", reason };
+	const fields = ["rootCause", "cutPoint", "files", "sizeEstimate", "hardSpots", "tests", "unable"];
+	const document = reviewDocument(output, "盲解", fields);
+	let value = document.value;
+	// Only a bare, otherwise complete blind response can lose its final outer brace.
+	// Never synthesize missing content, repair verdicts or accept truncated arrays/strings.
+	if (!document.value && document.incomplete && output.trimStart().startsWith("{")) {
+		try {
+			const restored = JSON.parse(output.trimEnd() + "}");
+			if (Object.keys(restored).length === fields.length - 1 && !Object.hasOwn(restored, "unable") &&
+				Object.keys(restored).every(key => fields.includes(key))) value = restored;
+		} catch { /* preserve the original parse failure */ }
+	}
+	if (!value) return { status: "unavailable", reason: document.reason };
 	if (text(value.unable)) return { status: "unavailable", reason: `评审给不出盲解：${text(value.unable)}` };
 	const solution: Partial<GrailBlindSolution> = {
 		rootCause: text(value.rootCause),

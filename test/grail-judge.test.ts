@@ -268,6 +268,10 @@ test("review parsing selects one complete stage document without trusting exampl
 		assert.equal(parseComparison(invalid, lines).status, "unavailable");
 	const solution = { rootCause: "r", cutPoint: "c", files: ["a.ts"], sizeEstimate: "1", hardSpots: [], tests: ["verify"] };
 	assert.deepEqual(parseBlindSolution('{}\n' + fenced(JSON.stringify(solution))), { status: "ok", solution });
+	const json = JSON.stringify(solution);
+	assert.deepEqual(parseBlindSolution(json.slice(0, -1)), { status: "ok", solution });
+	for (const partial of [json.slice(0, -2), json.slice(0, -4), json + json.slice(0, -1), '{"example":' + json])
+		assert.equal(parseBlindSolution(partial).status, "unavailable");
 	assert.equal(parseBlindSolution(JSON.stringify({ ...solution, tests: [false] })).status, "unavailable");
 });
 
