@@ -108,6 +108,7 @@ const env = {
 	SHELL: process.platform === "darwin" ? shellFixture : process.env.SHELL,
 	PI_DESKTOP_FIXTURE_SHELL: process.env.SHELL || "/bin/sh",
 	ELECTRON_RUN_AS_NODE: undefined,
+	HOME: root,
 	PI_CODING_AGENT_DIR: agentDir,
 	PI_DESKTOP_DATA_DIR: join(root, "desktop"),
 	PI_DESKTOP_WORKSPACE: project,
@@ -179,7 +180,21 @@ async function verifyClient() {
 				`Chat edges should align for ${card}: ${JSON.stringify(boxes)}`);
 		}
 	};
+	const screenshots = join(repo, "docs/screenshots");
+	const captureClient = async (theme) => {
+		await page.mouse.move(4, 88);
+		await page.waitForFunction(() => !document.documentElement.dataset.resizing &&
+			!document.querySelector(".cc-flash, .cc-exit-ghost-layer"));
+		await page.evaluate(() => document.fonts.ready.then(() => true));
+		await page.screenshot({ path: join(screenshots, `client-${theme}.png`), scale: "css", animations: "disabled" });
+	};
 	await ready();
+	if (capture) {
+		await mkdir(screenshots, { recursive: true });
+		await page.locator(".cc-starter-card").first().waitFor();
+		await page.locator(".pi-workspace-context code").waitFor();
+		await captureClient("welcome");
+	}
 	assert.ok((await snapshot()).models.length >= 2);
 	const installCodexFixture = async () => {
 		const binary = join(root, "codex-fixture");
@@ -405,21 +420,40 @@ async function verifyClient() {
 	await modelControl.press("Enter");
 	const modelOptions = page.getByRole("listbox", { name: "选择模型 选项", exact: true });
 	await modelOptions.waitFor();
-	await modelControl.press("ArrowDown");
+	const searchModels = page.getByRole("searchbox", { name: "筛选 选择模型", exact: true });
+	await searchModels.waitFor();
+	assert.equal(await searchModels.evaluate((node) => node === document.activeElement), true);
+	assert.equal(await searchModels.getAttribute("aria-controls"), await modelOptions.getAttribute("id"));
+	await page.keyboard.press("End");
+	assert.equal(await searchModels.getAttribute("aria-activedescendant"), await modelOptions.getByRole("option").last().getAttribute("id"));
+	assert.ok(await modelOptions.evaluate((node) => node.scrollTop > 0));
+	await page.keyboard.insertText("无此演示名称");
+	assert.equal(await modelOptions.getByRole("option").count(), 0);
+	await page.getByRole("button", { name: "清空筛选", exact: true }).click();
+	assert.equal(await searchModels.evaluate((node) => node === document.activeElement), true);
+	await page.keyboard.insertText("长列表 13");
+	assert.equal(await modelOptions.getByRole("option").count(), 1);
+	await page.keyboard.press("Shift+Tab");
+	await modelOptions.waitFor({ state: "hidden" });
+	assert.equal(await page.getByRole("button", { name: "添加附件", exact: true }).evaluate((node) => node === document.activeElement), true);
+	await modelControl.press("Enter");
+	await searchModels.waitFor();
+	assert.equal(await searchModels.inputValue(), "");
+	await page.keyboard.press("ArrowDown");
 	const alternateModel = modelOptions.getByRole("option", { name: "本地演示模型 · 备用", exact: true });
 	assert.equal(await modelControl.getAttribute("aria-activedescendant"), await alternateModel.getAttribute("id"));
-	await modelControl.press("Escape");
+	await page.keyboard.press("Escape");
 	await modelOptions.waitFor({ state: "hidden" });
 	assert.equal((await snapshot()).state?.model?.id, "desktop-demo-1");
 	assert.equal(await modelControl.evaluate((node) => node === document.activeElement), true);
 	await modelControl.press("Enter");
 	await modelOptions.waitFor();
-	await modelControl.press("Tab");
+	await page.keyboard.press("Tab");
 	await modelOptions.waitFor({ state: "hidden" });
 	assert.equal(await selectControl("思考强度").evaluate((node) => node === document.activeElement), true);
 	await modelControl.press("Enter");
-	await modelControl.press("ArrowDown");
-	await modelControl.press("Enter");
+	await page.keyboard.press("ArrowDown");
+	await page.keyboard.press("Enter");
 	await until(
 		async () =>
 			(await snapshot()).state?.model?.id === "desktop-demo-2" &&
@@ -510,6 +544,24 @@ async function verifyClient() {
 	await idle();
 	await assert.rejects(access(join(project, "denied.txt")));
 	checks.push("real tool approval refusal");
+
+	await submit("单文件恢复验证");
+	await page.getByRole("region", { name: "允许写入文件？", exact: true }).waitFor();
+	await page.getByRole("button", { name: "仅本次允许", exact: true }).click();
+	await page.getByText("已写入回滚样例。", { exact: true }).waitFor();
+	await idle();
+	const restoreCard = page.getByRole("region", { name: "本轮结果" });
+	await restoreCard.getByRole("button", { name: "查看回滚选项" }).click();
+	await page.getByRole("button", { name: "全部恢复到此检查点" }).click();
+	await page.locator(".cc-rewind-confirm").getByText("restore-example.txt", { exact: true }).waitFor();
+	await page.getByRole("button", { name: "确认恢复 1 个文件" }).click();
+	await until(async () => !(await access(join(project, "restore-example.txt")).then(() => true, () => false)), "fixture file restored");
+	await page.getByRole("button", { name: "关闭对话框", exact: true }).click();
+	await restoreCard.getByRole("button", { name: "查看恢复记录" }).waitFor();
+	assert.equal(await restoreCard.getByRole("button", { name: "审查本轮改动" }).count(), 0);
+	await page.locator(".cc-turn-meta").last().locator('span[title*="本轮主任务 2 次"]').waitFor();
+	checks.push("restored checkpoint keeps history, drops stale review action and totals both model steps");
+
 	await submit("停止生成验证");
 	await page.waitForFunction(() =>
 		document.querySelector(".cl-transcript")?.textContent.includes("流式恢复验证：正在检查"),
@@ -543,7 +595,34 @@ async function verifyClient() {
 	};
 	await appWindow.evaluate(win => win.setSize(780, 620));
 	await page.waitForFunction(() => innerWidth === 780 && innerHeight === 620);
-	await page.locator(".cc-starter-card").first().waitFor();
+	const starter = page.locator(".cc-starter-card").first();
+	await starter.waitFor();
+	const inputY = (await input.boundingBox()).y;
+	const themeIcon = page.getByRole("button", { name: "切换主题", exact: true }).locator("svg");
+	assert.ok(await themeIcon.isVisible(), "theme control must have an icon in a narrow header");
+	const attachBox = await page.getByRole("button", { name: "添加附件", exact: true }).boundingBox();
+	const sendBox = await page.getByRole("button", { name: "发送任务", exact: true }).boundingBox();
+	assert.ok(Math.abs(attachBox.y - sendBox.y) < 6, "attachment and send actions share a row at minimum window width");
+	await starter.click();
+	assert.match(await input.inputValue(), /梳理当前项目/);
+	assert.ok(await input.evaluate(el => el === document.activeElement));
+	assert.ok(Math.abs((await input.boundingBox()).y - inputY) <= 1, "the editor stays put while drafting");
+	await input.fill("请检查原有说明");
+	await input.evaluate(el => el.setSelectionRange(3, 3));
+	await page.getByRole("button", { name: /@ 引用文件/ }).click();
+	const referenceMenu = page.getByRole("listbox", { name: "引用项目文件", exact: true });
+	await referenceMenu.waitFor();
+	assert.equal(await input.inputValue(), "请检查 @ 原有说明");
+	await input.press("Escape");
+	await referenceMenu.waitFor({ state: "hidden" });
+	await input.fill("");
+	await page.getByRole("button", { name: /快捷指令/ }).click();
+	const slashMenu = page.getByRole("listbox", { name: "斜杠命令", exact: true });
+	await slashMenu.waitFor();
+	assert.ok((await slashMenu.boundingBox()).y >= (await page.locator(".cl-top").boundingBox()).height);
+	await input.press("Escape");
+	await input.fill("");
+	checks.push("minimum window header, stable editable starters, inline references and bounded slash commands");
 	await page.getByRole("button", { name: "更多工具", exact: true }).click();
 	await until(() => page.evaluate(() => {
 		const items = [...document.querySelectorAll(".cc-more-item:not([disabled])")];
@@ -666,9 +745,7 @@ async function verifyClient() {
 	await appWindow.dispose();
 	checks.push("macOS window control clearance, aligned chat surfaces and responsive review at 1100px and 800px");
 	if (capture) {
-		const screenshots = join(repo, "docs/screenshots");
-		await mkdir(screenshots, { recursive: true });
-		await page.screenshot({ path: join(screenshots, "client-light.png"), scale: "css" });
+		await captureClient("light");
 		await page.getByRole("button", { name: "设置", exact: true }).click();
 		await page.getByText("权限与外观", { exact: true }).click();
 		await selectValue(selectControl("外观"), "dark");
@@ -677,12 +754,12 @@ async function verifyClient() {
 		await page.getByRole("button", { name: "代码修改", exact: true }).click();
 		await page.locator(".changed-file-list button").filter({ hasText: "greeting.mjs" }).click();
 		await page.locator(".live-diff").filter({ hasText: "你好" }).waitFor();
-		await page.screenshot({ path: join(screenshots, "client-dark.png"), scale: "css" });
+		await captureClient("dark");
 		await page.getByRole("button", { name: "关闭工作区面板", exact: true }).click();
 		await page.getByRole("button", { name: "切换主题", exact: true }).click();
 		await page.waitForFunction(() => document.documentElement.dataset.theme === "grail");
 		await page.locator(".grail-magic-backdrop").waitFor();
-		await page.screenshot({ path: join(screenshots, "client-grail.png"), scale: "css" });
+		await captureClient("grail");
 		await page.getByRole("button", { name: "切换主题", exact: true }).click();
 		await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
 	} else {
@@ -705,6 +782,24 @@ async function verifyClient() {
 	checks.push("legacy shell command panel");
 	await page.getByRole("button", { name: "设置", exact: true }).click();
 	const providerSelection = selectControl("模型服务商");
+	{
+		const list = await selectListbox(providerSelection);
+		await list.waitFor();
+		assert.ok(await list.evaluate((node) => Boolean(node.closest("dialog[open]"))));
+		await page.keyboard.press("Escape");
+		await list.waitFor({ state: "hidden" });
+		assert.equal(await providerSelection.evaluate((node) => node === document.activeElement), true);
+		await providerSelection.click();
+		await list.waitFor();
+		await page.mouse.click(4, 120);
+		await list.waitFor({ state: "hidden" });
+		assert.ok(await providerSelection.isVisible(), "a backdrop click dismisses only the top layer");
+		await page.keyboard.press("Escape");
+		await providerSelection.waitFor({ state: "hidden" });
+		const settingsOpener = page.getByRole("button", { name: "设置", exact: true });
+		await until(() => settingsOpener.evaluate((node) => node === document.activeElement), "return focus to the settings opener");
+		await settingsOpener.click();
+	}
 	await selectValue(providerSelection, "deepseek");
 	const defaultModelControl = selectControl("默认模型");
 	const defaultModelOptions = await selectListbox(defaultModelControl);
@@ -1154,7 +1249,10 @@ async function verifyClient() {
 
 	await openMore("命令面板");
 	await page.getByRole("dialog", { name: "命令面板 (⌘P)", exact: true }).waitFor();
-	await page.getByRole("combobox", { name: "搜索客户端命令", exact: true }).fill("AGENTS.md");
+	const commandsInput = page.getByRole("combobox", { name: "搜索客户端命令", exact: true });
+	await commandsInput.fill("cmd+j");
+	await page.locator(".search-results button").filter({ hasText: "终端" }).waitFor();
+	await commandsInput.fill("AGENTS.md");
 	await page.locator(".search-results button").filter({ hasText: "/memory" }).waitFor();
 	await page.getByRole("button", { name: "关闭对话框", exact: true }).click();
 
@@ -2222,7 +2320,12 @@ async function verifyClient() {
 
 	await newChat();
 	await page.evaluate(() => window.pi.saveSettings({ permission: "ask", theme: "light", editor: "vscode" }));
+	const switchesToAuto = permissionOf(await snapshot()) !== "auto";
 	await setPermissionMode("auto");
+	if (switchesToAuto) {
+		const toast = page.getByRole("status").filter({ hasText: "已切换为全部放行" });
+		assert.equal(await toast.evaluate(el => getComputedStyle(el).pointerEvents), "none");
+	}
 	await submit("验证独立 Worktree 的编辑器定位");
 	const worktreeRow = page.locator(".cc-subagent-row").filter({ hasText: "独立 Worktree 定位" });
 	await worktreeRow.waitFor();
@@ -2531,7 +2634,7 @@ async function verifyClient() {
 
 	assert.deepEqual(pageErrors, []);
 	if (capture)
-		for (const name of ["client-light.png", "client-dark.png"])
+		for (const name of ["client-welcome.png", "client-light.png", "client-dark.png", "client-grail.png"])
 			assert.ok((await stat(join(repo, "docs/screenshots", name))).size < 1024 * 1024);
 	console.log(JSON.stringify({ passed: checks, screenshots: capture ? "docs/screenshots" : undefined, contestScreenshots, workspaceScreenshots }, null, 2));
 	if (process.argv.includes("--inspect") && process.stdin.isTTY) {

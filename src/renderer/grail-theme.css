@@ -284,20 +284,7 @@
 	font-weight: 600;
 }
 
-:root[data-theme="grail"] .cc-empty-workspace,
-:root[data-theme="grail"] .cc-starter-chip {
-	background: rgba(17, 24, 44, 0.82);
-	border-color: rgba(160, 175, 255, 0.22);
-	backdrop-filter: blur(8px);
-}
-
-:root[data-theme="grail"] .cc-starter-chip:hover {
-	border-color: rgba(242, 201, 107, 0.65);
-	box-shadow: 0 0 18px rgba(242, 201, 107, 0.16);
-	color: #fff6d6;
-}
-
-:root[data-theme="grail"] .cc-empty-cta {
+:root[data-theme="grail"] .cc-empty-cta.primary-button {
 	background: linear-gradient(135deg, #f2c96b 0%, #e0a94a 100%);
 	color: #140f04;
 	font-weight: 600;
@@ -431,12 +418,6 @@
 :root[data-theme="grail"] .tok-number { color: #fbbf24; }
 :root[data-theme="grail"] .tok-type { color: #8ea2ff; }
 :root[data-theme="grail"] .tok-comment { color: #64748b; }
-
-@media (max-width: 1000px) {
-	.cc-theme-pill > span {
-		display: none;
-	}
-}
 
 /* ── Per-turn quality badge: neutral colours, no gold and no reveal animation. ── */
 :root[data-theme="grail"] .cc-omen-problem {

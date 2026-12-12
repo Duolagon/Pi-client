@@ -982,20 +982,6 @@
 	padding: 64px 28px 40px;
 	text-align: center;
 }
-.cl-empty-emblem {
-	width: 52px;
-	height: 52px;
-	border-radius: var(--r-lg);
-	background: var(--cl-clay-soft);
-	border: 1px solid color-mix(in srgb, var(--cl-clay) 24%, var(--cl-line));
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-}
-.cl-empty .pi-mark {
-	font-size: 30px;
-	line-height: 1;
-}
 .cl-empty h1 {
 	font-family: "Iowan Old Style", "Georgia", "Songti SC", "PingFang SC", serif;
 	font-size: var(--fs-2xl);
@@ -1057,33 +1043,6 @@
 }
 .cc-empty-ws-btn:hover {
 	background: var(--cl-hover);
-}
-.cc-starter-chips {
-	display: flex;
-	flex-wrap: wrap;
-	justify-content: center;
-	gap: 8px;
-	max-width: 560px;
-}
-.cc-starter-chip {
-	display: inline-flex;
-	align-items: center;
-	gap: 8px;
-	padding: 8px 12px;
-	border-radius: var(--r-md);
-	background: var(--cl-surface);
-	border: 1px solid var(--cl-line);
-	color: var(--cl-2);
-	font-size: var(--fs-md);
-	box-shadow: var(--elev-1);
-}
-.cc-starter-chip svg {
-	color: var(--cl-clay);
-}
-.cc-starter-chip:hover {
-	border-color: color-mix(in srgb, var(--cl-clay) 45%, var(--cl-line));
-	color: var(--cl-text);
-	background: var(--cl-surface);
 }
 .cl-empty-path {
 	font-size: var(--fs-sm);
@@ -1910,6 +1869,7 @@
 	line-height: var(--lh-body);
 	min-height: 56px;
 	max-height: 200px;
+	/* Reflow with pane width and native undo/redo, even when the draft is unchanged. */
 	field-sizing: content;
 	padding: 0 2px;
 }
@@ -4533,17 +4493,18 @@ button:disabled,
 	box-shadow: 0 0 0 2px var(--cl-bg);
 }
 
-/* Transient confirmation toast, above the composer. */
+/* A confirmation is passive. Never cover a subagent row or intercept clicks. */
 .cc-flash {
-	position: fixed;
-	left: 50%;
-	bottom: 196px;
-	z-index: 60;
-	transform: translateX(-50%);
+	position: absolute;
+	inset: 64px 0 auto;
+	margin-inline: auto;
+	width: fit-content;
+	pointer-events: none;
+	z-index: 30;
 	display: inline-flex;
 	align-items: center;
 	gap: 8px;
-	max-width: min(520px, calc(100vw - 48px));
+	max-width: min(520px, calc(100% - 32px));
 	height: 34px;
 	padding: 0 14px;
 	border-radius: var(--r-pill);
@@ -4553,7 +4514,6 @@ button:disabled,
 	color: var(--cl-text);
 	font-size: var(--fs-sm);
 	white-space: nowrap;
-	animation: cc-flash-in var(--dur-slow) var(--ease-out) both;
 }
 .cc-flash > svg {
 	flex-shrink: 0;
@@ -4562,16 +4522,6 @@ button:disabled,
 .cc-flash > span {
 	overflow: hidden;
 	text-overflow: ellipsis;
-}
-@keyframes cc-flash-in {
-	from {
-		opacity: 0;
-		transform: translate(-50%, 6px);
-	}
-	to {
-		opacity: 1;
-		transform: translate(-50%, 0);
-	}
 }
 
 /* Skip-confirm mode lives on the composer pill instead of a page-wide banner. */
@@ -5086,9 +5036,6 @@ body.cc-resizing iframe {
 /* The toast centres on the conversation column, not the whole window. */
 .cl-main {
 	position: relative;
-}
-.cl-main > .cc-flash {
-	position: absolute;
 }
 /* /doctor environment diagnosis */
 .cc-doctor { display: flex; flex-direction: column; gap: 10px; }

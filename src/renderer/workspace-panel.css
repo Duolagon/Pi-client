@@ -1,0 +1,262 @@
+/* Retain the native window-control inset when the inspector fills the window. */
+.live-app > .cc-inspector-track > .inspector.workspace-review > .workspace-review-header {
+	height: 54px;
+}
+.workspace-review .workspace-review-header .icon-button {
+	width: 32px;
+	height: 32px;
+	border-radius: 8px;
+}
+.workspace-review .workspace-review-header .icon-button svg {
+	width: 16px;
+	height: 16px;
+}
+.workspace-review .workspace-review-header .workspace-review-tabs > button {
+	height: 28px;
+	font-size: 13px;
+	padding-inline: 13px;
+}
+.workspace-review .workspace-review-scopes time {
+	color: var(--cl-2);
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+}
+.workspace-review .workspace-review-scopes time::before {
+	content: "检查点 ";
+}
+.workspace-review :is(button, summary, .live-file-content):focus-visible {
+	outline: 2px solid var(--cl-clay);
+	outline-offset: -2px;
+}
+
+/* Reserve space for the filename, even when the parent directory is deep. */
+.workspace-review .workspace-review-files {
+	grid-template-columns: minmax(0, 1fr);
+	padding: 7px 8px 9px;
+}
+.workspace-review .workspace-review-files .cc-change-section {
+	padding: 5px 8px;
+	font-size: 12px;
+	font-weight: 550;
+	color: var(--cl-2);
+	letter-spacing: normal;
+}
+.workspace-review .workspace-review-files .cc-change-open {
+	min-height: 35px;
+	gap: 6px;
+	font-size: 13px;
+}
+.workspace-review .workspace-review-files .cc-change-open:not([aria-current]):hover {
+	background: var(--cl-hover);
+}
+.workspace-review .cc-change-open .cc-status-tag:last-child {
+	font: 500 12px/1.6 var(--font-ui);
+	padding-inline: 6px;
+	border-radius: 5px;
+}
+.workspace-review .cc-change-open .status-modified:last-child { color: var(--cl-clay); }
+.workspace-review .cc-change-open .status-added:last-child { color: var(--cl-green); }
+.workspace-review .cc-change-open .status-deleted:last-child { color: var(--cl-red); }
+.workspace-review .workspace-review-path {
+	align-items: center;
+	gap: 6px;
+	font-size: 13px;
+}
+.workspace-review .cc-workspace-path {
+	display: flex;
+	align-items: baseline;
+	min-width: 0;
+	font-family: var(--mono);
+	font-size: 13px;
+}
+.workspace-review .workspace-review-path > .cc-workspace-path {
+	max-width: 100%;
+}
+.workspace-review .cc-workspace-path :is(.cc-file-dir, .cc-file-base) {
+	min-width: 0;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.workspace-review .cc-workspace-path .cc-file-dir {
+	max-width: 48%;
+	flex-shrink: 8;
+	color: var(--cl-2);
+}
+.workspace-review .cc-workspace-path .cc-file-base {
+	font-weight: 550;
+}
+.workspace-review .workspace-review-undo span {
+	overflow-wrap: anywhere;
+}
+.workspace-review .workspace-review-navigation {
+	padding: 9px 14px;
+	gap: 6px 12px;
+}
+.workspace-review .workspace-review-toolbar {
+	gap: 6px 10px;
+}
+.workspace-review .workspace-review-toolbar .workspace-review-stepper {
+	font-size: 12px;
+	color: var(--cl-2);
+	border-radius: 8px;
+	background: var(--cl-soft);
+}
+.workspace-review .workspace-review-toolbar .icon-button,
+.workspace-review .cc-change-row .cc-git-icon {
+	width: 28px;
+	height: 28px;
+}
+.workspace-review :is(.workspace-review-actions, .file-preview-actions) .cc-mini-btn {
+	height: 30px;
+	padding-inline: 9px;
+	border-radius: 7px;
+	font-size: 12px;
+}
+.workspace-review .workspace-review-actions [aria-pressed="true"] {
+	background: var(--cl-clay-soft);
+	color: var(--cl-clay);
+}
+.workspace-review .workspace-review-path .cc-workspace-copy.is-path {
+	height: 26px;
+	min-width: 26px;
+	padding: 0 6px;
+	gap: 0;
+	flex-shrink: 0;
+	background: transparent;
+	border: none;
+	color: var(--cl-2);
+	font: 500 12px/1.5 var(--font-ui);
+}
+.workspace-review .workspace-review-path .cc-workspace-copy:hover {
+	background: var(--cl-hover);
+}
+.workspace-review .cc-workspace-copy.is-path span:not(:empty) { margin-inline-start: 4px; }
+.workspace-review .cc-workspace-copy.is-copied :is(span, svg) { color: var(--cl-green); }
+.workspace-review .cc-workspace-copy.is-failed :is(span, svg) { color: var(--cl-red); }
+
+/* Use the same readable scale for the source, split and unified views. */
+.workspace-review .live-file-content :is(.cc-diff, .cc-code-lines) {
+	font-size: 13px;
+	line-height: 1.75;
+	color: var(--cl-1);
+	tab-size: 4;
+}
+.workspace-review .live-file-content :is(.cc-diff-num, .cc-code-num) {
+	font: 400 12px/22.75px var(--mono);
+	color: var(--cl-2);
+	opacity: 1;
+}
+.workspace-review .workspace-review-diff .cc-diff-num {
+	width: 4.5ch;
+	min-width: max-content;
+	padding-inline: 4px;
+}
+.workspace-review .workspace-review-diff .cc-diff-hunk {
+	padding-block: 5px;
+	font-size: 12px;
+}
+.workspace-review .workspace-review-diff .cc-diff-split .cc-diff-hunk .cc-diff-code {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	padding-left: 12px;
+	min-width: 0;
+}
+.workspace-review .workspace-review-diff :is(.cc-diff-line, .cc-diff-split-cell):has(.cc-review-line:focus-visible) {
+	box-shadow: inset 3px 0 var(--cl-clay);
+}
+.workspace-review .live-file-content .subtle-note {
+	padding: 12px;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	font-family: var(--font-ui);
+}
+
+/* The tree and the source own their scroll areas, keeping search and actions visible. */
+.workspace-review .cc-files-stage {
+	display: flex;
+	flex-direction: column;
+	flex: 1;
+	min-height: 0;
+	min-width: 0;
+}
+.workspace-review .cc-files-stage .file-preview-heading {
+	flex: none;
+	padding: 9px 12px;
+	font-size: 13px;
+	color: var(--cl-2);
+}
+.workspace-review .file-preview-heading > button {
+	min-height: 28px;
+	padding-inline: 6px;
+	border-radius: 6px;
+	font-size: 12px;
+	color: var(--cl-2);
+}
+.workspace-review .file-preview-heading > button:hover {
+	background: var(--cl-hover);
+	color: var(--cl-1);
+}
+.workspace-review .cc-files-stage .cc-files-search-wrap {
+	flex: none;
+	max-width: none;
+	margin: 10px 12px;
+	height: 34px;
+	border-radius: 8px;
+}
+.workspace-review .cc-files-search-wrap:focus-within {
+	border-color: var(--cl-clay);
+	box-shadow: 0 0 0 3px var(--cl-clay-soft);
+}
+.workspace-review .cc-files-search-wrap .cc-files-search-clear {
+	width: 24px;
+	height: 24px;
+	flex: none;
+}
+.workspace-review .cc-files-search-wrap input::-webkit-search-cancel-button {
+	display: none;
+}
+.workspace-review .cc-files-stage .file-tree > button {
+	min-height: 33px;
+	font-size: 13px;
+	gap: 7px;
+}
+.workspace-review .file-tree > button > svg { flex: none; }
+.workspace-review .cc-files-stage .live-file-content {
+	padding: 4px 0;
+}
+.workspace-review .cc-files-stage .cc-code-lines {
+	overflow: visible;
+	width: max-content;
+	min-width: 100%;
+	padding-right: 12px;
+}
+
+@container workspace-review (min-width: 620px) {
+	.workspace-review .workspace-review-files:has(+ .workspace-review-preview) {
+		flex-basis: clamp(212px, 31%, 290px);
+	}
+	.workspace-review .cc-change-row:has(.cc-git-row-btns) {
+		flex-wrap: wrap;
+		justify-content: flex-end;
+		gap: 2px;
+	}
+	.workspace-review .cc-change-row:has(.cc-git-row-btns) .cc-change-open {
+		flex-basis: 100%;
+	}
+}
+@container workspace-review (max-width: 435px) {
+	.workspace-review .workspace-review-navigation {
+		padding-inline: 9px;
+	}
+	.workspace-review .workspace-review-diff .cc-diff-split-cell .cc-diff-code {
+		padding-right: 5px;
+	}
+	.workspace-review .workspace-review-diff .cc-diff-sign {
+		width: 14px;
+	}
+	.workspace-review .workspace-review-files .cc-change-open {
+		gap: 4px;
+		padding-inline: 5px;
+	}
+}

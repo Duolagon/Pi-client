@@ -7,6 +7,7 @@ import { SandboxControl } from "./SandboxControl.tsx";
 import { SelectPopover } from "./SelectPopover.tsx";
 import { SurfacePresence } from "./Presence.tsx";
 import { CommandSealIcon } from "./GrailIcons.tsx";
+import { StarterActions } from "./Welcome.tsx";
 import { StatusLine } from "./StatusLine.tsx";
 import { fileReferences, insertFileReference, isDesktopWorkspaceContext, referenceQuery, removeFileReference, visiblePromptText } from "../file-references.ts";
 import "./composer-controls.css";
@@ -166,12 +167,15 @@ export function LiveComposer({
 	onUpdateSandbox,
 	openSettings,
 	onBuiltinSlash,
+	onOpenPalette,
+	welcome,
 	onCompactInstructions,
 	onBtw,
 	onLoop,
 	onFocusSubagentPanel,
 	inputRef,
 	gitBranch,
+	reviewCosts,
 	dockStatus,
 	backgroundWork,
 	onOpenBackgroundWork,
@@ -199,6 +203,8 @@ export function LiveComposer({
 	setSandboxOpen: (open: boolean) => void;
 	onUpdateSandbox: (next: { sandbox: boolean; sandboxOffline: boolean }) => Promise<void>;
 	openSettings: () => void;
+	onOpenPalette: () => void;
+	welcome: boolean;
 	onBuiltinSlash: (action: BuiltinSlashAction, argument?: string) => void;
 	onCompactInstructions?: (instructions: string) => void;
 	onBtw?: (question: string) => void;
@@ -208,6 +214,7 @@ export function LiveComposer({
 	inputRef?: React.MutableRefObject<HTMLTextAreaElement | null>;
 	/** Workspace git branch; absent when the project is not a git repository. */
 	gitBranch?: string;
+	reviewCosts?: { grail: number; werewolf: number; pending: boolean };
 	/** Live top-strip status fused inside the top rim of the unified composer card. */
 	dockStatus?: {
 		active: boolean;
@@ -297,12 +304,7 @@ export function LiveComposer({
 	}, []);
 	const fileInput = useRef<HTMLInputElement>(null);
 	const textarea = useRef<HTMLTextAreaElement>(null);
-	useLayoutEffect(() => {
-		const input = textarea.current;
-		if (!input) return;
-		input.style.height = "auto";
-		input.style.height = `${Math.min(input.scrollHeight, 200)}px`;
-	}, [draft]);
+	const composer = useRef<HTMLDivElement>(null);
 	const hasModel = snapshot.models.length > 0 && Boolean(snapshot.state?.model);
 	const permissionMode = snapshot.active?.permissionMode ?? snapshot.settings.permission;
 	const disabled = changing || sending || snapshot.engineStatus !== "ready" || !snapshot.active || !hasModel;
@@ -656,20 +658,132 @@ export function LiveComposer({
 	);
 	const activeSkill = skillMatches.length ? Math.min(skillsIndex, skillMatches.length - 1) : 0;
 	const pickSkill = (name: string) => {
-		const existing = draft.trim();
-		const nextText = existing && !existing.startsWith("/")
-			? `/${name} ${draft.trimStart()}`
-			: `/${name} `;
+		// Only replace an existing command prefix. Paths and prompt text are user content.
+		const text = draft.trimStart();
+		const prefix = text.split(/\s/, 1)[0];
+		const args = prefix === "/" || mergedCommands.some(item => prefix === `/${item.name}`)
+			? text.slice(prefix.length).trimStart() : text;
+		const nextText = `/${name} ${args}`;
 		setSkillsOpen(false);
 		applyDraftEdit(nextText, nextText.length, nextText.length);
 		requestAnimationFrame(() => textarea.current?.focus());
 	};
 
+	const beginReference = () => {
+		const cursor = textarea.current?.selectionEnd ?? draft.length;
+		const before = draft.slice(0, cursor);
+		const after = draft.slice(cursor);
+		const prefix = before + (before && !/[\s(]$/.test(before) ? " @" : "@");
+		// Keep adjacent words intact when the user chooses a path from the menu.
+		const value = prefix + (after && !/^\s/.test(after) ? " " : "") + after;
+		setAtDismissed(false);
+		setAtIndex(0);
+		applyDraftEdit(value, prefix.length);
+	};
+
+	// The menu opens above the editor, which is centered on a fresh conversation.
+	const measureMenu = skillsOpen || sandboxOpen || slashOptions.length > 0 || !!atMatch;
+	useLayoutEffect(() => {
+		const root = composer.current;
+		const viewport = root?.closest(".cl-conversation");
+		const dock = root?.parentElement;
+		const text = textarea.current;
+		if (!root || !viewport || !dock || !text || (!measureMenu && !welcome)) return;
+		const measure = () => {
+			// A multiline draft can use the empty space reserved for suggestions.
+			if (welcome) dock.style.setProperty("--pi-draft-growth", `${Math.max(0, text.offsetHeight - 56)}px`);
+			if (!measureMenu) return;
+			const top = root.getBoundingClientRect().top;
+			const space = Math.max(72, Math.floor(top - viewport.getBoundingClientRect().top - 12));
+			root.style.setProperty("--pi-menu-space", `${space}px`);
+		};
+		const observer = new ResizeObserver(measure);
+		observer.observe(root);
+		observer.observe(viewport);
+		if (welcome) observer.observe(text);
+		measure();
+		return () => {
+			observer.disconnect();
+			dock.style.removeProperty("--pi-draft-growth");
+		};
+	}, [measureMenu, welcome]);
+	const status = snapshot.active && (
+		<div className={`cc-dock-header ${dockStatus?.active ? "is-live" : ""}`}>
+			{dockStatus?.active && <span className="cc-dock-beam" aria-hidden="true" />}
+			<div className="cc-dock-header-left">
+				{dockStatus && <span className={`cc-dock-orb ${dockStatus.active ? "live" : "idle"}`} aria-hidden="true" />}
+				{(snapshot.active?.codingTier === "ultracode" || snapshot.active?.turnTier === "ultracode") && (
+					<span
+						className="cc-ultracode-badge"
+						title={snapshot.active?.codingTier === "ultracode"
+							? "本会话为 ultracode 档位：模型默认并行编排子 Agent 并逐条复核"
+							: "本轮因提示词含 ultracode 而按 ultracode 运行，结束后恢复会话档位"}
+					>
+						{snapshot.active?.codingTier === "ultracode" ? "ultracode" : "本轮 ultracode"}
+					</span>
+				)}
+				{snapshot.active?.codingTier === "multi" && snapshot.active?.turnTier !== "ultracode" && (
+					<span className="cc-multi-badge" title="本会话为 multi 档位：主控模型拆分任务，交给 Codex / Claude Code / Kimi Code 执行">multi{snapshot.settings.multiProfiles?.active ? " · " + snapshot.settings.multiProfiles.active : ""}</span>
+				)}
+				{dockStatus?.stepBadge && <span className="cc-dock-step">{dockStatus.stepBadge}</span>}
+				{dockStatus ? (
+					<span className="cc-dock-state-label" title={dockStatus.label}>{dockStatus.label}</span>
+				) : (
+					<div className="pi-input-actions">
+						<button type="button" disabled={changing} onClick={beginReference} title="在光标处引用项目文件">
+							<kbd>@</kbd> 引用文件
+						</button>
+						{!draft ? (
+							<button type="button" disabled={changing} onClick={() => { setSlashDismissed(false); applyDraftEdit("/"); }}>
+								<kbd>/</kbd> 快捷指令
+							</button>
+						) : (
+							<span><kbd>⇧ ↵</kbd> 换行</span>
+						)}
+						<button type="button" onClick={onOpenPalette}><kbd>⌘P</kbd> 命令面板</button>
+					</div>
+				)}
+				{dockStatus?.detail && <span className="cc-dock-state-detail">· {dockStatus.detail}</span>}
+				{running && (
+					<span className="cc-dock-timer" aria-hidden="true">
+						{`${String(Math.floor(runElapsedSec / 60)).padStart(2, "0")}:${String(runElapsedSec % 60).padStart(2, "0")}`}
+					</span>
+				)}
+			</div>
+			<div className="cc-dock-header-right">
+				{backgroundWork && backgroundWork.agents + backgroundWork.workflows + backgroundWork.shells > 0 && (
+					<button
+						type="button"
+						className="cc-bg-pill"
+						title={[
+							backgroundWork.agents ? `${backgroundWork.agents} 个后台子 Agent` : "",
+							backgroundWork.workflows ? `${backgroundWork.workflows} 个工作流` : "",
+							backgroundWork.shells ? `${backgroundWork.shells} 个后台命令` : "",
+						].filter(Boolean).join("，") + "。点击查看任务列表"}
+						onClick={onOpenBackgroundWork}
+					>
+						<span className="cc-dot run" aria-hidden="true" />
+						{backgroundWork.agents + backgroundWork.workflows + backgroundWork.shells} 个后台任务
+					</button>
+				)}
+				<StatusLine
+					reviewCosts={reviewCosts}
+					snapshot={snapshot}
+					running={running}
+					hideModel
+					canCompact={!running && !changing && messages.length > 0}
+					onCompact={() => onBuiltinSlash("compact")}
+					onOpenContext={() => onBuiltinSlash("context")}
+					onOpenStats={() => onBuiltinSlash("stats")}
+				/>
+			</div>
+		</div>
+	);
 	return (
-		<div className={`cl-composer${running ? " is-running" : ""}`}>
+		<div ref={composer} className={`cl-composer${running ? " is-running" : ""}`}>
 			<SurfacePresence show={slashOptions.length > 0} direction="up">
 				{(slashRef) => (
-					<div ref={slashRef} className="cc-slash-menu" role="listbox" aria-label="斜杠命令">
+					<div ref={slashRef} id="cc-slash-commands" className="cc-slash-menu" role="listbox" aria-label="斜杠命令">
 						{slashOptions.map((item, idx) => (
 							<button
 								type="button"
@@ -755,69 +869,13 @@ export function LiveComposer({
 					{(dropRef) => (
 						<div ref={dropRef} className="cc-composer-dropzone" aria-hidden="true">
 							<span className="cc-composer-dropzone-badge">
-								<Paperclip size={15} />
+								<Paperclip size={17} />
 								<span>松手添加图片或代码附件</span>
 							</span>
 						</div>
 					)}
 				</SurfacePresence>
-				{snapshot.active && (dockStatus || snapshot.stats || snapshot.state?.model) && (
-					<div className={`cc-dock-header ${dockStatus?.active ? "is-live" : ""}`}>
-						{dockStatus?.active && <span className="cc-dock-beam" aria-hidden="true" />}
-						<div className="cc-dock-header-left">
-							<span className={`cc-dock-orb ${dockStatus?.active ? "live" : "idle"}`} aria-hidden="true" />
-							{(snapshot.active?.codingTier === "ultracode" || snapshot.active?.turnTier === "ultracode") && (
-								<span
-									className="cc-ultracode-badge"
-									title={snapshot.active?.codingTier === "ultracode"
-										? "本会话为 ultracode 档位：模型默认并行编排子 Agent 并逐条复核"
-										: "本轮因提示词含 ultracode 而按 ultracode 运行，结束后恢复会话档位"}
-								>
-									{snapshot.active?.codingTier === "ultracode" ? "ultracode" : "本轮 ultracode"}
-								</span>
-							)}
-							{snapshot.active?.codingTier === "multi" && snapshot.active?.turnTier !== "ultracode" && (
-								<span className="cc-multi-badge" title="本会话为 multi 档位：主控模型拆分任务，交给 Codex / Claude Code / Kimi Code 执行">multi{snapshot.settings.multiProfiles?.active ? " · " + snapshot.settings.multiProfiles.active : ""}</span>
-							)}
-							{dockStatus?.stepBadge && <span className="cc-dock-step">{dockStatus.stepBadge}</span>}
-							<span className={`cc-dock-state-label ${dockStatus?.active ? "cc-shimmer-text" : ""}`}>
-								{dockStatus?.label ?? "就绪"}
-							</span>
-							{dockStatus?.detail && <span className="cc-dock-state-detail">· {dockStatus.detail}</span>}
-							{running && (
-								<span className="cc-dock-timer" aria-hidden="true">
-									{`${String(Math.floor(runElapsedSec / 60)).padStart(2, "0")}:${String(runElapsedSec % 60).padStart(2, "0")}`}
-								</span>
-							)}
-						</div>
-						<div className="cc-dock-header-right">
-							{backgroundWork && backgroundWork.agents + backgroundWork.workflows + backgroundWork.shells > 0 && (
-								<button
-									type="button"
-									className="cc-bg-pill"
-									title={[
-										backgroundWork.agents ? `${backgroundWork.agents} 个后台子 Agent` : "",
-										backgroundWork.workflows ? `${backgroundWork.workflows} 个工作流` : "",
-										backgroundWork.shells ? `${backgroundWork.shells} 个后台命令` : "",
-									].filter(Boolean).join("，") + "。点击查看任务列表"}
-									onClick={onOpenBackgroundWork}
-								>
-									<span className="cc-dot run" aria-hidden="true" />
-									{backgroundWork.agents + backgroundWork.workflows + backgroundWork.shells} 个后台任务
-								</button>
-							)}
-							<StatusLine
-								snapshot={snapshot}
-								running={running}
-								hideModel
-								canCompact={!running && !changing && messages.length > 0}
-								onCompact={() => onBuiltinSlash("compact")}
-								onOpenContext={() => onBuiltinSlash("context")}
-								onOpenStats={() => onBuiltinSlash("stats")}
-							/>
-						</div>
-					</div>
-				)}
+				{dockStatus && status}
 				<SurfacePresence show={attachments.length > 0} direction="banner" group="attachments">
 					{(attRef) => (
 						<div ref={attRef} className="cl-attachments">
@@ -903,8 +961,8 @@ export function LiveComposer({
 					}}
 					aria-label="输入任务"
 					value={draft}
-					aria-controls={atMatch ? "cc-at-files" : undefined}
-					aria-activedescendant={atOptions.length ? `cc-at-${activeAtIndex}` : undefined}
+					aria-controls={atMatch ? "cc-at-files" : slashOptions.length ? "cc-slash-commands" : undefined}
+					aria-activedescendant={atOptions.length ? `cc-at-${activeAtIndex}` : slashOptions.length ? `cc-slash-${activeSlashIndex}` : undefined}
 					onFocus={(event) => {
 						setEditorFocused(true);
 						setSelection({ start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd });
@@ -918,13 +976,12 @@ export function LiveComposer({
 						// Menu items use onMouseDown + preventDefault, so this only fires for clicks elsewhere.
 						if (slashOptions.length) setSlashDismissed(true);
 					}}
-					style={{ minHeight: "62px", maxHeight: "200px" }}
 					placeholder={
 						!snapshot.models.length || (snapshot.active && !hasModel)
 							? "可以先写下任务，按 Enter 连接模型"
 							: !snapshot.active ? "先打开项目文件夹"
 							: snapshot.settings.theme === "grail" ? "向圣杯许愿，或在咏唱中补充指令…"
-							: "描述任务，或在运行中补充指令…"
+							: running ? "补充本轮任务的要求…" : "描述你想完成的任务…"
 					}
 					onChange={(event) => {
 						setSlashDismissed(false);
@@ -1079,7 +1136,7 @@ export function LiveComposer({
 				<div className="cc-dock-toolbar">
 					<div className="cc-dock-left">
 						<button className="cl-icon-btn" type="button" aria-label="添加附件" title="添加图片或代码附件" onClick={() => fileInput.current?.click()}>
-							<Paperclip size={15} />
+							<Paperclip size={17} />
 						</button>
 						<SelectPopover
 							ariaLabel="选择模型"
@@ -1164,7 +1221,7 @@ export function LiveComposer({
 										setSkillsOpen((open) => !open);
 									}}
 								>
-									Skills · {snapshot.commands.length}
+									技能<span> · {snapshot.commands.length}</span>
 								</button>
 								<SurfacePresence show={skillsOpen} direction="up">
 									{(skillsMenuRef) => (
@@ -1256,12 +1313,20 @@ export function LiveComposer({
 							title={running ? "追加指令（Enter）" : "发送任务（Enter）"}
 							disabled={disabled || (!draft.trim() && !attachments.length)}
 						>
-							{snapshot.settings.theme === "grail" ? <CommandSealIcon width={15} height={15} /> : <ArrowUp size={15} />}
+							{snapshot.settings.theme === "grail" ? <CommandSealIcon width={15} height={15} /> : <ArrowUp size={19} strokeWidth={2.3} />}
 							<span>{running ? "追加" : "发送"}</span>
 						</button>}
 					</div>
 				</div>
 			</form>
+			{!dockStatus && status}
+			{welcome && (
+				<div className="pi-starter-slot" data-drafting={!!draft || !!attachments.length}>
+					{!changing && !draft && !attachments.length && (
+						<StarterActions onChoose={(prompt) => applyDraftEdit(prompt)} />
+					)}
+				</div>
+			)}
 			<input
 				ref={fileInput}
 				type="file"

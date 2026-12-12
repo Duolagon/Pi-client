@@ -8,6 +8,10 @@ const options = {
 	models: [
 		{ id: "desktop-demo-1", name: "本地演示模型", reasoning: true, input: ["text", "image"] },
 		{ id: "desktop-demo-2", name: "本地演示模型 · 备用", reasoning: true, input: ["text", "image"] },
+		...Array.from({ length: 15 }, (_, n) => ({
+			id: `desktop-demo-test-${n + 1}`, name: `本地演示模型 · 长列表 ${n + 1}`,
+			reasoning: true, input: ["text", "image"],
+		})),
 	],
 	tokensPerSecond: 1200,
 };
@@ -218,6 +222,9 @@ export default function uiProvider(pi) {
 			} else if (prompt.startsWith("并行展示子任务：")) {
 				response = results.length ? fauxAssistantMessage(`已读完${prompt.slice(8)}。`)
 					: fauxAssistantMessage(fauxToolCall("read", { path: "src/greeting.mjs" }), { stopReason: "toolUse" });
+			} else if (prompt.includes("单文件恢复验证")) {
+				response = results.length ? fauxAssistantMessage("已写入回滚样例。")
+					: fauxAssistantMessage(fauxToolCall("write", { path: "restore-example.txt", content: "fixture\\n" }), { stopReason: "toolUse" });
 			} else if (prompt.includes("审批拒绝验证")) {
 				response = results.length ? fauxAssistantMessage(results[0].isError ? "写入已按你的选择取消。" : "写入已执行。")
 					: fauxAssistantMessage(fauxToolCall("write", { path: "denied.txt", content: "should be denied\n" }), { stopReason: "toolUse" });

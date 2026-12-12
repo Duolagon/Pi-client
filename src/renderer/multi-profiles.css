@@ -337,3 +337,16 @@
 	color: var(--cl-2);
 	font-size: 12px;
 }
+
+/* The settings pane must be the only scroll container while a form opens.
+   Otherwise a focused select can be scrolled inside the expanding grid,
+   then move offscreen and lose its popover when that grid reaches full size. */
+.multi-supplement .cc-smooth-collapse {
+	transition-property: opacity;
+}
+.multi-supplement .cc-animated-details.is-open > .cc-smooth-collapse {
+	grid-template-rows: 1fr;
+}
+.multi-supplement .cc-smooth-collapse-inner {
+	overflow: clip;
+}

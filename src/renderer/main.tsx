@@ -21,7 +21,6 @@ import {
 	ShieldAlert,
 	SquarePen,
 	ArrowDown,
-	ArrowUpRight,
 	Trash2,
 	Archive,
 	History,
@@ -40,7 +39,6 @@ import {
 	ChevronRight,
 	Folder,
 	GitBranch,
-	Sparkles,
 	WifiOff,
 	Moon,
 	Sun,
@@ -114,7 +112,7 @@ import { SlidingTabList } from "./SegmentedTabs.tsx";
 import "./grail-theme.css";
 import "./task-flow.css";
 import "./motion-and-polish.css";
-import { checkpointByEntry, matchAssistantEntries, matchUserEntries, submittedPlan } from "./turn-state.ts";
+import { checkpointByEntry, checkpointSummary, checkpointTitle, completionCheckpoint, matchAssistantEntries, matchUserEntries, submittedPlan } from "./turn-state.ts";
 import { runLabels } from "./run-status.ts";
 import { TaskAttention, type AttentionItem } from "./TaskAttention.tsx";
 import { fileReferences, formatFileReference } from "../file-references.ts";
@@ -122,6 +120,8 @@ import { useSessionWorkspace } from "./session-workspace.ts";
 import { useBackgroundShells } from "./useBackgroundShells.ts";
 import { useWerewolf } from "./useWerewolf.ts";
 import { WerewolfRadarControl } from "./WerewolfReport.tsx";
+import { PiLogo, WelcomeArt } from "./Welcome.tsx";
+import "./desktop-surface.css";
 import { MoonWatchIcon } from "./WerewolfIcons.tsx";
 import type { GitCheckpoint } from "../git-types.ts";
 import type { SessionEntriesResult } from "../session-types.ts";
@@ -1653,7 +1653,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const checkpointsByEntry = useMemo(() => checkpointByEntry(currentTurnData?.checkpoints ?? []), [currentTurnData]);
 	const checkpointIds = useMemo(() => Object.fromEntries(Array.from(checkpointsByEntry, ([entry, point]) => [entry, point.id])), [checkpointsByEntry]);
 	const lastUserIndex = history.messages.findLastIndex((message) => message.role === "user");
-	const lastCheckpoint = checkpointsByEntry.get(entryIds[lastUserIndex]);
+	const lastCheckpoint = completionCheckpoint(checkpointsByEntry, entryIds[lastUserIndex]);
 	const currentEntryId = entryIds[lastUserIndex];
 	const planSubmission = useMemo(() => submittedPlan(history.messages), [history.messages]);
 	const hasSecondaryStatus = Boolean(btwState || snapshot?.active?.goal?.active);
@@ -1846,13 +1846,14 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		composerInputRef.current?.focus({ preventScroll: true });
 	};
 	const isGrail = snapshot.settings.theme === "grail";
+	const welcome = !hasTranscript && !!snapshot.active && snapshot.models.length > 0 && !running;
 	const grailText = grailWording(isGrail);
 	const paletteActions: PaletteAction[] = [
 		{ id: "new", label: "新建会话", shortcut: "⌘N", keywords: "new session clear", disabled: changing || !snapshot.active, run: () => startNewConversation() },
 		{ id: "search", label: "搜索历史会话", shortcut: "⌘K", keywords: "search find", run: () => { setQuery(""); setSearchIndex(0); setSearching(true); } },
 		{ id: "find", label: "会话内关键词搜索", shortcut: "⌘F", keywords: "find in transcript", disabled: !snapshot.active, run: () => setFindOpen(true) },
 		{ id: "open", label: "打开项目文件夹", keywords: "open project folder", disabled: changing, run: () => openWorkspace() },
-		{ id: "sandbox", label: "命令沙箱设置 (/sandbox)", keywords: "sandbox seatbelt offline isolation", run: () => setSandboxOpen(true) },
+		{ id: "sandbox", label: "命令沙箱设置 (/sandbox)", keywords: "sandbox seatbelt offline isolation", disabled: !snapshot.active, run: () => setSandboxOpen(true) },
 		{ id: "theme", label: "切换外观主题（浅色 / 深色 / 圣杯二次元）", keywords: "theme light dark grail anime 圣杯 二次元", disabled: blocked, run: () => void cycleTheme() },
 		{ id: "plan", label: inPlanMode ? "退出 Plan 计划模式" : "进入 Plan 计划模式", keywords: "plan mode readonly", disabled: blocked, run: () => void togglePlanMode() },
 		{ id: "rewind", label: "检查点与代码回滚 (/rewind)", keywords: "git checkpoint restore", disabled: !snapshot.active, run: () => { openCheckpoint(); } },
@@ -1872,9 +1873,9 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		{ id: "init", label: "/init 生成项目 AGENTS.md 指南", keywords: "init onboard agents.md", disabled: !snapshot.active, run: () => sendInitPrompt() },
 		{ id: "preview", label: previewUrl ? "关闭本地网页预览" : "打开本地网页预览 (/preview)", keywords: "web preview localhost", disabled: !snapshot.active, run: () => openPreview(true) },
 		{ id: "kaggle-browser", label: "打开 Kaggle Notebook", keywords: "kaggle notebook browser browser use 浏览器 接管 运行输出", disabled: !snapshot.active, run: () => setKaggleBrowserConversation(snapshot.active?.id) },
-		{ id: "terminal", label: terminalOpen ? "关闭终端面板" : "打开终端 / PTY 面板", keywords: "terminal bash pty", run: () => setTerminalOpen((v) => !v) },
-		{ id: "changes", label: "查看 Git 修改与暂存提交", keywords: "git diff stage commit", run: () => { setPane(pane === "changes" ? null : "changes"); } },
-		{ id: "files", label: "浏览项目文件", keywords: "files explorer", run: () => { setPane(pane === "files" ? null : "files"); } },
+		{ id: "terminal", label: terminalOpen ? "关闭终端面板" : "打开终端 / PTY 面板", shortcut: "⌘J", keywords: "terminal bash pty", disabled: !snapshot.active, run: () => setTerminalOpen((v) => !v) },
+		{ id: "changes", label: "查看 Git 修改与暂存提交", shortcut: "⌘⇧D", keywords: "git diff stage commit", disabled: !snapshot.active, run: () => { setPane(pane === "changes" ? null : "changes"); } },
+		{ id: "files", label: "浏览项目文件", keywords: "files explorer", disabled: !snapshot.active, run: () => { setPane(pane === "files" ? null : "files"); } },
 		{ id: "compact", label: "压缩会话上下文 (/compact)", keywords: "compact context", disabled: blocked || !history.messages.length, run: () => void app.command({ type: "compact" }) },
 		{ id: "ultracode", label: snapshot.active?.codingTier === "ultracode" ? "切回标准档位 (/ultracode off)" : "开启 Ultracode 并行编排 (/ultracode)", keywords: "ultracode swarm parallel 编排 复核", disabled: !snapshot.active || snapshot.active.kind === "subagent", run: () => handleBuiltinSlash("ultracode") },
 		{ id: "multi", label: snapshot.active?.codingTier === "multi" ? "切回标准档位 (/multi off)" : "开启 Multi 多执行器协同 (/multi)", keywords: "multi codex claude kimi 协同 路由", disabled: !snapshot.active || snapshot.active.kind === "subagent", run: () => handleBuiltinSlash("multi") },
@@ -1965,6 +1966,13 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		btwState && "侧问",
 		snapshot.active?.goal?.active && `目标 ${snapshot.active.goal.turnsUsed}/${snapshot.active.goal.maxTurns} 轮`,
 	].filter(Boolean).join(" · ");
+	const activeGrail = grail?.conversationId === activeConversationId ? grail : undefined;
+	const activeReview = werewolf?.conversationId === activeConversationId ? werewolf : undefined;
+	const reviewCosts = {
+		grail: activeGrail?.verdicts.reduce((sum, item) => sum + (item.usage?.cost ?? item.costUsd ?? 0), 0) ?? 0,
+		werewolf: activeReview?.spentUsd ?? 0,
+		pending: Boolean(activeGrail?.running || activeReview?.reviews.some(item => item.status === "pending")),
+	};
 	const latestGrailVerdict = latestVerdict(grail);
 	const historicalGrail = grail?.verdicts.at(-1);
 	const grailReportVerdict = grailReportId ? grail?.verdicts.find((verdict) => verdict.id === grailReportId) : undefined;
@@ -2101,7 +2109,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 				<aside className="cl-side" aria-label="项目与会话">
 					<div className="cl-side-head">
 						<span className="cl-side-brand">
-							{isGrail ? <HolyGrailIcon width={18} height={18} /> : <PiMark />}
+							{isGrail ? <HolyGrailIcon width={22} height={22} /> : <PiLogo />}
 							<span className="cl-side-title">{isGrail ? "Pi Grail" : "Pi Code"}</span>
 						</span>
 						<IconButton
@@ -2121,7 +2129,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 							disabled={changing || !snapshot.active}
 							onClick={() => startNewConversation()}
 						>
-							<Plus size={15} />
+							<Plus size={17} />
 							<span>{isGrail ? "召唤新会话" : "新建会话"}</span>
 							<kbd aria-hidden="true">⌘N</kbd>
 						</button>
@@ -2137,7 +2145,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								}}
 							>
 								<Search size={14} />
-								<span>搜索</span>
+								<span>搜索会话</span>
 								<kbd aria-hidden="true">⌘K</kbd>
 							</button>
 							<button
@@ -2200,7 +2208,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 														aria-current={isCurrent ? "true" : undefined}
 														title={item.path}
 														disabled={changing}
-														onClick={() => { if (!isCurrent) selectWorkspace(item.path); }}
+														onClick={() => isCurrent ? composerInputRef.current?.focus() : selectWorkspace(item.path)}
 													>
 														<Icon size={14} aria-hidden="true" />
 														<span>{item.name}</span>
@@ -2341,11 +2349,11 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								)}
 							</section>
 						)}
-						{!snapshot.conversations.length && <p className="cl-side-empty">还没有会话。选择一个工作目录开始编码。</p>}
+						{!snapshot.conversations.length && <p className="cl-side-empty">打开项目后即可新建会话。</p>}
 					</div>
 					<div className="cl-side-foot">
 						<div className="cl-side-foot-status">
-							<span className={`cl-engine ${ready ? "ok" : ""}`}>
+							<span className={`cl-engine ${ready && snapshot.models.length ? "ok" : ""}`}>
 								<i />
 								{!ready ? "引擎未就绪" : !snapshot.models.length ? "未连接模型" : "Pi 引擎就绪"}
 							</span>
@@ -2355,7 +2363,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								onClick={() => setUsageOpen(true)}
 								title="查看近 30 天 Token 用量与费用明细"
 							>
-								<BarChart3 size={11} />
+								<BarChart3 size={15} />
 								<span>用量统计</span>
 							</button>
 						</div>
@@ -2369,7 +2377,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								setSettings(true);
 							}}
 						>
-							<Settings size={14} />
+							<Settings size={16} />
 							<span>设置</span>
 							<kbd className="cc-foot-kbd" aria-hidden="true">⌘,</kbd>
 						</button>
@@ -2427,7 +2435,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 									className="cl-title-button"
 									disabled={blocked}
 									onClick={() => { setRenameId(undefined); setRename(snapshot.active?.title ?? ""); }}
-									title="点击重命名会话"
+									title={`${snapshot.active.title} · 点击重命名会话`}
 								>
 									{snapshot.active.title}
 								</button>
@@ -2455,6 +2463,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								type="button"
 								className={`cc-top-btn ${pane === "changes" ? "active" : ""}`}
 								aria-label="代码修改"
+								aria-pressed={pane === "changes"}
 								disabled={!snapshot.active}
 								title={!snapshot.active ? "请先打开项目文件夹" : "代码修改与 Git Diff (⌘⇧D)"}
 								onClick={() => { setPane(pane === "changes" ? null : "changes"); }}
@@ -2467,6 +2476,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								type="button"
 								className={`cc-top-btn ${pane === "files" ? "active" : ""}`}
 								aria-label="项目文件"
+								aria-pressed={pane === "files"}
 								disabled={!snapshot.active}
 								title={!snapshot.active ? "请先打开项目文件夹" : "浏览项目文件"}
 								onClick={() => { setPane(pane === "files" ? null : "files"); }}
@@ -2478,6 +2488,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								type="button"
 								className={`cc-top-btn ${terminalOpen ? "active" : ""}`}
 								aria-label="终端"
+								aria-pressed={terminalOpen}
 								disabled={!snapshot.active}
 								title={!snapshot.active ? "请先打开项目文件夹" : "打开终端 / 交互 PTY (⌘J)"}
 								onClick={() => setTerminalOpen(!terminalOpen)}
@@ -2489,6 +2500,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								type="button"
 								className={`cc-top-btn ${tasksOpen ? "active" : ""}`}
 								aria-label="后台任务与 Worktree"
+								aria-pressed={tasksOpen}
 								title="后台任务、子 Agent、工作流与 Worktree"
 								onClick={() => { setTaskInitialId(undefined); setTasksOpen(true); }}
 							>
@@ -2917,7 +2929,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 					</div>
 				)}
 				<div className="cl-body">
-					<div className="cl-conversation">
+					<div className="cl-conversation" data-welcome={welcome}>
 						{focusedSubagentTask ? (
 							<ErrorBoundary variant="panel" label="子任务对话视图" resetKey={focusedSubagentTask.id}>
 							<SubagentTranscriptView
@@ -3065,13 +3077,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 									) : (
 										<div className="cl-empty">
 											<div className="cc-empty-hero">
-												{isGrail ? (
-													<GrailEmblem />
-												) : (
-													<div className="cl-empty-emblem">
-														<PiMark />
-													</div>
-												)}
+												{isGrail ? <GrailEmblem /> : <WelcomeArt />}
 												<h1>
 													{snapshot.active
 														? !snapshot.models.length
@@ -3082,13 +3088,13 @@ function Desktop({ api }: { api: DesktopAPI }) {
 															: snapshot.models.length ? "选择工作目录开始" : "连接模型并选择项目"}
 												</h1>
 												{snapshot.active && project && (
-													<div className="cc-empty-context-pill">
-														<Folder size={12} />
+													<div className="pi-workspace-context" title={`${project.path}${gitSummary?.branch ? ` · ${gitSummary.branch}` : ""}`}>
+														<Folder size={14} />
 														<span>{project.name}</span>
 														{gitSummary?.isGit && gitSummary.branch && (
 															<>
 																<i className="cc-empty-dot" aria-hidden="true" />
-																<GitBranch size={11} />
+																<GitBranch size={13} />
 																<code>{gitSummary.branch}</code>
 															</>
 														)}
@@ -3105,67 +3111,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 													{snapshot.state?.model?.id && <span>({snapshot.state.model.name || snapshot.state.model.id})</span>}
 												</div>
 											)}
-											{snapshot.active && snapshot.models.length > 0 && werewolf?.enabled && (
-												<div className="cc-review-disclosure">
-													<span>自动核验可能额外调用模型{reviewModel && ` · ${reviewModel}`}</span>
-													<button type="button" disabled={togglingWerewolf} onClick={changeWerewolf}>关闭自动核验</button>
-												</div>
-											)}
-											{snapshot.active && snapshot.models.length ? (
-												!app.draftLoading && !app.draft && !app.attachments.length && <div className="cc-starter-grid">
-													<button
-														type="button"
-														className="cc-starter-chip cc-starter-card"
-														onClick={() => {
-															app.setDraft("请先梳理当前项目的目录结构、核心模块与运行方式。");
-															composerInputRef.current?.focus();
-														}}
-													>
-														<span className="cc-starter-icon tone-blue">
-															<Sparkles size={15} />
-														</span>
-														<span className="cc-starter-copy">
-															<strong>梳理项目架构</strong>
-															<small>分析目录结构、核心模块与运行链路</small>
-														</span>
-														<ArrowUpRight size={14} className="cc-starter-arrow" aria-hidden="true" />
-													</button>
-													<button
-														type="button"
-														className="cc-starter-chip cc-starter-card"
-														onClick={() => {
-															app.setDraft("请检查当前工作区的 Git 改动并总结潜在风险。");
-															composerInputRef.current?.focus();
-														}}
-													>
-														<span className="cc-starter-icon tone-emerald">
-															<GitCompareArrows size={15} />
-														</span>
-														<span className="cc-starter-copy">
-															<strong>检查代码变更</strong>
-															<small>审阅当前工作区 Diff 与潜在边界风险</small>
-														</span>
-														<ArrowUpRight size={14} className="cc-starter-arrow" aria-hidden="true" />
-													</button>
-													<button
-														type="button"
-														className="cc-starter-chip cc-starter-card"
-														onClick={() => {
-															app.setDraft("请运行当前项目的测试或类型检查并汇报结果。");
-															composerInputRef.current?.focus();
-														}}
-													>
-														<span className="cc-starter-icon tone-amber">
-															<TerminalIcon size={15} />
-														</span>
-														<span className="cc-starter-copy">
-															<strong>运行测试检查</strong>
-															<small>执行类型检查与测试套件并汇总诊断</small>
-														</span>
-														<ArrowUpRight size={14} className="cc-starter-arrow" aria-hidden="true" />
-													</button>
-												</div>
-											) : (
+											{(!snapshot.active || !snapshot.models.length) && (
 												<div className="cc-onboard-steps" role="region" aria-label="快速开始步骤">
 													<div className={`cc-onboard-step ${snapshot.models.length > 0 ? "done" : "current"}`}>
 														<span className="cc-onboard-num">{snapshot.models.length > 0 ? <Check size={13} /> : "1"}</span>
@@ -3174,7 +3120,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 															<small>
 																{snapshot.models.length > 0
 																	? `已就绪 · ${snapshot.state?.model?.name || snapshot.models[0]?.name || snapshot.models[0]?.id}`
-																	: "支持 Anthropic、OpenAI、Gemini、DeepSeek、OpenRouter 或兼容接口"}
+																	: "支持 OpenAI、Anthropic、DeepSeek 等服务及兼容接口"}
 															</small>
 														</div>
 														{snapshot.models.length === 0 && (
@@ -3196,12 +3142,12 @@ function Desktop({ api }: { api: DesktopAPI }) {
 															<strong>打开本地项目文件夹</strong>
 															<small>
 																{snapshot.active && project
-																	? `已挂载 · ${project.name}`
-																	: "Pi 将在该目录内读取代码、生成检查点并在命令沙箱内安全执行"}
+																	? `已打开 · ${project.name}`
+																	: "选择 Pi 读取代码和记录改动的工作目录"}
 															</small>
 														</div>
 														{!snapshot.active && (
-															<button type="button" className="primary-button cc-empty-cta" onClick={openWorkspace}>
+															<button type="button" className={`${snapshot.models.length ? "primary" : "secondary"}-button cc-empty-cta`} onClick={openWorkspace}>
 																<FolderOpen size={14} />
 																<span>打开项目文件夹</span>
 															</button>
@@ -3209,13 +3155,6 @@ function Desktop({ api }: { api: DesktopAPI }) {
 													</div>
 												</div>
 											)}
-											{(!snapshot.active || snapshot.models.length > 0) && <div className="cc-empty-hints">
-												<span><kbd>⌘N</kbd> 新建会话</span>
-												<span><kbd>⌘K</kbd> 搜索会话</span>
-												<span><kbd>⌘P</kbd> 命令面板</span>
-												<span><kbd>/</kbd> 斜杠命令</span>
-												<span><kbd>@</kbd> 引用文件</span>
-											</div>}
 										</div>
 									)}
 									{app.requests[0] && (
@@ -3239,11 +3178,11 @@ function Desktop({ api }: { api: DesktopAPI }) {
 									)}
 									{!running && currentEntryId && lastCheckpoint && lastCheckpoint.changes.length > 0 && (
 										<section className="cc-completion-card" aria-label="本轮结果">
-											<div><strong>{activePhase === "failed" ? "任务失败，已有改动可检查" : activePhase === "stopped" ? "任务已停止，已有改动可检查" : "本轮改动可审查"}</strong>
-												<small>{lastCheckpoint.changes.filter((file) => file.afterKind !== "directory" && file.beforeKind !== "directory").length} 个文件 · {lastCheckpoint.excludedFiles ? `${lastCheckpoint.excludedFiles} 个文件超出快照容量` : "已记录检查点"}</small></div>
+											<div><strong>{checkpointTitle(lastCheckpoint, activePhase)}</strong>
+												<small>{checkpointSummary(lastCheckpoint)}</small></div>
 											<div className="cc-completion-actions">
-												<button type="button" className="secondary-button" onClick={() => openCheckpoint(lastCheckpoint.id)}>查看回滚选项</button>
-												<button type="button" className="primary-button" onClick={() => setPane("changes")}>审查本轮改动</button>
+												<button type="button" className="secondary-button" onClick={() => openCheckpoint(lastCheckpoint.id)}><History size={14} />{lastCheckpoint.status === "restored" ? "查看恢复记录" : "查看回滚选项"}</button>
+												{lastCheckpoint.status !== "restored" && <button type="button" className="primary-button" onClick={() => setPane("changes")}><GitCompareArrows size={15} />{lastCheckpoint.status === "partially-restored" ? "查看原始差异" : "审查本轮改动"}</button>}
 											</div>
 										</section>
 									)}
@@ -3591,8 +3530,8 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								</span>
 							</div>
 						)}
-						<LiveComposer
-							key={snapshot.active?.id ?? "no-conversation"}
+						{snapshot.active && <LiveComposer
+							key={snapshot.active.id}
 							snapshot={snapshot}
 							activeProject={project}
 							draft={app.draft}
@@ -3616,12 +3555,15 @@ function Desktop({ api }: { api: DesktopAPI }) {
 							onUpdateSandbox={saveSandbox}
 							openSettings={() => { setConnecting(!snapshot.models.length); setSettings(true); }}
 							onBuiltinSlash={handleBuiltinSlash}
+							onOpenPalette={() => setPaletteOpen(true)}
+							welcome={welcome}
 							onCompactInstructions={(customInstructions) => void app.command({ type: "compact", customInstructions })}
 							onBtw={(q) => void runBtw(q)}
 							onLoop={(args) => void runLoop(args)}
 							onFocusSubagentPanel={() => subagentPanelRef.current?.focusFirst() ?? false}
 							inputRef={composerInputRef}
 							gitBranch={gitSummary?.isGit && gitSummary.branch ? gitSummary.branch : undefined}
+							reviewCosts={reviewCosts}
 							backgroundWork={(() => {
 								const work = backgroundWork(tasksList, externalTasksList, snapshot.active?.id);
 								return { ...work, shells: activeShellRecords.filter((shell) => shell.status === "running").length };
@@ -3667,13 +3609,18 @@ function Desktop({ api }: { api: DesktopAPI }) {
 										label: `${activeChildren} 个子任务运行中`,
 									};
 								}
-								return {
-									active: false,
-									label: ready ? "就绪 · 可直接输入或按 / 唤出命令" : "引擎连接中…",
-								};
+								return ready ? undefined : { active: false, label: "引擎连接中…" };
 							})()}
 							fail={app.fail}
-						/>
+						/>}
+						{welcome && werewolf?.enabled && (
+							<div className="cc-review-disclosure">
+								<MoonWatchIcon size={15} />
+								<span>自动核验可能额外调用模型</span>
+								{reviewModel && <code title={reviewModel}>{reviewModel}</code>}
+								<button type="button" disabled={togglingWerewolf} onClick={changeWerewolf}>关闭自动核验</button>
+							</div>
+						)}
 						</div>
 							</>
 						)}

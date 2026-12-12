@@ -12,6 +12,7 @@ import { SlidingTabList } from "./SegmentedTabs.tsx";
 import { AnimatedDetails, SmoothCollapse } from "./SmoothCollapse.tsx";
 import { formatReviewNotes, readReviewView, reviewLocation, reviewRevision, saveReviewView, type ReviewPosition, type ReviewView } from "./workspace-review-state.ts";
 import "./workspace-review.css";
+import "./workspace-panel.css";
 
 const defaultPosition: ReviewPosition = { hunk: 0, top: 0 };
 const workspaceSource = "workspace";
@@ -21,6 +22,50 @@ const worktreeStatuses: Record<string, string> = { A: "新增", C: "复制", D: 
 
 function errorMessage(cause: unknown): string {
 	return cause instanceof Error ? cause.message : String(cause);
+}
+
+function WorkspacePath({ path }: { path: string }) {
+	const start = path.lastIndexOf("/") + 1;
+	return (
+		<span className="file-name cc-workspace-path" title={path}>
+			{start > 0 && <em className="cc-file-dir">{path.slice(0, start)}</em>}
+			<strong className="cc-file-base">{path.slice(start)}</strong>
+		</span>
+	);
+}
+
+function WorkspaceCopy({ text, path = false }: { text: string; path?: boolean }) {
+	const [feedback, setFeedback] = useState("");
+	const sequence = useRef(0);
+	const timer = useRef<number | undefined>(undefined);
+	useEffect(() => {
+		setFeedback("");
+		return () => {
+			sequence.current++;
+			window.clearTimeout(timer.current);
+		};
+	}, [text]);
+	const copy = async () => {
+		const id = ++sequence.current;
+		window.clearTimeout(timer.current);
+		const ok = await copyText(text).catch(() => false);
+		if (sequence.current !== id) return;
+		setFeedback(ok ? "已复制" : "复制失败");
+		timer.current = window.setTimeout(() => setFeedback(""), ok ? 1800 : 3200);
+	};
+	const label = path ? "复制相对路径" : "复制文件内容";
+	return (
+		<button
+			type="button"
+			className={`cc-mini-btn cc-workspace-copy${path ? " is-path" : ""}${feedback === "已复制" ? " is-copied" : feedback ? " is-failed" : ""}`}
+			title={feedback || label}
+			aria-label={path ? label : undefined}
+			onClick={copy}
+		>
+			{feedback === "已复制" ? <Check size={14} /> : <Copy size={14} />}
+			<span aria-live="polite">{feedback || (path ? "" : "复制")}</span>
+		</button>
+	);
 }
 
 function visibleTreeRows(entries: FileEntry[], expanded: Record<string, boolean>, children: Record<string, FileEntry[]>) {
@@ -116,7 +161,6 @@ export function WorkspacePanel({
 	const turnPosition = view.turn.checkpointId === checkpointId ? view.turn : defaultPosition;
 	const position = turnReview ? turnPosition : view.workspace;
 	const selectedPath = pane === "files" ? view.files.path : position.path;
-	const nameStart = (selectedPath?.lastIndexOf("/") ?? -1) + 1;
 	const source = turnReview ? checkpointId : workspaceSource;
 	const [commitDraft, setCommitDraft] = useState<{ message: string; stagedVersion?: string }>({ message: "" });
 	const commitMessage = commitDraft.message;
@@ -133,7 +177,8 @@ export function WorkspacePanel({
 	const [analyzing, setAnalyzing] = useState(false);
 	const [line, setLine] = useState("1");
 	const [column, setColumn] = useState("1");
-	const [copiedFile, setCopiedFile] = useState(false);
+	const filterInput = useRef<HTMLInputElement>(null);
+	const changeList = useRef<HTMLDivElement>(null);
 	const [fileFilter, setFileFilter] = useState("");
 	const [filterResult, setFilterResult] = useState<{ key: string; entries: FileEntry[]; error?: string }>();
 	const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
@@ -178,6 +223,12 @@ export function WorkspacePanel({
 	const fileIndex = selectedPath ? reviewPaths.indexOf(selectedPath) : -1;
 	const hunkCount = pane === "changes" && content ? diffHunkCount(content.text) : 0;
 	const activeHunk = Math.max(0, Math.min(position.hunk, hunkCount - 1));
+
+	useLayoutEffect(() => {
+		if (pane !== "changes" || fileIndex < 0) return;
+		// Keep the selected file visible when stepping through a long review.
+		changeList.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+	}, [pane, source, fileIndex, selectedPath]);
 
 	const setPosition = (next: ReviewPosition) => updateView((current) => turnReview
 		? { ...current, turn: { ...next, checkpointId } }
@@ -326,7 +377,7 @@ export function WorkspacePanel({
 				aria-posinset={position}
 				aria-setsize={size}
 				aria-busy={isExpanded && !subTreeEntries[entry.path]}
-				style={{ paddingLeft: `${8 + (level - 1) * 16 + (entry.directory ? 0 : 17)}px` }}
+				style={{ paddingLeft: `min(45%, ${8 + (level - 1) * 16 + (entry.directory ? 0 : 17)}px)` }}
 				onFocus={() => setTreeFocusPath(entry.path)}
 				onClick={() => entry.directory ? toggleTreeDir(entry.path) : openFile(entry.path)}
 				onDoubleClick={entry.directory ? () => openDirectory(entry.path) : undefined}
@@ -363,7 +414,7 @@ export function WorkspacePanel({
 				) : (
 					<FileCode2 size={14} />
 				)}
-				<span>{entry.name}</span>
+				<span title={entry.path}>{entry.name}</span>
 			</button>
 		);
 	});
@@ -426,7 +477,7 @@ export function WorkspacePanel({
 			if (current) setLoadedCheckpointId(checkpointId);
 		});
 		return () => { current = false; };
-	}, [pane, view.scope, checkpointId, conversationId, refresh]);
+	}, [pane, view.scope, checkpointId, conversationId, revision, refresh]);
 
 	const firstTurnFile = filteredTurnFiles[0]?.path;
 	useEffect(() => {
@@ -643,25 +694,16 @@ export function WorkspacePanel({
 		}
 	};
 
-	const splitPath = (fullPath: string) => {
-		const idx = fullPath.lastIndexOf("/");
-		return idx === -1 ? { dir: "", base: fullPath } : { dir: fullPath.slice(0, idx + 1), base: fullPath.slice(idx + 1) };
-	};
-
 	const statusTone = (label: string) =>
 		label === "新增" ? "added" : label === "删除" ? "deleted" : label === "未跟踪" ? "untracked" : "modified";
 
 	const renderWorkspaceFile = (change: Change, staged: boolean) => {
 		const statusLabel = change.status === "??" ? "未跟踪" : (worktreeStatuses[staged ? change.status[0] : change.status.at(-1)!] ?? "修改");
-		const parts = splitPath(change.path);
 		return (
 			<div key={`${staged ? "staged" : "unstaged"}-${change.path}`} className="cc-change-row">
 				<button type="button" className="cc-change-open" aria-current={change.path === selectedPath ? "true" : undefined} onClick={() => open(change.path)}>
 					<FileCode2 size={14} />
-					<span className="file-name" title={change.path}>
-						{parts.dir && <em className="cc-file-dir">{parts.dir}</em>}
-						<strong className="cc-file-base">{parts.base}</strong>
-					</span>
+					<WorkspacePath path={change.path} />
 					<span className={`cc-status-tag status-${statusTone(statusLabel)}`}>{statusLabel}</span>
 				</button>
 				{onOpenInEditor && <OpenInEditorButton path={change.path} open={onOpenInEditor} />}
@@ -788,6 +830,8 @@ export function WorkspacePanel({
 							</div>
 						</AnimatedDetails>
 					)}
+					{turnReview && activeCheckpoint?.status === "restored" && <p className="subtle-note workspace-review-hint">已恢复到检查点。下方显示恢复前的历史差异。</p>}
+					{turnReview && activeCheckpoint?.status === "partially-restored" && <p className="subtle-note workspace-review-hint">已部分恢复。下方显示原始差异，当前状态请查看工作区。</p>}
 					{turnReview && !checkpointId && <p className="subtle-note workspace-review-hint">当前轮次没有可关联的检查点。可查看整个工作区的未提交改动。</p>}
 					{turnReview && checkpointId && !activeCheckpoint && !listError && <p className="subtle-note workspace-review-hint" role="status">正在读取本轮检查点…</p>}
 					{turnReview && !!activeCheckpoint?.excludedFiles && <p className="subtle-note workspace-review-hint">
@@ -799,21 +843,17 @@ export function WorkspacePanel({
 						</p>
 					)}
 					<div className="workspace-review-body">
-						<div className="changed-file-list workspace-review-files" aria-label="改动文件">
+						<div ref={changeList} className="changed-file-list workspace-review-files" aria-label="改动文件">
 							{turnReview ? (
 								<>
-									{filteredTurnFiles.length > 0 && <div className="cc-change-section">本轮变更 · {filteredTurnFiles.length} 个文件</div>}
+									{filteredTurnFiles.length > 0 && <div className="cc-change-section">{activeCheckpoint?.status === "restored" || activeCheckpoint?.status === "partially-restored" ? "原始改动" : "本轮变更"} · {filteredTurnFiles.length} 个文件</div>}
 									{filteredTurnFiles.map((change) => {
 										const statusLabel = { added: "新增", modified: "修改", deleted: "删除", "type-changed": "类型变化" }[change.status];
-										const parts = splitPath(change.path);
 										return (
 											<div key={change.path} className="cc-change-row">
 												<button type="button" className="cc-change-open" aria-current={change.path === selectedPath ? "true" : undefined} onClick={() => open(change.path)}>
 													<FileCode2 size={14} />
-													<span className="file-name" title={change.path}>
-														{parts.dir && <em className="cc-file-dir">{parts.dir}</em>}
-														<strong className="cc-file-base">{parts.base}</strong>
-													</span>
+													<WorkspacePath path={change.path} />
 													<span className={`cc-status-tag status-${statusTone(statusLabel)}`}>{statusLabel}</span>
 												</button>
 											</div>
@@ -863,8 +903,8 @@ export function WorkspacePanel({
 							<div className="workspace-review-preview">
 								<div className="workspace-review-navigation">
 									<div className="workspace-review-path" title={selectedPath}>
-										{nameStart > 0 && <span>{selectedPath.slice(0, nameStart)}</span>}
-										<strong>{selectedPath.slice(nameStart)}</strong>
+										<WorkspacePath path={selectedPath} />
+										<WorkspaceCopy text={selectedPath} path />
 									</div>
 									<div className="workspace-review-toolbar">
 										{fileIndex >= 0 && reviewPaths.length > 1 && <div className="workspace-review-stepper" role="group" aria-label="切换文件">
@@ -878,12 +918,12 @@ export function WorkspacePanel({
 											<IconButton icon={ChevronDown} label="下一处" disabled={activeHunk >= hunkCount - 1} onClick={() => jumpToHunk(activeHunk + 1)} />
 										</div>}
 										<div className="workspace-review-actions" role="group" aria-label="差异操作">
-											<button type="button" className="cc-mini-btn" title="切换统一/分栏对比" onClick={() => updateView((current) => ({ ...current, diffMode: current.diffMode === "split" ? "unified" : "split" }))}>
+											<button type="button" className="cc-mini-btn" title="切换统一/分栏对比" aria-pressed={view.diffMode === "split"} onClick={() => updateView((current) => ({ ...current, diffMode: current.diffMode === "split" ? "unified" : "split" }))}>
 												<Columns2 size={12} /> {view.diffMode === "split" ? "分栏" : "统一"}
 											</button>
 											{onOpenInEditor && <IconButton icon={ExternalLink} label="在编辑器打开" onClick={() => onOpenInEditor(selectedPath)} />}
 											{onReferenceFile && <button type="button" className="cc-mini-btn" onClick={() => onReferenceFile(selectedPath)}>引用</button>}
-											{turnReview && checkpointId && onOpenCheckpoint && !readOnly && content && (
+											{turnReview && checkpointId && onOpenCheckpoint && !readOnly && content && activeCheckpoint && !activeCheckpoint.restoredPaths.includes(selectedPath) && (
 												<button type="button" className="cc-mini-btn" onClick={() => onOpenCheckpoint(checkpointId, selectedPath)}>
 													<RotateCcw size={12} /> 恢复此文件…
 												</button>
@@ -891,7 +931,7 @@ export function WorkspacePanel({
 										</div>
 									</div>
 								</div>
-								<div className="live-file-content live-diff workspace-review-diff" ref={scroller} onScroll={saveScroll}>
+								<div className="live-file-content live-diff workspace-review-diff" tabIndex={0} role="region" aria-label="文件差异" ref={scroller} onScroll={saveScroll}>
 									{content ? <UnifiedDiffView diff={content.text} filePath={selectedPath} mode={view.diffMode} hideFileHeader onReview={onSendReview && !sending ? (anchor) => void addReview(anchor) : undefined} />
 										: contentError?.requestId === requestId ? <p className="subtle-note" role="alert">{contentError.message}</p>
 											: <p className="subtle-note" role="status">正在读取文件差异…</p>}
@@ -950,23 +990,12 @@ export function WorkspacePanel({
 								<button type="button" onClick={() => openDirectory(view.files.directory)}>
 									<ArrowLeft size={14} /> 返回
 								</button>
-								<span title={selectedPath}>{selectedPath}</span>
+								<div className="workspace-review-path" title={selectedPath}>
+									<WorkspacePath path={selectedPath} />
+									<WorkspaceCopy text={selectedPath} path />
+								</div>
 								<div className="file-preview-actions" role="group" aria-label="文件操作">
-									{content?.text && (
-										<button
-											type="button"
-											className={`cc-mini-btn ${copiedFile ? "is-copied" : ""}`.trim()}
-											onClick={() => {
-												void copyText(content.text).then((ok) => {
-													if (!ok) return;
-													setCopiedFile(true);
-													window.setTimeout(() => setCopiedFile(false), 1400);
-												});
-											}}
-										>
-											{copiedFile ? <Check size={12} /> : <Copy size={12} />} {copiedFile ? "已复制" : "复制"}
-										</button>
-									)}
+									{content?.text && <WorkspaceCopy text={content.text} />}
 									{conversationId && <button type="button" className={`cc-mini-btn ${intelligence ? "active" : ""}`.trim()} disabled={analyzing || !content} onClick={() => void inspect()}>{analyzing ? "分析中…" : "代码分析"}</button>}
 									{onOpenInEditor && <button type="button" className="cc-mini-btn" onClick={() => onOpenInEditor(selectedPath)}><ExternalLink size={12} /> 编辑器</button>}
 									{onReferenceFile && <button type="button" className="cc-mini-btn" onClick={() => onReferenceFile(selectedPath)}>引用</button>}
@@ -994,7 +1023,7 @@ export function WorkspacePanel({
 									</AnimatedDetails>
 								</section>
 							)}
-							<div className="live-file-content" ref={scroller} onScroll={saveScroll}>
+							<div className="live-file-content" tabIndex={0} role="region" aria-label="文件内容" ref={scroller} onScroll={saveScroll}>
 								{content ? (
 									content.text ? (
 										<CodeLines
@@ -1037,13 +1066,23 @@ export function WorkspacePanel({
 									<Search size={13} aria-hidden="true" />
 									<input
 										type="search"
+										ref={filterInput}
 										aria-label="过滤项目文件"
+										onKeyDown={(event) => {
+											if (event.key !== "Escape" || event.nativeEvent.isComposing || !fileFilter) return;
+											event.preventDefault();
+											event.stopPropagation();
+											setFileFilter("");
+										}}
 										placeholder="按文件名或路径快速搜索…"
 										value={fileFilter}
 										onChange={(e) => setFileFilter(e.target.value)}
 									/>
 									{fileFilter && (
-										<button type="button" className="cc-files-search-clear" aria-label="清除文件过滤" onClick={() => setFileFilter("")}>
+										<button type="button" className="cc-files-search-clear" aria-label="清除文件过滤" onClick={() => {
+											setFileFilter("");
+											filterInput.current?.focus();
+										}}>
 											<X size={12} />
 										</button>
 									)}
@@ -1060,10 +1099,11 @@ export function WorkspacePanel({
 											<button
 												type="button"
 												key={entry.path}
+												aria-label={entry.path}
 												onClick={() => entry.directory ? openDirectory(entry.path) : openFile(entry.path, undefined, true)}
 											>
 												{entry.directory ? <Folder size={15} /> : <FileCode2 size={15} />}
-												<span title={entry.path}>{entry.path}</span>
+												<WorkspacePath path={entry.path} />
 											</button>
 										))
 									) : (

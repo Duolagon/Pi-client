@@ -1,7 +1,5 @@
 /* ═══════════════════════════════════════════════════════════════════════════
    Pi Desktop — Mist Light Surface Refinement & 6-Tier Agentic Motion System
-   Loaded last in main.tsx so unified tokens, layout polish, and spring motion
-   apply cleanly without fighting legacy prototype cascade order.
    ═══════════════════════════════════════════════════════════════════════════ */
 
 :root {
@@ -366,19 +364,6 @@ body.cc-resizing .cc-terminal-track {
 
 button:not(:disabled):active {
 	transform: scale(0.978);
-}
-
-.cc-starter-chip {
-	transition:
-		transform 180ms var(--ease-spring),
-		box-shadow 180ms ease,
-		border-color 180ms ease,
-		background 180ms ease;
-}
-
-.cc-starter-chip:hover {
-	transform: translateY(-1.5px);
-	box-shadow: var(--elev-2);
 }
 
 /* ── 4. Transcript Redesign: Right-Aligned User Bubble & Timeline Tool Rail ── */
@@ -1516,227 +1501,7 @@ button:not(:disabled):active {
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
-   8. Hero Empty State, Bento Starter Cards & Sidebar Navigation Polish
-   ═══════════════════════════════════════════════════════════════════════════ */
-
-.cl-empty {
-	gap: 22px;
-	padding: 52px 24px 36px;
-}
-
-.cc-empty-hero {
-	display: flex;
-	flex-direction: column;
-	align-items: center;
-	gap: 12px;
-}
-
-.cl-empty-emblem {
-	width: 56px;
-	height: 56px;
-	border-radius: 16px;
-	background: linear-gradient(145deg, var(--cl-surface) 0%, var(--cl-clay-soft) 100%);
-	border: 1px solid color-mix(in srgb, var(--cl-clay) 20%, var(--cl-line));
-	box-shadow:
-		0 8px 24px -8px color-mix(in srgb, var(--cl-clay) 24%, transparent),
-		var(--elev-1);
-	color: var(--cl-clay);
-}
-
-.cl-empty h1 {
-	font-family: var(--font-ui);
-	font-size: 23px;
-	font-weight: 650;
-	letter-spacing: -0.024em;
-	line-height: 1.28;
-	margin: 0;
-}
-
-.cc-empty-context-pill {
-	display: inline-flex;
-	align-items: center;
-	gap: 6px;
-	height: 26px;
-	padding: 0 11px;
-	border-radius: var(--r-pill);
-	background: var(--cl-soft);
-	border: 1px solid var(--cl-line-soft);
-	color: var(--cl-2);
-	font-size: 12px;
-	font-weight: 500;
-}
-
-.cc-empty-context-pill svg {
-	color: var(--cl-clay);
-	flex-shrink: 0;
-}
-
-.cc-empty-context-pill code {
-	font-family: var(--mono);
-	font-size: 11.5px;
-	color: var(--cl-2);
-}
-
-.cc-empty-dot {
-	width: 3px;
-	height: 3px;
-	border-radius: 50%;
-	background: var(--cl-3);
-	opacity: 0.55;
-}
-
-.cc-starter-grid {
-	display: grid;
-	grid-template-columns: repeat(3, minmax(0, 1fr));
-	gap: 10px;
-	width: min(670px, 100%);
-	animation: cc-fade-up 240ms var(--ease-out-expo) both;
-}
-
-.cc-starter-card {
-	position: relative;
-	display: flex;
-	flex-direction: column;
-	align-items: flex-start;
-	gap: 10px;
-	padding: 13px 14px;
-	border-radius: 13px;
-	background: var(--cl-surface);
-	border: 1px solid var(--cl-line);
-	box-shadow: var(--elev-1);
-	text-align: left;
-}
-
-.cc-starter-card:hover {
-	border-color: color-mix(in srgb, var(--cl-clay) 38%, var(--cl-line));
-	transform: translateY(-2px);
-	box-shadow: var(--elev-2);
-}
-
-.cc-starter-icon {
-	width: 30px;
-	height: 30px;
-	border-radius: 8px;
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-}
-
-.cc-starter-icon.tone-blue {
-	background: var(--cl-clay-soft);
-	color: var(--cl-clay);
-}
-
-.cc-starter-icon.tone-emerald {
-	background: var(--cl-green-soft);
-	color: var(--cl-green);
-}
-
-.cc-starter-icon.tone-amber {
-	background: var(--cl-amber-soft);
-	color: var(--cl-amber);
-}
-
-.cc-starter-copy {
-	display: flex;
-	flex-direction: column;
-	gap: 3px;
-	min-width: 0;
-}
-
-.cc-starter-copy strong {
-	font-size: 13px;
-	font-weight: 600;
-	color: var(--cl-1);
-}
-
-.cc-starter-copy small {
-	font-size: 11.5px;
-	line-height: 1.45;
-	color: var(--cl-3);
-}
-
-.cc-starter-arrow {
-	position: absolute;
-	top: 12px;
-	right: 12px;
-	color: var(--cl-3);
-	opacity: 0.45;
-	transition: transform 180ms var(--ease-spring), opacity 180ms ease, color 180ms ease;
-}
-
-.cc-starter-card:hover .cc-starter-arrow {
-	opacity: 1;
-	color: var(--cl-clay);
-	transform: translate(2px, -2px);
-}
-
-@container conversation (max-width: 580px) {
-	.cc-starter-grid {
-		grid-template-columns: 1fr;
-		max-width: 420px;
-	}
-	.cc-starter-card {
-		flex-direction: row;
-		align-items: center;
-		padding-right: 34px;
-	}
-	.cc-starter-arrow {
-		top: 50%;
-		transform: translateY(-50%);
-	}
-	.cc-starter-card:hover .cc-starter-arrow {
-		transform: translate(2px, calc(-50% - 1px));
-	}
-}
-
-.cc-empty-hints {
-	display: flex;
-	flex-wrap: wrap;
-	justify-content: center;
-	gap: 8px 14px;
-	margin-top: 2px;
-	font-size: 12px;
-	color: var(--cl-3);
-}
-
-.cc-empty-hints span {
-	display: inline-flex;
-	align-items: center;
-	gap: 5px;
-}
-
-.cc-empty-hints kbd {
-	font-family: var(--mono);
-	font-size: 11px;
-	padding: 2px 6px;
-	border-radius: 5px;
-	background: var(--cl-soft);
-	border: 1px solid var(--cl-line);
-	box-shadow: 0 1px 0 var(--cl-line);
-	color: var(--cl-2);
-}
-
-@media (max-height: 700px) {
-	.cl-empty {
-		gap: 12px;
-		padding: 16px 20px;
-	}
-	.cc-empty-hero {
-		gap: 8px;
-	}
-	.cl-empty-emblem {
-		width: 42px;
-		height: 42px;
-		border-radius: 12px;
-	}
-	.cc-starter-card {
-		padding-block: 8px;
-	}
-}
-
-/* ═══════════════════════════════════════════════════════════════════════════
-   9. Unified Dynamic Composer Dock & Elevated Approval Cards
+   8. Unified Dynamic Composer Dock & Elevated Approval Cards
    ═══════════════════════════════════════════════════════════════════════════ */
 
 .cc-composer-dock-stack {
@@ -2496,7 +2261,7 @@ button:not(:disabled):active {
 }
 
 /* 12.1 Pointer-Tracking Specular Spotlight on Cards & Composer Dock (no overflow clip!) */
-:is(.cc-starter-card, .cl-composer-box, .cc-completion-card, .cc-inline-approval, .cc-status-card, .cc-tool-ctrl-row, .cc-agent-item, .cc-rewind-item, .cc-doctor-row, .cc-subagent-row, .cc-pr-card)[data-spot="true"] {
+:is(.cc-status-card, .cc-tool-ctrl-row, .cc-agent-item, .cc-rewind-item, .cc-doctor-row, .cc-subagent-row, .cc-pr-card)[data-spot="true"] {
 	background-image: radial-gradient(
 		250px circle at var(--mx, 50%) var(--my, 50%),
 		color-mix(in srgb, var(--cl-clay) 13.5%, transparent) 0%,
@@ -2505,8 +2270,8 @@ button:not(:disabled):active {
 	);
 }
 
-:root[data-theme="dark"] :is(.cc-starter-card, .cl-composer-box, .cc-completion-card, .cc-inline-approval, .cc-status-card, .cc-tool-ctrl-row, .cc-agent-item, .cc-rewind-item, .cc-doctor-row, .cc-subagent-row, .cc-pr-card)[data-spot="true"],
-:root[data-theme="grail"] :is(.cc-starter-card, .cl-composer-box, .cc-completion-card, .cc-inline-approval, .cc-status-card, .cc-tool-ctrl-row, .cc-agent-item, .cc-rewind-item, .cc-doctor-row, .cc-subagent-row, .cc-pr-card)[data-spot="true"] {
+:root[data-theme="dark"] :is(.cc-status-card, .cc-tool-ctrl-row, .cc-agent-item, .cc-rewind-item, .cc-doctor-row, .cc-subagent-row, .cc-pr-card)[data-spot="true"],
+:root[data-theme="grail"] :is(.cc-status-card, .cc-tool-ctrl-row, .cc-agent-item, .cc-rewind-item, .cc-doctor-row, .cc-subagent-row, .cc-pr-card)[data-spot="true"] {
 	background-image: radial-gradient(
 		280px circle at var(--mx, 50%) var(--my, 50%),
 		color-mix(in srgb, var(--cl-clay) 16.5%, transparent) 0%,
@@ -2665,15 +2430,6 @@ button:not(:disabled):active {
 
 .cl-conv.selected::before {
 	animation: cc-accent-bar-in 220ms var(--ease-pop) both;
-}
-
-.cc-starter-card .cc-starter-icon {
-	transition: transform 220ms var(--ease-pop), box-shadow 200ms ease;
-}
-
-.cc-starter-card:hover .cc-starter-icon {
-	transform: scale(1.08) rotate(-3deg);
-	box-shadow: 0 4px 12px -3px color-mix(in srgb, currentColor 28%, transparent);
 }
 
 /* Floating frosted glass Jump-to-Latest pill with bobbing arrow */

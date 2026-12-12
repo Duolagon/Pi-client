@@ -1,5 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { copyText } from "./clipboard.ts";
+import { promptText, summarizeTurn, toolOutcome, type ToolOutcome } from "./transcript-presentation.ts";
+import "./transcript.css";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArrowDownToLine, Bot, Check, Circle, CircleAlert, ChevronRight, Copy, ExternalLink, Eye, FilePen, FileText, GitFork, Globe, ListChecks, LoaderCircle, RotateCcw, Search, Sparkles, Square, Terminal as TerminalIcon } from "lucide-react";
@@ -119,13 +121,56 @@ function countLines(text: string): number {
 	return text.replace(/\r?\n$/, "").split("\n").length;
 }
 
-function linesLabel(count: number): string {
-	return `${count} ${count === 1 ? "line" : "lines"}`;
+const copyActions = {
+	prompt: "复制提示词",
+	reply: "复制回复 Markdown",
+	code: "复制代码",
+	command: "复制命令",
+	output: "复制输出",
+	preview: "复制预览",
+};
+
+function TranscriptCopy({ text, kind }: { text: string; kind: keyof typeof copyActions }) {
+	const [feedback, setFeedback] = useState<"done" | "failed" | null>(null);
+	const operation = useRef(0);
+	const timer = useRef<number | undefined>(undefined);
+	useEffect(() => {
+		setFeedback(null);
+		return () => {
+			operation.current++;
+			window.clearTimeout(timer.current);
+		};
+	}, [text]);
+	if (!text.trim()) return null;
+	const copy = async () => {
+		const id = ++operation.current;
+		window.clearTimeout(timer.current);
+		const ok = await copyText(text).catch(() => false);
+		if (id !== operation.current) return;
+		setFeedback(ok ? "done" : "failed");
+		timer.current = window.setTimeout(() => setFeedback(null), ok ? 1800 : 3200);
+	};
+	const label = copyActions[kind];
+	const idleText = kind === "prompt" ? "" : kind === "reply" || kind === "code" ? "复制" : label;
+	const message = feedback === "done" ? "已复制" : feedback === "failed" ? "复制失败" : "";
+	const Icon = feedback === "done" ? Check : feedback === "failed" ? CircleAlert : Copy;
+	const className = kind === "reply" ? "cc-meta-action" : kind === "prompt" ? "cc-prompt-copy" : "cc-codeblock-copy";
+	return (
+		<>
+			<button
+				type="button"
+				className={`${className}${feedback === "done" ? " is-copied" : feedback === "failed" ? " is-failed" : ""}`}
+				title={feedback === "failed" ? "复制失败，点击重试" : kind === "prompt" && message ? message : label}
+				aria-label={kind === "reply" ? undefined : label}
+				onClick={copy}
+			>
+				<Icon size={13} aria-hidden="true" />
+				<span>{message || idleText}</span>
+			</button>
+			<span role="status" className="cc-visually-hidden" aria-atomic="true">{message}</span>
+		</>
+	);
 }
-
-
-type CopyState = "idle" | "done" | "failed";
-const copyLabel: Record<CopyState, string> = { idle: "复制", done: "已复制", failed: "复制失败" };
 
 const SHELL_LANGS = new Set(["bash", "sh", "zsh", "shell", "console"]);
 
@@ -168,7 +213,6 @@ function CodeBlock({
 	forceExpand?: boolean;
 	onRunInTerminal?: (cmd: string) => void;
 }) {
-	const [copied, setCopied] = useState<CopyState>("idle");
 	const [wrapped, setWrapped] = useState(false);
 	const [expanded, setExpanded] = useState(false);
 	const match = /language-([^\s]+)/.exec(className || "");
@@ -183,20 +227,20 @@ function CodeBlock({
 	const isExpanded = expanded || forceExpand;
 	const canRun = Boolean(onRunInTerminal && SHELL_LANGS.has(lang) && raw.trim());
 
-	const copy = () => {
-		void copyText(raw).then((ok) => {
-			setCopied(ok ? "done" : "failed");
-			setTimeout(() => setCopied("idle"), 1500);
-		});
-	};
+	const highlighted = useMemo(() => highlightCode(raw, lang), [raw, lang]);
+	const codeLabel = `${fileHint ? `${lang} · ${fileHint}` : lang}${lineCount > 6 ? ` · ${lineCount} 行` : ""}`;
+	const toggleRef = useRef<HTMLButtonElement>(null);
+	const restoreToggle = useRef(false);
+	useLayoutEffect(() => {
+		if (!restoreToggle.current) return;
+		restoreToggle.current = false;
+		toggleRef.current?.scrollIntoView({ block: "nearest" });
+	}, [isExpanded]);
 
 	return (
 		<div className={`cc-codeblock ${wrapped ? "is-wrapped" : ""} ${collapsible && !isExpanded ? "is-collapsed" : ""}`.trim()}>
 			<div className="cc-codeblock-head">
-				<span className="cc-codeblock-lang">
-					{fileHint ? `${lang} · ${fileHint}` : lang}
-					{lineCount > 6 ? ` · ${lineCount} 行` : ""}
-				</span>
+				<span className="cc-codeblock-lang" title={codeLabel}>{codeLabel}</span>
 				<div className="cc-codeblock-actions">
 					{canRun && (
 						<button
@@ -209,32 +253,34 @@ function CodeBlock({
 							<span>填入终端</span>
 						</button>
 					)}
-					{raw.length > 80 && (
+					{(wrapped || raw.length > 80 || /[^\n]{32}/.test(raw)) && (
 						<button
 							type="button"
 							className={`cc-codeblock-copy ${wrapped ? "active" : ""}`.trim()}
 							onClick={() => setWrapped((v) => !v)}
 							title="切换代码自动换行"
+							aria-pressed={wrapped}
 						>
 							<span>{wrapped ? "取消换行" : "自动换行"}</span>
 						</button>
 					)}
-					<button
-						type="button"
-						className={`cc-codeblock-copy ${copied === "done" ? "is-copied" : ""}`}
-						onClick={copy}
-						aria-label="复制代码"
-					>
-						{copied === "done" ? <Check size={12} /> : <Copy size={12} />}
-						<span role={copied === "failed" ? "alert" : undefined}>{copyLabel[copied]}</span>
-					</button>
+					<TranscriptCopy kind="code" text={raw} />
 				</div>
 			</div>
 			<pre>
-				<code className={className}>{highlightCode(raw, lang)}</code>
+				<code className={className}>{highlighted}</code>
 			</pre>
-			{collapsible && (
-				<button type="button" className="cc-codeblock-expand" onClick={() => setExpanded((v) => !v)}>
+			{collapsible && !forceExpand && (
+				<button
+					type="button"
+					className="cc-codeblock-expand"
+					ref={toggleRef}
+					aria-expanded={isExpanded}
+					onClick={() => {
+						restoreToggle.current = isExpanded;
+						setExpanded(!isExpanded);
+					}}
+				>
 					{isExpanded ? "收起代码" : `展开全部 ${lineCount} 行`}
 				</button>
 			)}
@@ -333,27 +379,6 @@ const MarkdownContent = memo(function MarkdownContent({
 	);
 });
 
-function CopyTurnButton({ text }: { text: string }) {
-	const [copied, setCopied] = useState<CopyState>("idle");
-	if (!text.trim()) return null;
-	return (
-		<button
-			type="button"
-			className={`cc-meta-action ${copied === "done" ? "is-copied" : ""}`}
-			onClick={() => {
-				void copyText(text).then((ok) => {
-					setCopied(ok ? "done" : "failed");
-					setTimeout(() => setCopied("idle"), 1400);
-				});
-			}}
-			title="复制回复 Markdown"
-		>
-			{copied === "done" ? <Check size={11} /> : <Copy size={11} />}
-			<span role={copied === "failed" ? "alert" : undefined}>{copyLabel[copied]}</span>
-		</button>
-	);
-}
-
 const noticeStatusLabel: Record<string, string> = { completed: "已完成", failed: "失败", stopped: "已停止" };
 const noticeStopLabel: Record<string, string> = { user_stop: "用户停止", restart: "应用重启" };
 const checkStatusLabel: Record<VerificationCheck["status"], string> = {
@@ -364,28 +389,6 @@ const checkStatusLabel: Record<VerificationCheck["status"], string> = {
 	stopped: "已停止",
 	timed_out: "已超时",
 };
-
-function CopyUserButton({ text }: { text: string }) {
-	const [copied, setCopied] = useState(false);
-	if (!text.trim()) return null;
-	return (
-		<button
-			type="button"
-			className={copied ? "is-copied" : undefined}
-			aria-label="复制提示词"
-			title={copied ? "已复制" : "复制提示词"}
-			onClick={() => {
-				void copyText(text).then((ok) => {
-					if (!ok) return;
-					setCopied(true);
-					setTimeout(() => setCopied(false), 1400);
-				});
-			}}
-		>
-			{copied ? <Check size={12} /> : <Copy size={12} />}
-		</button>
-	);
-}
 
 const ThinkingBlock = memo(function ThinkingBlock({
 	thinking,
@@ -647,10 +650,10 @@ export function TranscriptView({
 									prevTop: scroller.scrollTop,
 								};
 							}
-							setUnitWindowLimit((prev) => prev + 64);
+							setUnitWindowLimit(visibleUnits.length + 64);
 						}}
 					>
-						显示更早的 {hiddenCount} 条对话记录
+						显示更早的 {Math.min(hiddenCount, 64)} 条对话记录
 					</button>
 				</div>
 			)}
@@ -705,21 +708,14 @@ export function TranscriptView({
 					}
 					const entryId = entryIds?.[messageIndices.get(message) ?? -1];
 					const checkpointId = entryId ? checkpointIds?.[entryId] : undefined;
-					const plainUserText =
-						typeof message.content === "string"
-							? message.content
-							: message.content
-									.filter((block): block is Extract<typeof block, { type: "text" }> => block.type === "text")
-									.filter((block, part) => !(message.role === "user" && part > 0 && isDesktopWorkspaceContext(block.text)))
-									.map((block) => block.text)
-									.join("\n");
+					const plainUserText = promptText(message);
 					const editEntryId = message.role === "user" && onEditPrompt ? entryId : undefined;
 					const hasUserActions = Boolean(plainUserText.trim() || editEntryId || (entryId && onForkPrompt) || (entryId && onRewindPrompt && checkpointId));
 					return (
 						<div className="cl-msg cl-msg-user" key={`user-${message.timestamp}-${index}`} data-transcript-unit={unitKey(unit, index)}>
 							{hasUserActions && (
 								<div className="cc-user-actions">
-									<CopyUserButton text={plainUserText} />
+									<TranscriptCopy kind="prompt" text={plainUserText} />
 									{editEntryId && (
 										<button
 											type="button"
@@ -751,7 +747,7 @@ export function TranscriptView({
 										<span className="cc-ultracode-badge cc-prompt-tier" title="这一轮按 ultracode 档位运行">ultracode</span>
 									)}
 									{typeof message.content === "string" ? (
-										<p>{message.content}</p>
+										<p>{plainUserText}</p>
 									) : (
 										message.content.map((block, part) =>
 											block.type === "text" ? (
@@ -774,13 +770,9 @@ export function TranscriptView({
 				}
 				if (unit.kind === "bash") {
 					const message = unit.message;
-					const ok = message.exitCode === 0;
-					const cleanOut = stripAnsi(message.output);
-					const lines = cleanOut ? cleanOut.trimEnd().split("\n") : [];
-					const preview = lines[0]?.slice(0, 100) || "(No output)";
 					return (
 						<ErrorBoundary key={`bash-${message.timestamp}-${index}`} variant="inline" label="命令输出">
-							<InlineBashBlock command={message.command} output={cleanOut} exitCode={message.exitCode} truncated={message.truncated} fullOutputPath={message.fullOutputPath} ok={ok} preview={preview} forceExpand={forceExpandAll} />
+							<InlineBashBlock message={message} forceExpand={forceExpandAll} />
 						</ErrorBoundary>
 					);
 				}
@@ -819,9 +811,9 @@ export function TranscriptView({
 				const isStreaming = state.streamingIndex !== null && state.streamingIndex >= firstIndex && state.streamingIndex <= lastIndex;
 				const werewolfReview = !isStreaming && werewolfReviews?.length
 					? werewolfReviewForReply(werewolfReviews, last.timestamp, assistantEntryIds?.[lastIndex]) : undefined;
-				const errorMessage = [...unit.messages].reverse().find((message) => message.errorMessage)?.errorMessage;
-				const aborted = unit.messages.some((message) => message.stopReason === "aborted");
-				const usage = last.usage;
+				const usage = summarizeTurn(unit.messages);
+				const { error: errorMessage, aborted } = usage;
+				const reviewCost = werewolfReview?.costUsd ?? 0;
 				let end = lastIndex + 1;
 				for (; end < state.messages.length; end++) {
 					const message = state.messages[end];
@@ -867,8 +859,6 @@ export function TranscriptView({
 									onZoomImage: setLightbox,
 								}),
 							),
-							state,
-							toolResultsById,
 							isLatestTurn,
 							forceExpandAll,
 						)}
@@ -879,27 +869,6 @@ export function TranscriptView({
 							</div>
 						)}
 						{aborted && <p className="cl-stopped">本次回复已停止。</p>}
-						{Boolean(verdict?.checks.length) && (
-							<AnimatedDetails
-								className="cc-turn-checks"
-								summary={
-									<>
-										<span>{verdict!.checks.length} 项检查</span>
-										<ChevronRight size={12} className="cl-tool-chevron" />
-									</>
-								}
-							>
-								<ul>
-									{verdict!.checks.map((check) => (
-										<li key={check.id}>
-											<code>{check.command}</code>
-											<span>{check.shellId && check.status === "pending" ? "等待后台退出结果" : checkStatusLabel[check.status]}{check.exitCode !== undefined ? ` · 退出码 ${check.exitCode}` : ""}</span>
-											{onRerunCheck && <button type="button" className="cc-mini-btn" onClick={() => onRerunCheck(check.command)}>在终端重跑</button>}
-										</li>
-									))}
-								</ul>
-							</AnimatedDetails>
-						)}
 						{!isStreaming && werewolfReview?.status === "contradicted" && (
 							<WerewolfCalloutStrip
 								review={werewolfReview}
@@ -907,16 +876,29 @@ export function TranscriptView({
 								onConfront={onConfrontWerewolf}
 							/>
 						)}
-						{!isStreaming && (last.model || werewolfReview) && (
+						{!isStreaming && (last.model || werewolfReview || turnText.trim() || Boolean(verdict?.checks.length)) && (
 							<footer className="cl-ai-meta">
-								{last.model && <span>{last.model}</span>}
-								{usage && (usage.input > 0 || usage.output > 0) && (
-									<span>
-										{formatTokens(usage.input)} in · {formatTokens(usage.output)} out
-										{usage.cost?.total ? ` · $${usage.cost.total.toFixed(4)}` : ""}
-									</span>
+								{Boolean(verdict?.checks.length) && (
+									<AnimatedDetails
+										className="cc-turn-checks"
+										summary={
+											<>
+												<span>{verdict!.checks.length} 项检查</span>
+												<ChevronRight size={12} className="cl-tool-chevron" />
+											</>
+										}
+									>
+										<ul>
+											{verdict!.checks.map((check) => (
+												<li key={check.id} data-status={check.status}>
+													<code>{check.command}</code>
+													<span>{check.shellId && check.status === "pending" ? "等待后台退出结果" : checkStatusLabel[check.status]}{check.exitCode !== undefined ? ` · 退出码 ${check.exitCode}` : ""}</span>
+													{onRerunCheck && <button type="button" className="cc-mini-btn" title="将命令填入终端，按回车执行" onClick={() => onRerunCheck(check.command)}>在终端重跑</button>}
+												</li>
+											))}
+										</ul>
+									</AnimatedDetails>
 								)}
-								<span>{formatTime(last.timestamp)}</span>
 								{verdict && verdict.omen !== "none" && (
 									<span className={`cc-omen cc-omen-${verdict.omen}`} title={`${verdict.label}：${verdict.reason}`} tabIndex={0} role="img" aria-label={`${verdict.label}：${verdict.reason}`}>
 										<OmenGlyph omen={verdict.omen} width={13} height={13} />
@@ -924,7 +906,18 @@ export function TranscriptView({
 									</span>
 								)}
 								{werewolfReview && <WerewolfBadge review={werewolfReview} onOpen={() => setWerewolfReportId(werewolfReview.id)} />}
-								<CopyTurnButton text={turnText} />
+								<div className="cc-turn-meta">
+									{last.model && <span className="cc-turn-model" title={last.model}>{last.model}</span>}
+									{usage.calls > 0 && (
+										<span title={`本轮主任务 ${usage.calls} 次有用量记录的调用 · 输入 ${usage.input} · 输出 ${usage.output} · 缓存读写 ${usage.cached} Token。费用按模型报价估算，独立鉴定另计。`}>
+											本轮输入 {formatTokens(usage.input)} · 输出 {formatTokens(usage.output)}
+											{usage.cost > 0 && ` · $${usage.cost.toFixed(4)}`}
+										</span>
+									)}
+									{reviewCost > 0 && <span title="狼人核验费用单独计算">核验 ${reviewCost.toFixed(4)}</span>}
+									<time title={new Date(last.timestamp).toLocaleString("zh-CN")}>{formatTime(last.timestamp)}</time>
+								</div>
+								<TranscriptCopy kind="reply" text={turnText} />
 							</footer>
 						)}
 					</article>
@@ -954,7 +947,7 @@ export function TranscriptView({
 }
 
 type TurnBlock = Assistant["content"][number];
-type TurnItem = { key: string; block: TurnBlock; node: ReactNode; live?: boolean };
+type TurnItem = { key: string; block: TurnBlock; node: ReactNode; live?: boolean; outcome?: ToolOutcome };
 
 /** Builds one renderable item per content block of an assistant message; grouping happens per turn. */
 function turnItems({
@@ -1083,36 +1076,36 @@ function turnItems({
 			return;
 		}
 		if (block.type !== "toolCall") return;
-		const todos = block.name === "TodoWrite" ? todoArgs(block.arguments) : undefined;
-		if (todos) {
-			const todoResult = toolResultsById.get(block.id);
-			// A rejected or failed call changed nothing; the generic card shows its error.
-			if (!todoResult?.isError) {
-				items.push({
-					key: block.id,
-					block,
-					node: (
-						<TodoUpdateRow
-							key={block.id}
-							todos={todos}
-							delta={todoDelta(todoHistory.get(block.id), todos)}
-							state={todoResult ? "ok" : isStreaming || state.tools[block.id] ? "run" : "stopped"}
-							forceOpen={expandAll}
-						/>
-					),
-				});
-				return;
-			}
-		}
 		const result = toolResultsById.get(block.id);
 		const progress = state.tools[block.id];
+		const outcome = toolOutcome(result, progress, isStreaming);
+		const todos = block.name === "TodoWrite" ? todoArgs(block.arguments) : undefined;
+		// A rejected or failed call changed nothing; the generic card shows its error.
+		if (todos && outcome !== "error") {
+			items.push({
+				key: block.id,
+				block,
+				node: (
+					<TodoUpdateRow
+						key={block.id}
+						todos={todos}
+						delta={todoDelta(todoHistory.get(block.id), todos)}
+						state={outcome === "done" ? "ok" : outcome === "running" ? "run" : "stopped"}
+						forceOpen={expandAll}
+					/>
+				),
+			});
+			return;
+		}
 		const matchedTask = tasksByCallId.get(block.id);
 		items.push({
 			key: block.id,
 			block,
+			outcome,
 			node: (
 				<ToolCard
 					key={block.id}
+					status={outcome}
 					name={block.name}
 					args={block.arguments}
 					progress={progress}
@@ -1167,8 +1160,6 @@ type EditSpotlight = {
 /** Folds every run of work steps (tool calls plus the thinking between them) in a turn into one ToolGroup. */
 function groupTurnItems(
 	items: TurnItem[],
-	state: Transcript,
-	toolResultsById: Map<string, Extract<Message, { role: "toolResult" }>>,
 	isLatestTurn = false,
 	forceExpand = false,
 ): ReactNode[] {
@@ -1180,6 +1171,7 @@ function groupTurnItems(
 				summary: string;
 				running: boolean;
 				failed: boolean;
+				incomplete: boolean;
 				live: ReactNode[];
 				editSpotlights: EditSpotlight[];
 				children: ReactNode[];
@@ -1196,6 +1188,7 @@ function groupTurnItems(
 		const counts = { bash: 0, read: 0, search: 0, edit: 0, web: 0 };
 		let running = false;
 		let failed = false;
+		let incomplete = false;
 		const live: ReactNode[] = [];
 		const editSpotlights: EditSpotlight[] = [];
 		for (const item of run) {
@@ -1205,16 +1198,13 @@ function groupTurnItems(
 				continue;
 			}
 			counts[GROUP_KIND[b.name]]++;
-			const res = toolResultsById.get(b.id);
-			const isRunning = !res && (state.tools[b.id]?.status ?? "running") === "running";
-			if (res) {
-				if (res.isError) failed = true;
-			} else if (isRunning) {
+			if (item.outcome === "error") failed = true;
+			if (item.outcome === "unknown") incomplete = true;
+			if (item.outcome === "running") {
 				running = true;
 				live.push(item.node);
 			}
-			const succeeded = res ? !res.isError : state.tools[b.id]?.status === "done";
-			if (succeeded && (b.name === "edit" || b.name === "write")) {
+			if (item.outcome === "done" && (b.name === "edit" || b.name === "write")) {
 				const a = asRecord(b.arguments);
 				const path = typeof a.path === "string" ? a.path : typeof a.file_path === "string" ? a.file_path : "文件";
 				if (b.name === "edit") {
@@ -1255,6 +1245,7 @@ function groupTurnItems(
 			summary,
 			running,
 			failed,
+			incomplete,
 			live,
 			editSpotlights,
 			children: run.map((item) => item.node),
@@ -1283,6 +1274,7 @@ function groupTurnItems(
 				summary={entry.summary}
 				running={entry.running}
 				failed={entry.failed}
+				incomplete={entry.incomplete}
 				live={entry.live}
 				editSpotlights={entry.editSpotlights}
 				autoExpandLastEdit={idx === lastEditGroupIdx}
@@ -1365,6 +1357,7 @@ function ToolGroup({
 	summary,
 	running,
 	failed,
+	incomplete,
 	live,
 	editSpotlights,
 	autoExpandLastEdit = false,
@@ -1374,6 +1367,7 @@ function ToolGroup({
 	summary: string;
 	running: boolean;
 	failed: boolean;
+	incomplete: boolean;
 	live: ReactNode[];
 	editSpotlights: EditSpotlight[];
 	autoExpandLastEdit?: boolean;
@@ -1386,12 +1380,13 @@ function ToolGroup({
 	const totalAdd = editSpotlights.reduce((sum, item) => sum + (item.kind === "edit" ? item.diffStat?.additions ?? 0 : 0), 0);
 	const totalDel = editSpotlights.reduce((sum, item) => sum + (item.kind === "edit" ? item.diffStat?.removals ?? 0 : 0), 0);
 	return (
-		<div className={`cl-tool-group ${running ? "running" : failed ? "error" : "done"} ${isOpen ? "is-open" : ""}`}>
+		<div className={`cl-tool-group ${running ? "running" : failed ? "error" : incomplete ? "unknown" : "done"} ${isOpen ? "is-open" : ""}`}>
 			<button type="button" className="cc-tool-row cc-tool-group-head" onClick={() => setOpen((v) => !v)} aria-expanded={isOpen}>
-				<span className={`cc-dot ${running ? "run" : failed ? "err" : "ok"}`} />
+				<span className={`cc-dot ${running ? "run" : failed ? "err" : incomplete ? "unknown" : "ok"}`} />
 				<span className="cc-tool-head">
-					<span className="cc-tool-verb cc-tool-group-summary">{summary}{failed && <span className="cc-tool-error-label"> · 有失败步骤</span>}</span>
+					<span className="cc-tool-verb cc-tool-group-summary" title={summary}>{summary}</span>
 				</span>
+				{failed ? <span className="cc-tool-error-label">有失败步骤</span> : incomplete && <span className="cc-tool-badge">结果不全</span>}
 				{!isOpen && completeCounts && (totalAdd > 0 || totalDel > 0) && (
 					<span className="cc-tool-diff-stat">
 						{totalAdd > 0 && <span className="add">+{totalAdd}</span>}
@@ -1498,23 +1493,33 @@ export function toolFileTarget(name: string, args: unknown): { path: string; lin
 	return { path: path.trim(), ...(line ? { line } : {}) };
 }
 
-function presentTool(name: string, args: unknown, output: string | undefined, status: string, details: unknown): ToolPresentation {
+function presentTool(name: string, args: unknown, output: string | undefined, status: ToolOutcome, details: unknown): ToolPresentation {
+	const info = describeTool(name, args, output, status, details);
+	if (status !== "error" && status !== "unknown") return info;
+	// Proposed edits and file contents in the arguments are not evidence of a completed write.
+	return {
+		verb: info.verb,
+		target: name === "TodoWrite" ? "" : info.target,
+		badge: status === "error" ? "失败" : "未收到结果",
+		treeSummary: output?.trim().split("\n")[0].slice(0, 140) || undefined,
+	};
+}
+
+function describeTool(name: string, args: unknown, output: string | undefined, status: ToolOutcome, details: unknown): ToolPresentation {
 	const a = asRecord(args);
 	const path = typeof a.path === "string" ? a.path : typeof a.file_path === "string" ? a.file_path : "";
-	const lineCount = output ? countLines(output) : 0;
+	const statusLabel = status === "running" ? "执行中" : "已完成";
 
 	if (name === "read") {
+		const lineCount = output ? countLines(output) : 0;
 		const offset = typeof a.offset === "number" ? a.offset : 1;
 		return {
 			verb: "读取",
 			target: path || "文件",
 			badge: status === "done" && output ? `${lineCount} 行` : undefined,
-			treeSummary:
-				status === "running"
-					? "正在读取文件…"
-					: status === "error"
-						? output?.split("\n")[0] || "读取失败"
-						: `已读取 ${lineCount} 行${offset > 1 ? `（第 ${offset} 行起）` : ""}`,
+			treeSummary: status === "running"
+				? "正在读取文件…"
+				: `已读取 ${lineCount} 行${offset > 1 ? `（第 ${offset} 行起）` : ""}`,
 			lineContent: output ? { content: output, startLine: offset } : undefined,
 		};
 	}
@@ -1528,14 +1533,9 @@ function presentTool(name: string, args: unknown, output: string | undefined, st
 				verb: "更新",
 				target: pathLabel,
 				diffStat,
-				treeSummary:
-					status === "error"
-						? output?.split("\n")[0] || "编辑失败"
-						: status === "running"
-							? "正在编辑…"
-							: diffStat
-								? `已更新 ${pathLabel}（新增 ${diffStat.additions} 行，移除 ${diffStat.removals} 行）`
-								: `已更新 ${pathLabel}`,
+				treeSummary: diffStat
+					? `已更新 ${pathLabel}（新增 ${diffStat.additions} 行，移除 ${diffStat.removals} 行）`
+					: "正在编辑…",
 				editPairs,
 			};
 		}
@@ -1552,13 +1552,8 @@ function presentTool(name: string, args: unknown, output: string | undefined, st
 		return {
 			verb: "写入",
 			target: path || "文件",
-			badge: wroteLines && status !== "error" ? `${wroteLines} 行` : undefined,
-			treeSummary:
-				status === "running"
-					? "正在写入文件…"
-					: status === "error"
-						? output?.split("\n")[0] || "写入失败"
-						: `已写入 ${wroteLines} 行至 ${path || "文件"}`,
+			badge: wroteLines ? `${wroteLines} 行` : undefined,
+			treeSummary: status === "running" ? "正在写入文件…" : `已写入 ${wroteLines} 行至 ${path || "文件"}`,
 			lineContent: content ? { content, startLine: 1 } : undefined,
 		};
 	}
@@ -1569,7 +1564,7 @@ function presentTool(name: string, args: unknown, output: string | undefined, st
 		return {
 			verb: "命令",
 			target: cmd,
-			badge: status === "error" ? "失败" : status === "done" ? (asRecord(details).background === true || a.run_in_background === true ? "后台运行" : "完成") : undefined,
+			badge: status === "done" ? (asRecord(details).background === true || a.run_in_background === true ? "后台运行" : "完成") : undefined,
 			treeSummary: firstLine,
 		};
 	}
@@ -1592,7 +1587,7 @@ function presentTool(name: string, args: unknown, output: string | undefined, st
 	}
 
 	if (name === "TodoWrite") {
-		const rawTodos = Array.isArray(a.todos) ? (a.todos as TodoItem[]) : [];
+		const rawTodos = todoArgs(a) ?? [];
 		const doneCount = rawTodos.filter((t) => t.status === "completed").length;
 		const inProgress = rawTodos.find((t) => t.status === "in_progress");
 		return {
@@ -1609,7 +1604,7 @@ function presentTool(name: string, args: unknown, output: string | undefined, st
 		return {
 			verb: "网页抓取",
 			target: rawUrl,
-			badge: status === "done" && output ? `${output.length} 字符` : status,
+			badge: status === "done" && output ? `${output.length} 字符` : statusLabel,
 			treeSummary: status === "running" ? "正在抓取网页内容…" : output?.trim().split("\n")[0].slice(0, 110) || "已读取",
 		};
 	}
@@ -1628,8 +1623,8 @@ function presentTool(name: string, args: unknown, output: string | undefined, st
 		return {
 			verb: "ExitPlan",
 			target: typeof a.title === "string" && a.title ? a.title : ".pi/plans/",
-			badge: status === "done" ? "plan ready" : status,
-			treeSummary: summarizeDesktopJson(output, "已保存计划文件，等待批准实施"),
+			badge: status === "done" ? "计划就绪" : statusLabel,
+			treeSummary: summarizeDesktopJson(output, status === "running" ? "正在保存计划…" : "已保存计划文件，等待批准实施"),
 		};
 	}
 
@@ -1639,7 +1634,7 @@ function presentTool(name: string, args: unknown, output: string | undefined, st
 			verb: "Notebook",
 			target: nbPath,
 			badge: typeof a.edit_mode === "string" ? a.edit_mode : "replace",
-			treeSummary: output?.trim().split("\n")[0].slice(0, 110) || "已更新 Notebook 单元格",
+			treeSummary: output?.trim().split("\n")[0].slice(0, 110) || (status === "running" ? "正在更新单元格…" : "已更新 Notebook 单元格"),
 		};
 	}
 
@@ -1649,7 +1644,7 @@ function presentTool(name: string, args: unknown, output: string | undefined, st
 		return {
 			verb: "SendMessage",
 			target: summary ? `${to} · ${summary}` : to,
-			badge: status,
+			badge: statusLabel,
 			treeSummary: output?.startsWith("Message delivered to the running agent")
 				? "消息已送达运行中的子 Agent"
 				: output?.startsWith("Agent resumed in the background")
@@ -1665,7 +1660,7 @@ function presentTool(name: string, args: unknown, output: string | undefined, st
 		return {
 			verb: name === "AgentSend" ? "AgentSend" : `Agent(${subType})`,
 			target: desc,
-			badge: executor ? `${executor} · ${status}` : status,
+			badge: executor ? `${executor} · ${statusLabel}` : statusLabel,
 			treeSummary: output?.startsWith("Async agent launched")
 				? "已在后台启动，完成后结果自动回传"
 				: summarizeDesktopJson(output, status === "running" ? "子任务执行中…" : "已完成"),
@@ -1676,7 +1671,7 @@ function presentTool(name: string, args: unknown, output: string | undefined, st
 		return {
 			verb: name,
 			target: typeof a.task_id === "string" ? a.task_id : typeof a.worktree_id === "string" ? a.worktree_id : "",
-			badge: status === "done" ? "done" : status,
+			badge: statusLabel,
 			treeSummary: summarizeDesktopJson(output, status === "running" ? "执行中…" : "已完成"),
 		};
 	}
@@ -1698,46 +1693,65 @@ function presentTool(name: string, args: unknown, output: string | undefined, st
 	};
 }
 
-function InlineBashBlock({
+function CommandResult({
 	command,
 	output,
-	exitCode,
-	truncated,
-	fullOutputPath,
-	ok,
-	preview,
-	forceExpand = false,
+	partial,
+	empty,
 }: {
 	command: string;
-	output: string;
-	exitCode?: number | null;
-	truncated?: boolean;
-	fullOutputPath?: string;
-	ok: boolean;
-	preview: string;
+	output?: string;
+	partial?: boolean;
+	empty?: string;
+}) {
+	return (
+		<div className="cc-command-result">
+			<div className="cc-command-actions">
+				<TranscriptCopy kind="command" text={command} />
+				{output && <TranscriptCopy kind={partial ? "preview" : "output"} text={output} />}
+			</div>
+			<pre className="cc-command-line"><code>{command}</code></pre>
+			{output?.trim() ? <pre className="cc-bash-out">{output}</pre> : empty && <p className="cc-command-empty">{empty}</p>}
+		</div>
+	);
+}
+
+function InlineBashBlock({
+	message,
+	forceExpand = false,
+}: {
+	message: Extract<Message, { role: "bashExecution" }>;
 	forceExpand?: boolean;
 }) {
 	const [open, setOpen] = useState(false);
 	const isOpen = open || forceExpand;
+	const { command, exitCode, cancelled, truncated, fullOutputPath } = message;
+	const output = stripAnsi(message.output);
+	const preview = output.trim().split("\n", 1)[0].slice(0, 110) || "无输出";
+	const status = cancelled || exitCode == null ? "unknown" : exitCode === 0 ? "done" : "error";
 	return (
-		<div className={`cl-tool ${ok ? "done" : "error"} ${isOpen ? "is-open" : ""}`}>
+		<div className={`cl-tool ${status} ${isOpen ? "is-open" : ""}`}>
 			<button type="button" className="cc-tool-row" onClick={() => setOpen((v) => !v)} aria-expanded={isOpen}>
 				<span className="cc-tool-icon" aria-hidden="true"><TerminalIcon size={11.5} /></span>
 				<span className="cc-tool-head">
 					<span className="cc-tool-verb">命令</span>
-					<span className="cl-tool-name">{command}</span>
+					<span className="cl-tool-name" title={command}>{command}</span>
 				</span>
-				<span className={`cc-tool-badge ${ok ? "" : "err"}`}>退出码 {exitCode ?? "?"}</span>
+				<span className={`cc-tool-badge ${status === "error" ? "err" : ""}`}>
+					{cancelled ? "已停止" : exitCode == null ? "未记录退出码" : `退出码 ${exitCode}`}
+				</span>
 				<ChevronRight size={13} className="cl-tool-chevron" />
 			</button>
-			<div className="cc-tree-summary">
-				<span className="cc-tree-arm">⎿</span>
-				<span className="cc-tree-text">{preview}</span>
-			</div>
+			{!isOpen && (
+				<div className="cc-tree-summary">
+					<span className="cc-tree-arm">⎿</span>
+					<span className="cc-tree-text" title={preview}>{preview}</span>
+				</div>
+			)}
 			<SmoothCollapse open={isOpen}>
 				<div className="cl-tool-body">
-					<pre className="cc-bash-out">{`$ ${command}\n${output || "(无输出)"}`}</pre>
-					{truncated && <p className="cl-truncated">输出已截断，完整输出：{fullOutputPath}</p>}
+					<CommandResult command={command} output={output} partial={truncated} empty="无输出" />
+					{truncated && <p className="cl-truncated">输出已截断{fullOutputPath && `，完整输出保存至 ${fullOutputPath}`}</p>}
 				</div>
 			</SmoothCollapse>
 		</div>
@@ -1793,6 +1807,7 @@ function formatMatchedTaskSummary(task: DesktopTask | ExternalTask, taskProgress
 }
 
 function ToolCard({
+	status,
 	name,
 	args,
 	progress,
@@ -1807,6 +1822,7 @@ function ToolCard({
 	onOpenFile,
 	onZoomImage,
 }: {
+	status: ToolOutcome;
 	name: string;
 	args: unknown;
 	progress?: ToolProgress;
@@ -1822,6 +1838,8 @@ function ToolCard({
 	onZoomImage?: (image: ImagePreview) => void;
 }) {
 	const archivedOutput = toolOutputReference(result?.details);
+	const commandArg = name === "bash" ? asRecord(args).command : undefined;
+	const command = typeof commandArg === "string" ? commandArg : undefined;
 	const rawOutput = result
 		? result.content
 				.filter((block) => block.type === "text")
@@ -1832,7 +1850,6 @@ function ToolCard({
 	const images = result
 		? result.content.filter((block): block is Extract<typeof block, { type: "image" }> => block.type === "image")
 		: [];
-	const status = result ? (result.isError ? "error" : "done") : (progress?.status ?? "running");
 	const info = presentTool(name, args, output, status, result?.details);
 	const matchedActive = matchedTask ? ["queued", "running", "waiting_for_input"].includes(matchedTask.status) : false;
 	const matchedKind: "pi" | "external" = matchedTask && "executor" in matchedTask ? "external" : "pi";
@@ -1849,7 +1866,7 @@ function ToolCard({
 				? "done"
 				: "running"
 		: status;
-	const dotClass = effectiveStatus === "error" ? "err" : effectiveStatus === "done" ? "ok" : "run";
+	const missingResult = status === "unknown" || status === "error";
 	const [open, setOpen] = useState<boolean>();
 	const hasInlineBody = Boolean((info.editPairs && info.editPairs.length > 0) || (info.todos && info.todos.length > 0));
 	const isOpen = forceExpand || (open ?? ((status === "running" && !waitingForApproval) || (!waitingForApproval && hasInlineBody)));
@@ -1877,13 +1894,13 @@ function ToolCard({
 		<div className={`cl-tool ${effectiveStatus} ${isOpen ? "is-open" : ""} ${fileTarget && onOpenFile ? "has-open-editor" : ""}`}>
 			<button type="button" className="cc-tool-row" onClick={() => setOpen(!isOpen)} aria-expanded={isOpen}>
 				{effectiveStatus === "running" ? (
-					<span className={`cc-dot ${dotClass}`} />
+					<span className="cc-dot run" />
 				) : (
 					<span className="cc-tool-icon" aria-hidden="true">{toolGlyph(name)}</span>
 				)}
 				<span className="cc-tool-head">
-					<span className="cc-tool-verb">{info.verb}</span>
-					{info.target && <span className="cl-tool-name">{info.target}</span>}
+					<span className="cc-tool-verb" title={info.verb}>{info.verb}</span>
+					{info.target && <span className="cl-tool-name" title={command || info.target}>{info.target}</span>}
 				</span>
 				{matchedTask && (
 					<span className="cc-tool-badge">
@@ -1914,10 +1931,10 @@ function ToolCard({
 					<ExternalLink size={12} />
 				</button>
 			)}
-			{summaryLine && (
+			{summaryLine && !(command && isOpen && !matchedTask) && (
 				<div className="cc-tree-summary">
 					<span className="cc-tree-arm">⎿</span>
-					<span className="cc-tree-text">{summaryLine}</span>
+					<span className="cc-tree-text" title={summaryLine}>{summaryLine}</span>
 					{canBackground && matchedTask && onBackgroundTask && (
 						<button type="button" className="cc-inline-task-btn" title="转到后台运行 (Ctrl+B)" onClick={() => onBackgroundTask(matchedTask.id)}>
 							<ArrowDownToLine size={11} /> 转到后台
@@ -1984,13 +2001,22 @@ function ToolCard({
 							: output;
 						return info.lineContent ? (
 							<CodeLines content={info.lineContent.content} startLine={info.lineContent.startLine} lang={inferLangFromPath(fileTarget?.path ?? info.target)} />
+						) : command ? (
+							<CommandResult
+								command={command}
+								output={displayOutput}
+								partial={Boolean(archivedOutput || displayOutput !== output || status === "running")}
+								empty={waitingForApproval ? "待确认" : status === "running" ? "正在执行…" : status === "unknown" ? "未收到结果" : "无输出"}
+							/>
 						) : displayOutput ? (
 							<pre className={name === "bash" ? "cc-bash-out" : ""}>{displayOutput}</pre>
+						) : !images.length && !archivedOutput && missingResult ? (
+							<p className="cc-command-empty">{status === "error" ? "未提供错误详情" : "未收到结果"}</p>
 						) : !images.length && !archivedOutput && status !== "running" ? (
 							<pre className="cl-tool-args">{JSON.stringify(args, null, 2)}</pre>
 						) : null;
 					})()}
-					{output && args != null && (
+					{(output || command || missingResult) && args != null && (
 						<AnimatedDetails className="cc-tool-args-details" summary="参数">
 							<pre className="cl-tool-args">{JSON.stringify(args, null, 2)}</pre>
 						</AnimatedDetails>
