@@ -119,12 +119,17 @@ export function MemoryStatusDialog({
 	}, [activeId, liveModel?.provider, liveModel?.id, liveContext?.contextWindow, liveContext?.tokens, reportRevision]);
 
 	const activeSource = sources.find((s) => s.relativePath === activePath);
+	// Unsaved edits survive switching between memory sources, like provider drafts in settings.
+	const draftEdits = useRef(new Map<string, string>());
 
 	const switchSource = (rel: string) => {
+		if (rel === activePath) return;
+		if (draft !== (activeSource?.content ?? "")) draftEdits.current.set(activePath, draft);
+		else draftEdits.current.delete(activePath);
 		setActivePath(rel);
 		setConfirmRuleDelete(false);
 		const found = sources.find((item) => item.relativePath === rel);
-		setDraft(found?.content ?? "");
+		setDraft(draftEdits.current.get(rel) ?? found?.content ?? "");
 	};
 
 	const saveMemory = async () => {
@@ -132,6 +137,7 @@ export function MemoryStatusDialog({
 		setSaving(true);
 		try {
 			const updated = await window.pi.writeMemoryFile(activePath, draft);
+			draftEdits.current.delete(activePath);
 			setSources((prev) => {
 				const exists = prev.some((s) => s.relativePath === updated.relativePath);
 				return exists ? prev.map((s) => (s.relativePath === updated.relativePath ? updated : s)) : [...prev, updated];
