@@ -1,6 +1,13 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { copyText } from "./clipboard.ts";
-import { outputLimitNotice, promptText, summarizeTurn, toolOutcome, type ToolOutcome } from "./transcript-presentation.ts";
+import { commandLogNotice } from "../command-log.ts";
+import { sessionDollars } from "../session-usage.ts";
+import {
+	isExecutionStep, outputLimitNotice, promptText, stepDuration, summarizeSteps, summarizeTurn, toolOutcome,
+	type ExecutionStep, type ToolOutcome,
+} from "./transcript-presentation.ts";
+import { answerTime, transcriptRows, type TranscriptRow } from "./transcript-index.ts";
+import { TranscriptWindow, useDisclosure, type TranscriptNavigation } from "./TranscriptWindow.tsx";
 import "./transcript.css";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -43,7 +50,6 @@ export interface TodoItem {
 }
 
 type Assistant = Extract<Message, { role: "assistant" }>;
-type AnyMessage = Transcript["messages"][number];
 type ImagePreview = { src: string; alt: string };
 
 function ImageThumbnail({
@@ -69,42 +75,6 @@ function ImageThumbnail({
 			{image}
 		</button>
 	);
-}
-
-type Unit =
-	| { kind: "user"; message: Extract<Message, { role: "user" } | { role: "custom" }> }
-	| { kind: "bash"; message: Extract<Message, { role: "bashExecution" }> }
-	| { kind: "summary"; message: Extract<Message, { role: "branchSummary" | "compactionSummary" }> }
-	| { kind: "turn"; messages: Assistant[] };
-
-/** Group consecutive assistant messages (toolResult/system messages stay hidden inside a turn)
-    so one user turn renders as a single assistant block, like the native Claude Code client. */
-function units(messages: AnyMessage[]): Unit[] {
-	const result: Unit[] = [];
-	let turn: Assistant[] = [];
-	const flush = () => {
-		if (turn.length) {
-			result.push({ kind: "turn", messages: turn });
-			turn = [];
-		}
-	};
-	for (const message of messages) {
-		if (message.role === "assistant") {
-			turn.push(message);
-			continue;
-		}
-		const hidden =
-			message.role === "system" ||
-			message.role === "toolResult" ||
-			(message.role === "custom" && !message.display);
-		if (hidden) continue;
-		flush();
-		if (message.role === "user" || message.role === "custom") result.push({ kind: "user", message });
-		else if (message.role === "bashExecution") result.push({ kind: "bash", message });
-		else if (message.role === "branchSummary" || message.role === "compactionSummary") result.push({ kind: "summary", message });
-	}
-	flush();
-	return result;
 }
 
 function formatTime(timestamp: number): string {
@@ -408,19 +378,21 @@ const checkStatusLabel: Record<VerificationCheck["status"], string> = {
 };
 
 const ThinkingBlock = memo(function ThinkingBlock({
+	disclosureId,
 	thinking,
 	active,
 	forceExpand = false,
 	onOpenPreview,
 	onOpenFile,
 }: {
+	disclosureId: string;
 	thinking: string;
 	active: boolean;
 	forceExpand?: boolean;
 	onOpenPreview?: (url: string) => void;
 	onOpenFile?: OpenFileHandler;
 }) {
-	const [open, setOpen] = useState(false);
+	const [open, setOpen] = useDisclosure(`thought-${disclosureId}`, false);
 	const [elapsedSec, setElapsedSec] = useState(0);
 	useEffect(() => {
 		if (!active) return;
@@ -445,7 +417,7 @@ const ThinkingBlock = memo(function ThinkingBlock({
 	return (
 		<AnimatedDetails
 			className={`cl-think ${active ? "thinking-active" : ""}`}
-			open={open || forceExpand}
+			open={Boolean(open || forceExpand)}
 			onToggleOpen={setOpen}
 			summary={
 				<>
@@ -548,8 +520,8 @@ export function TranscriptView({
 	onRerunCheck,
 	onOpenPreview,
 	onOpenFile,
-	forceExpandAll = false,
-	findAnchorKey,
+	rows,
+	navigation,
 }: {
 	transcript: Transcript;
 	tasks?: DesktopTask[];
@@ -585,8 +557,8 @@ export function TranscriptView({
 	onOpenPreview?: (url: string) => void;
 	/** Opens a tool's file path in the configured external editor. */
 	onOpenFile?: OpenFileHandler;
-	forceExpandAll?: boolean;
-	findAnchorKey?: string;
+	rows?: TranscriptRow[];
+	navigation?: TranscriptNavigation;
 }) {
 	const [lightbox, setLightbox] = useState<ImagePreview | null>(null);
 	const [internalWerewolfId, setInternalWerewolfId] = useState<string>();
@@ -609,15 +581,6 @@ export function TranscriptView({
 			}
 		}
 	}()), [state.messages]);
-	const [unitWindowLimit, setUnitWindowLimit] = useState(64);
-	const scrollAnchorRef = useRef<{ el: HTMLElement; prevHeight: number; prevTop: number } | null>(null);
-	useLayoutEffect(() => {
-		const anchor = scrollAnchorRef.current;
-		if (!anchor) return;
-		scrollAnchorRef.current = null;
-		const delta = anchor.el.scrollHeight - anchor.prevHeight;
-		if (delta > 0) anchor.el.scrollTop = anchor.prevTop + delta;
-	}, [unitWindowLimit]);
 	const verificationEvidence = useMemo(() => collectVerificationEvidence(state.messages, backgroundMonitors), [state.messages, backgroundMonitors]);
 	const messageIndices = useMemo(() => new Map(state.messages.map((message, index) => [message, index])), [state.messages]);
 	const toolResultsById = useMemo(() => {
@@ -650,40 +613,12 @@ export function TranscriptView({
 	const approvals = approvalTool ? Object.entries(state.tools)
 		.filter(([, tool]) => tool.name === approvalTool && tool.status === "running") : [];
 	const waitingToolId = approvals.length === 1 ? approvals[0][0] : undefined;
-	const allUnits = useMemo(() => units(state.messages), [state.messages]);
-	const unitKey = (unit: (typeof allUnits)[number], index: number) => {
-		const message = unit.kind === "turn" ? unit.messages[0] : unit.message;
-		return entryIds?.[messageIndices.get(message) ?? -1] ?? `${unit.kind}-${message.timestamp}-${index}`;
-	};
-	const anchorIndex = findAnchorKey ? allUnits.findIndex((unit, index) => unitKey(unit, index) === findAnchorKey) : -1;
-	const defaultHiddenCount = Math.max(0, allUnits.length - unitWindowLimit);
-	const hiddenCount = forceExpandAll ? 0 : anchorIndex < 0 ? defaultHiddenCount : Math.min(defaultHiddenCount, anchorIndex);
-	const visibleUnits = hiddenCount > 0 ? allUnits.slice(hiddenCount) : allUnits;
+	const allUnits = useMemo(() => rows ?? transcriptRows(state.messages), [rows, state.messages]);
+	const latestTurn = allUnits.findLastIndex(unit => unit.kind === "turn");
 	return (
 		<div className="cl-transcript">
-			{hiddenCount > 0 && (
-				<div className="cc-older-turns-wrap">
-					<button
-						type="button"
-						className="cc-mini-btn"
-						onClick={(event) => {
-							const scroller = event.currentTarget.closest<HTMLElement>(".cl-scroll");
-							if (scroller) {
-								scrollAnchorRef.current = {
-									el: scroller,
-									prevHeight: scroller.scrollHeight,
-									prevTop: scroller.scrollTop,
-								};
-							}
-							setUnitWindowLimit(visibleUnits.length + 64);
-						}}
-					>
-						显示更早的 {Math.min(hiddenCount, 64)} 条对话记录
-					</button>
-				</div>
-			)}
-			{visibleUnits.map((unit, relIdx) => {
-				const index = hiddenCount + relIdx;
+			<TranscriptWindow rows={allUnits} navigation={navigation}>
+			{(unit, index, expand) => {
 				if (unit.kind === "user") {
 					const message = unit.message;
 					if (message.role === "custom" && message.customType === "desktop_task_notification") {
@@ -711,7 +646,7 @@ export function TranscriptView({
 						return (
 							<AnimatedDetails
 								className="cl-tool done"
-								key={`custom-${message.customType}-${message.timestamp}-${index}`}
+								open={expand || undefined}
 								summary={
 									<>
 										<span className="cc-dot ok" />
@@ -737,7 +672,7 @@ export function TranscriptView({
 					const editEntryId = message.role === "user" && onEditPrompt ? entryId : undefined;
 					const hasUserActions = Boolean(plainUserText.trim() || editEntryId || (entryId && onForkPrompt) || (entryId && onRewindPrompt && checkpointId));
 					return (
-						<div className="cl-msg cl-msg-user" key={`user-${message.timestamp}-${index}`} data-transcript-unit={unitKey(unit, index)}>
+						<div className="cl-msg cl-msg-user">
 							{hasUserActions && (
 								<div className="cc-user-actions">
 									<TranscriptCopy kind="prompt" text={plainUserText} />
@@ -797,7 +732,7 @@ export function TranscriptView({
 					const message = unit.message;
 					return (
 						<ErrorBoundary key={`bash-${message.timestamp}-${index}`} variant="inline" label="命令输出">
-							<InlineBashBlock message={message} forceExpand={forceExpandAll} />
+							<InlineBashBlock message={message} forceExpand={expand} />
 						</ErrorBoundary>
 					);
 				}
@@ -806,7 +741,7 @@ export function TranscriptView({
 					return (
 						<AnimatedDetails
 							className="cl-tool done"
-							key={`summary-${message.timestamp}-${index}`}
+							open={expand || undefined}
 							summary={
 								<>
 									<span className="cc-dot ok" />
@@ -853,12 +788,11 @@ export function TranscriptView({
 					.filter((b): b is Extract<typeof b, { type: "text" }> => b.type === "text")
 					.map((b) => b.text)
 					.join("\n\n");
-				const isLatestTurn = index === allUnits.findLastIndex((u) => u.kind === "turn");
+				const isLatestTurn = index === latestTurn;
 				return (
-					<ErrorBoundary key={`turn-${last.timestamp}-${index}`} variant="inline" label="助手回复">
+					<ErrorBoundary key={`turn-${unit.messages[0].timestamp}-${index}`} variant="inline" label="助手回复">
 					<article
 						className="cl-msg cl-msg-ai"
-						data-transcript-unit={unitKey(unit, index)}
 						data-werewolf-review-id={werewolfReview?.id}
 					>
 						{groupTurnItems(
@@ -874,7 +808,7 @@ export function TranscriptView({
 									waitingToolId,
 									taskProgressMap,
 									todoHistory,
-									expandAll: forceExpandAll,
+									expandAll: expand,
 									onOpenTask,
 									onBackgroundTask,
 									onStopTask,
@@ -887,7 +821,7 @@ export function TranscriptView({
 								}),
 							),
 							isLatestTurn,
-							forceExpandAll,
+							expand,
 						)}
 						{errorMessage && !aborted && (
 							<div className="cl-msg-error" role="alert">
@@ -916,7 +850,7 @@ export function TranscriptView({
 							/>
 						)}
 						{!isStreaming && (last.model || werewolfReview || turnText.trim() || Boolean(verdict?.checks.length)) && (
-							<footer className="cl-ai-meta">
+							<footer className="cl-ai-meta" data-answer-time={answerTime(last)}>
 								{Boolean(verdict?.checks.length) && (
 									<AnimatedDetails
 										className="cc-turn-checks"
@@ -962,7 +896,8 @@ export function TranscriptView({
 					</article>
 					</ErrorBoundary>
 				);
-			})}
+			}}
+			</TranscriptWindow>
 			{werewolfReport && (
 				<WerewolfReportDialog
 					key={werewolfReport.id}
@@ -988,7 +923,7 @@ export function TranscriptView({
 }
 
 type TurnBlock = Assistant["content"][number];
-type TurnItem = { key: string; block: TurnBlock; node: ReactNode; live?: boolean; outcome?: ToolOutcome };
+type TurnItem = { key: string; block: TurnBlock; node: ReactNode; live?: boolean; step?: ExecutionStep };
 
 /** Builds one renderable item per content block of an assistant message; grouping happens per turn. */
 function turnItems({
@@ -1119,7 +1054,7 @@ function turnItems({
 				key,
 				block,
 				live: activeThink,
-				node: <ThinkingBlock key={key} thinking={block.thinking} active={activeThink} forceExpand={expandAll} onOpenPreview={onOpenPreview} onOpenFile={onOpenFile} />,
+				node: <ThinkingBlock key={key} disclosureId={key} thinking={block.thinking} active={activeThink} forceExpand={expandAll} onOpenPreview={onOpenPreview} onOpenFile={onOpenFile} />,
 			});
 			return;
 		}
@@ -1146,13 +1081,22 @@ function turnItems({
 			return;
 		}
 		const matchedTask = tasksByCallId.get(block.id);
+		const description = block.name === "bash" ? asRecord(block.arguments).description : undefined;
 		items.push({
 			key: block.id,
 			block,
-			outcome,
+			step: isExecutionStep(block.name) ? {
+				name: block.name,
+				description: typeof description === "string" ? description : undefined,
+				outcome,
+				waiting: block.id === waitingToolId,
+				startedAt: progress?.startedAt,
+				result,
+			} : undefined,
 			node: (
 				<ToolCard
 					key={block.id}
+					disclosureId={block.id}
 					status={outcome}
 					name={block.name}
 					args={block.arguments}
@@ -1183,20 +1127,6 @@ function todoArgs(args: unknown): TodoItem[] | undefined {
 		["pending", "in_progress", "completed"].includes((item as TodoItem).status));
 }
 
-/** Tools whose calls fold into a summary row instead of listing raw commands, like Claude. */
-const GROUP_KIND: Record<string, "bash" | "read" | "search" | "edit" | "web"> = {
-	bash: "bash",
-	read: "read",
-	grep: "search",
-	find: "search",
-	ls: "search",
-	write: "edit",
-	edit: "edit",
-	NotebookEdit: "edit",
-	WebFetch: "web",
-	WebSearch: "web",
-};
-
 type EditSpotlight = {
 	id: string;
 	target: string;
@@ -1216,27 +1146,21 @@ function groupTurnItems(
 		| {
 				kind: "group";
 				key: string;
-				summary: string;
-				running: boolean;
-				failed: boolean;
-				incomplete: boolean;
+				header: ReturnType<typeof summarizeSteps>;
 				live: ReactNode[];
 				editSpotlights: EditSpotlight[];
-				children: ReactNode[];
+				items: TurnItem[];
 		  }
 	> = [];
 	let run: TurnItem[] = [];
 	const flush = () => {
-		const tools = run.filter((item) => item.block.type === "toolCall");
-		if (!tools.length) {
+		const steps: ExecutionStep[] = [];
+		for (const item of run) if (item.step) steps.push(item.step);
+		if (!steps.length) {
 			for (const item of run) entries.push({ kind: "node", node: item.node });
 			run = [];
 			return;
 		}
-		const counts = { bash: 0, read: 0, search: 0, edit: 0, web: 0 };
-		let running = false;
-		let failed = false;
-		let incomplete = false;
 		const live: ReactNode[] = [];
 		const editSpotlights: EditSpotlight[] = [];
 		for (const item of run) {
@@ -1245,14 +1169,8 @@ function groupTurnItems(
 				if (item.live) live.push(item.node);
 				continue;
 			}
-			counts[GROUP_KIND[b.name]]++;
-			if (item.outcome === "error") failed = true;
-			if (item.outcome === "unknown") incomplete = true;
-			if (item.outcome === "running") {
-				running = true;
-				live.push(item.node);
-			}
-			if (item.outcome === "done" && (b.name === "edit" || b.name === "write")) {
+			if (item.step?.outcome === "running") live.push(item.node);
+			if (item.step?.outcome === "done" && (b.name === "edit" || b.name === "write")) {
 				const a = asRecord(b.arguments);
 				const path = typeof a.path === "string" ? a.path : typeof a.file_path === "string" ? a.file_path : "文件";
 				if (b.name === "edit") {
@@ -1277,32 +1195,19 @@ function groupTurnItems(
 				}
 			}
 		}
-		const only = tools.length === 1 ? tools[0].block : undefined;
-		const description =
-			only?.type === "toolCall" && only.name === "bash" ? asRecord(only.arguments).description : undefined;
-		const parts: string[] = [];
-		if (counts.bash) parts.push(`运行 ${counts.bash} 条命令`);
-		if (counts.read) parts.push(`读取 ${counts.read} 个文件`);
-		if (counts.search) parts.push(`搜索 ${counts.search} 次`);
-		if (counts.edit) parts.push(`编辑 ${counts.edit} 个文件`);
-		if (counts.web) parts.push(`查阅 ${counts.web} 个网页`);
-		const summary = typeof description === "string" && description.trim() ? description.trim() : parts.join("，");
 		entries.push({
 			kind: "group",
 			key: `group-${run[0].key}`,
-			summary,
-			running,
-			failed,
-			incomplete,
+			header: summarizeSteps(steps),
 			live,
 			editSpotlights,
-			children: run.map((item) => item.node),
+			items: run,
 		});
 		run = [];
 	};
 	for (const item of items) {
 		const b = item.block;
-		if (b.type === "thinking" || (b.type === "toolCall" && GROUP_KIND[b.name] !== undefined)) {
+		if (b.type === "thinking" || item.step) {
 			run.push(item);
 		} else {
 			flush();
@@ -1319,16 +1224,14 @@ function groupTurnItems(
 		) : (
 			<ToolGroup
 				key={entry.key}
-				summary={entry.summary}
-				running={entry.running}
-				failed={entry.failed}
-				incomplete={entry.incomplete}
+				disclosureId={entry.key}
+				header={entry.header}
 				live={entry.live}
 				editSpotlights={entry.editSpotlights}
 				autoExpandLastEdit={idx === lastEditGroupIdx}
 				forceExpand={forceExpand}
 			>
-				{entry.children}
+				<ExecutionSteps items={entry.items} />
 			</ToolGroup>
 		),
 	);
@@ -1343,14 +1246,14 @@ function EditSpotlightRow({
 	defaultOpen?: boolean;
 	forceExpand?: boolean;
 }) {
-	const [open, setOpen] = useState(defaultOpen);
+	const [open, setOpen] = useDisclosure(`spotlight-${item.id}`, defaultOpen);
 	const [showAllLines, setShowAllLines] = useState(false);
-	const isOpen = open || forceExpand;
+	const isOpen = Boolean(open || forceExpand);
 	const baseName = item.target.split("/").pop() || item.target;
 	const dirPrefix = item.target.includes("/") ? item.target.slice(0, item.target.lastIndexOf("/") + 1) : "";
 	return (
 		<div className={`cc-edit-spotlight ${isOpen ? "is-open" : ""}`}>
-			<button type="button" className="cc-edit-spotlight-row" onClick={() => setOpen((v) => !v)} aria-expanded={isOpen}>
+			<button type="button" className="cc-edit-spotlight-row" onClick={() => setOpen(!open)} aria-expanded={isOpen}>
 				<span className="cc-edit-spotlight-icon" aria-hidden="true">
 					<FilePen size={11.5} />
 				</span>
@@ -1400,41 +1303,64 @@ function EditSpotlightRow({
 	);
 }
 
+/** Only mount the numbered rail when opened. Interleaved thinking is not a tool step. */
+function ExecutionSteps({ items }: { items: TurnItem[] }) {
+	let number = 0;
+	return (
+		<div className="cc-tool-group-body cc-step-list">
+			{items.map((item) => {
+				if (!item.step) return item.node;
+				number++;
+				return (
+					<div className="cc-step" role="group" aria-label={`第 ${number} 步`} key={item.key}>
+						<span className="cc-step-number" aria-hidden="true">{number}</span>
+						{item.node}
+					</div>
+				);
+			})}
+		</div>
+	);
+}
+
 /** One summary row for a run of work steps. Collapsed by default; live steps and file-edit spotlights surface cleanly underneath. */
 function ToolGroup({
-	summary,
-	running,
-	failed,
-	incomplete,
+	disclosureId,
+	header,
 	live,
 	editSpotlights,
 	autoExpandLastEdit = false,
 	forceExpand = false,
 	children,
 }: {
-	summary: string;
-	running: boolean;
-	failed: boolean;
-	incomplete: boolean;
+	disclosureId: string;
+	header: ReturnType<typeof summarizeSteps>;
 	live: ReactNode[];
 	editSpotlights: EditSpotlight[];
 	autoExpandLastEdit?: boolean;
 	forceExpand?: boolean;
 	children: ReactNode;
 }) {
-	const [open, setOpen] = useState(false);
-	const isOpen = open || forceExpand;
+	const { summary, metrics, running, failed, incomplete } = header;
+	const [open, setOpen] = useDisclosure(disclosureId, false);
+	const isOpen = Boolean(open || forceExpand);
 	const completeCounts = editSpotlights.every((item) => item.kind === "edit" && item.diffStat !== undefined);
 	const totalAdd = editSpotlights.reduce((sum, item) => sum + (item.kind === "edit" ? item.diffStat?.additions ?? 0 : 0), 0);
 	const totalDel = editSpotlights.reduce((sum, item) => sum + (item.kind === "edit" ? item.diffStat?.removals ?? 0 : 0), 0);
 	return (
 		<div className={`cl-tool-group ${running ? "running" : failed ? "error" : incomplete ? "unknown" : "done"} ${isOpen ? "is-open" : ""}`}>
-			<button type="button" className="cc-tool-row cc-tool-group-head" onClick={() => setOpen((v) => !v)} aria-expanded={isOpen}>
+			<button type="button" className="cc-tool-row cc-tool-group-head" onClick={() => setOpen(!open)}
+				aria-expanded={isOpen} aria-description={metrics || undefined}>
 				<span className={`cc-dot ${running ? "run" : failed ? "err" : incomplete ? "unknown" : "ok"}`} />
 				<span className="cc-tool-head">
 					<span className="cc-tool-verb cc-tool-group-summary" title={summary}>{summary}</span>
 				</span>
 				{failed ? <span className="cc-tool-error-label">有失败步骤</span> : incomplete && <span className="cc-tool-badge">结果不全</span>}
+				{metrics && (
+					<span className="cc-step-metrics" aria-hidden="true"
+						title={running ? "当前工具步骤" : "从首个工具开始到最后一个工具结束，含步骤间等待"}>
+						{metrics}
+					</span>
+				)}
 				{!isOpen && completeCounts && (totalAdd > 0 || totalDel > 0) && (
 					<span className="cc-tool-diff-stat">
 						{totalAdd > 0 && <span className="add">+{totalAdd}</span>}
@@ -1443,9 +1369,7 @@ function ToolGroup({
 				)}
 				<ChevronRight size={13} className="cl-tool-chevron" />
 			</button>
-			<SmoothCollapse open={isOpen}>
-				<div className="cc-tool-group-body">{children}</div>
-			</SmoothCollapse>
+			<SmoothCollapse open={isOpen}>{children}</SmoothCollapse>
 			{!isOpen && (live.length > 0 || editSpotlights.length > 0) && (
 				<div className="cc-tool-group-body">
 					{editSpotlights.map((item, idx) => (
@@ -1771,15 +1695,16 @@ function InlineBashBlock({
 	message: Extract<Message, { role: "bashExecution" }>;
 	forceExpand?: boolean;
 }) {
-	const [open, setOpen] = useState(false);
-	const isOpen = open || forceExpand;
-	const { command, exitCode, cancelled, truncated, fullOutputPath } = message;
+	const [open, setOpen] = useDisclosure(`bash-${message.timestamp}`, false);
+	const isOpen = Boolean(open || forceExpand);
+	const { command, exitCode, cancelled } = message;
+	const logNotice = commandLogNotice(message);
 	const output = stripAnsi(message.output);
-	const preview = output.trim().split("\n", 1)[0].slice(0, 110) || "无输出";
+	const preview = logNotice || output.trim().split("\n", 1)[0].slice(0, 110) || "无输出";
 	const status = cancelled || exitCode == null ? "unknown" : exitCode === 0 ? "done" : "error";
 	return (
 		<div className={`cl-tool ${status} ${isOpen ? "is-open" : ""}`}>
-			<button type="button" className="cc-tool-row" onClick={() => setOpen((v) => !v)} aria-expanded={isOpen}>
+			<button type="button" className="cc-tool-row" onClick={() => setOpen(!open)} aria-expanded={isOpen}>
 				<span className="cc-tool-icon" aria-hidden="true"><TerminalIcon size={11.5} /></span>
 				<span className="cc-tool-head">
 					<span className="cc-tool-verb">命令</span>
@@ -1798,8 +1723,8 @@ function InlineBashBlock({
 			)}
 			<SmoothCollapse open={isOpen}>
 				<div className="cl-tool-body">
-					<CommandResult command={command} output={output} partial={truncated} empty="无输出" />
-					{truncated && <p className="cl-truncated">输出已截断{fullOutputPath && `，完整输出保存至 ${fullOutputPath}`}</p>}
+					<CommandResult command={command} output={output} partial={Boolean(logNotice)} empty="无输出" />
+					{logNotice && <p className="cl-truncated">{logNotice}</p>}
 				</div>
 			</SmoothCollapse>
 		</div>
@@ -1855,6 +1780,7 @@ function formatMatchedTaskSummary(task: DesktopTask | ExternalTask, taskProgress
 }
 
 function ToolCard({
+	disclosureId,
 	status,
 	name,
 	args,
@@ -1870,6 +1796,7 @@ function ToolCard({
 	onOpenFile,
 	onZoomImage,
 }: {
+	disclosureId: string;
 	status: ToolOutcome;
 	name: string;
 	args: unknown;
@@ -1886,6 +1813,8 @@ function ToolCard({
 	onZoomImage?: (image: ImagePreview) => void;
 }) {
 	const archivedOutput = toolOutputReference(result?.details);
+	const nestedUsage = name === "codemode" && result?.usage;
+	const logNotice = name === "bash" ? commandLogNotice(result?.details) : undefined;
 	const commandArg = name === "bash" ? asRecord(args).command : undefined;
 	const command = typeof commandArg === "string" ? commandArg : undefined;
 	const rawOutput = result
@@ -1915,7 +1844,7 @@ function ToolCard({
 				: "running"
 		: status;
 	const missingResult = status === "unknown" || status === "error";
-	const [open, setOpen] = useState<boolean>();
+	const [open, setOpen] = useDisclosure(`tool-${disclosureId}`);
 	const hasInlineBody = Boolean((info.editPairs && info.editPairs.length > 0) || (info.todos && info.todos.length > 0));
 	const isOpen = forceExpand || (open ?? ((status === "running" && !waitingForApproval) || (!waitingForApproval && hasInlineBody)));
 	const showLiveTimer = effectiveStatus === "running" && !waitingForApproval && !matchedTask && typeof progress?.startedAt === "number";
@@ -1931,6 +1860,7 @@ function ToolCard({
 			? (args as { timeout: number }).timeout
 			: undefined;
 	const liveTimerLabel = showLiveTimer ? formatRunningToolTimer(progress?.startedAt, timeoutSeconds, tickNow) : undefined;
+	const elapsed = stepDuration(result?.durationMs);
 	const fileTarget = onOpenFile ? toolFileTarget(name, args) : undefined;
 	const summaryLine = waitingForApproval ? undefined : matchedTask
 		? formatMatchedTaskSummary(matchedTask, taskProgress)
@@ -1966,6 +1896,7 @@ function ToolCard({
 				{!waitingForApproval && !matchedTask && !liveTimerLabel && !info.diffStat && info.badge && (
 					<span className={`cc-tool-badge ${status === "error" ? "err" : ""}`}>{info.badge}</span>
 				)}
+				{elapsed && !matchedTask && isExecutionStep(name) && <span className="cc-step-duration">{elapsed}</span>}
 				<ChevronRight size={13} className="cl-tool-chevron" />
 			</button>
 			{fileTarget && onOpenFile && (
@@ -1982,7 +1913,7 @@ function ToolCard({
 			{summaryLine && !(command && isOpen && !matchedTask) && (
 				<div className="cc-tree-summary">
 					<span className="cc-tree-arm">⎿</span>
-					<span className="cc-tree-text" title={summaryLine}>{summaryLine}</span>
+					<span className="cc-tree-text" title={logNotice ?? summaryLine}>{logNotice ?? summaryLine}</span>
 					{canBackground && matchedTask && onBackgroundTask && (
 						<button type="button" className="cc-inline-task-btn" title="转到后台运行 (Ctrl+B)" onClick={() => onBackgroundTask(matchedTask.id)}>
 							<ArrowDownToLine size={11} /> 转到后台
@@ -2053,7 +1984,7 @@ function ToolCard({
 							<CommandResult
 								command={command}
 								output={displayOutput}
-								partial={Boolean(archivedOutput || displayOutput !== output || status === "running")}
+								partial={Boolean(logNotice || archivedOutput || displayOutput !== output || status === "running")}
 								empty={waitingForApproval ? "待确认" : status === "running" ? "正在执行…" : status === "unknown" ? "未收到结果" : "无输出"}
 							/>
 						) : displayOutput ? (
@@ -2064,11 +1995,16 @@ function ToolCard({
 							<pre className="cl-tool-args">{JSON.stringify(args, null, 2)}</pre>
 						) : null;
 					})()}
+					{logNotice && <p className="cl-truncated">{logNotice}</p>}
 					{(output || command || missingResult) && args != null && (
 						<AnimatedDetails className="cc-tool-args-details" summary="参数">
 							<pre className="cl-tool-args">{JSON.stringify(args, null, 2)}</pre>
 						</AnimatedDetails>
 					)}
+					{nestedUsage && <p className="cl-truncated">
+						脚本内模型用量 {nestedUsage.totalTokens.toLocaleString()} Token
+						{nestedUsage.cost?.total > 0 && ` · 估算 ${sessionDollars(nestedUsage.cost.total)}`}（已计入会话）
+					</p>}
 					{archivedOutput && <ArchivedToolOutput key={archivedOutput.id} reference={archivedOutput} />}
 				</div>
 			</SmoothCollapse>

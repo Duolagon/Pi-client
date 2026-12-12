@@ -3021,7 +3021,11 @@ details.cl-think.is-open .cc-think-preview {
 	position: absolute;
 	right: 0;
 	bottom: calc(100% + 10px);
-	width: 268px;
+	width: min(308px, calc(100vw - 36px));
+	max-height: min(470px, 58vh);
+	overflow: auto;
+	overscroll-behavior: contain;
+	white-space: normal;
 	padding: 12px 13px;
 	border-radius: 13px;
 	border: 1px solid var(--cl-line);
@@ -3036,6 +3040,68 @@ details.cl-think.is-open .cc-think-preview {
 	color: var(--cl-1);
 	animation: cc-popover-in 175ms var(--ease-out-expo) both;
 }
+
+.cc-telemetry-hud > * {
+	flex: none;
+}
+
+.cc-request-history {
+	font-size: 11px;
+	line-height: 1.55;
+	color: var(--cl-2);
+	font-variant-numeric: tabular-nums;
+}
+
+.cc-request-history > summary {
+	cursor: pointer;
+	padding: 6px 8px;
+	border-radius: 7px;
+	background: var(--cl-soft);
+}
+
+.cc-request-history > summary strong {
+	float: right;
+	color: var(--cl-1);
+}
+
+.cc-request-history ol {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+
+.cc-request-history li {
+	padding: 7px 2px;
+	border-bottom: 1px solid var(--cl-line-soft);
+	overflow-wrap: anywhere;
+}
+
+.cc-request-history li > div:first-child {
+	display: flex;
+	justify-content: space-between;
+	color: var(--cl-1);
+}
+
+.cc-request-history p {
+	margin: 6px 0 0;
+}
+
+.cc-request-status {
+	font-family: var(--mono);
+}
+
+.cc-request-miss {
+	margin-top: 5px;
+	border-left: 2px solid var(--cl-3);
+	padding-left: 7px;
+	color: var(--cl-1);
+}
+
+.cc-request-miss div { color: var(--cl-2); }
+
+.cc-retry-banner { font-variant-numeric: tabular-nums; }
+.cc-retry-banner > span { min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.cc-retry-banner > button.cc-mini-btn { flex-shrink: 0; width: auto; padding-inline: 10px; }
 
 .cc-telemetry-head {
 	display: flex;

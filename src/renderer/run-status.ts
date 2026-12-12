@@ -44,7 +44,8 @@ export function phaseFromEvent(previous: RunPhase | undefined, event: DesktopEve
 		case "agent_start": return "running";
 		case "auto_retry_start": return "retrying";
 		// A transport retry may succeed with a truncated assistant message.
-		case "auto_retry_end": return event.success && previous !== "failed" ? "running" : "failed";
+		case "auto_retry_end": return event.finalError === "Retry cancelled" ? "stopped"
+			: event.success && previous !== "failed" ? "running" : "failed";
 		case "compaction_start": return "compacting";
 		case "compaction_end": return event.errorMessage ? "failed" : event.aborted ? "stopped" : event.willRetry ? "running" : "completed";
 		case "tool_execution_start": return toolPhase(event.toolName, event.args);

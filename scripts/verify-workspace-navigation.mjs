@@ -254,7 +254,7 @@ async function verifyLongTranscript(page, agentDir, project, ready, screenshots)
 	await mkdir(historyDir, { recursive: true });
 	const marker = "Historical navigation target with a unique phrase";
 	const timestamp = new Date().toISOString();
-	const entries = Array.from({ length: 85 }, (_, i) => ({
+	const entries = Array.from({ length: 320 }, (_, i) => ({
 		type: "message", id: `nav-turn-${i}`, parentId: i ? `nav-turn-${i - 1}` : null, timestamp,
 		message: { role: "user", content: i === 8 ? marker : `Historical navigation fixture row ${i + 1}.`, timestamp: Date.parse(timestamp) + i },
 	}));
@@ -275,8 +275,9 @@ async function verifyLongTranscript(page, agentDir, project, ready, screenshots)
 		await page.emulateMedia({ reducedMotion: "reduce" });
 		const scroll = page.locator(".cl-scroll");
 		const target = scroll.locator(".cl-msg").filter({ hasText: marker });
-		const earlier = scroll.getByRole("button", { name: /^显示更早的.*条对话记录$/ });
-		await earlier.waitFor();
+		const rows = scroll.locator('[data-windowed="true"] [data-transcript-unit]');
+		await scroll.getByText("Historical navigation fixture row 320.", { exact: false }).waitFor();
+		assert.ok(await rows.count() < 64, "A long conversation renders only its visible window");
 		assert.equal(await target.count(), 0, "The fixture marker starts outside the rendered history window");
 		await page.keyboard.press(process.platform === "darwin" ? "Meta+F" : "Control+F");
 		const find = page.getByRole("textbox", { name: "查找会话内容", exact: true });
@@ -289,10 +290,16 @@ async function verifyLongTranscript(page, agentDir, project, ready, screenshots)
 			return item.bottom > viewport.top && item.top < viewport.bottom;
 		};
 		assert.equal(await target.evaluate(inReadingArea), true);
+		assert.ok(await rows.count() < 64, "Finding an older match does not mount the full transcript");
 		await find.press("Escape");
 		await find.waitFor({ state: "hidden" });
 		assert.equal(await target.count(), 1, "Closing Find retains the older selected message");
 		assert.equal(await target.evaluate(inReadingArea), true, "Closing Find keeps the older match in the reading area");
+		await page.reload();
+		await ready();
+		await target.waitFor();
+		assert.equal(await target.evaluate(inReadingArea), true, "Reload restores the saved row and reading position");
+		assert.ok(await rows.count() < 64);
 		if (screenshots) await page.screenshot({ path: join(screenshots, "workspace-history-match.png"), scale: "css", animations: "disabled" });
 	} finally {
 		await page.emulateMedia({ reducedMotion: "no-preference" });
@@ -316,6 +323,6 @@ export async function verifyWorkspaceNavigation({ page, root, agentDir, cliFixtu
 	return [
 		"workspace search rejects stale results, ranks the current directory, and preserves file and keyboard navigation across projects",
 		"a delayed language-server response never attaches to a different file",
-		"closing transcript search keeps an older match rendered and in view",
+		"long conversations keep a bounded window and restore an older search match through close and reload",
 	];
 }

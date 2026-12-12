@@ -76,7 +76,7 @@ await writeFile(
 		defaultProvider: "desktop-demo",
 		defaultModel: "desktop-demo-1",
 		thinkingLevel: "off",
-		retry: { enabled: false },
+		retry: { enabled: false, baseDelayMs: 12000 },
 		compaction: { enabled: false, keepRecentTokens: 1 },
 	}),
 );
@@ -584,6 +584,19 @@ async function verifyClient() {
 	await page.getByText("本次回复已停止。", { exact: true }).waitFor();
 	checks.push("stream restoration after reload and abort");
 
+	await page.evaluate(() => window.pi.command({ type: "set_auto_retry", enabled: true }));
+	await submit("验证取消重试");
+	await page.getByRole("timer").filter({ hasText: /秒后重试/ }).waitFor();
+	await page.reload();
+	await ready();
+	await page.getByRole("button", { name: "取消重试", exact: true }).click();
+	await page.getByText("已取消本轮自动重试。", { exact: true }).waitFor();
+	await idle();
+	assert.equal((await snapshot()).retryWait, undefined);
+	await page.getByRole("button", { name: "关闭状态提示", exact: true }).click();
+	await page.evaluate(() => window.pi.command({ type: "set_auto_retry", enabled: false }));
+	checks.push("the retry countdown survives reload and can cancel an agent retry independently");
+
 	await submit("仅推理触顶验证");
 	const noAnswer = page.getByText("已达到输出上限，尚未生成正文。", { exact: true });
 	await noAnswer.waitFor();
@@ -753,11 +766,28 @@ async function verifyClient() {
 	}
 	await page.getByText("已完成问候函数，并通过项目测试。", { exact: true }).waitFor();
 	await idle();
+	await page.locator(".cc-status-hud-trigger").click();
+	const requestHistory = page.locator(".cc-request-history");
+	await requestHistory.locator("summary").click();
+	assert.ok(await requestHistory.locator("li").count() >= 4);
+	assert.match(await requestHistory.locator("li").first().innerText(), /最近一次 · 完成/);
+	assert.match(await requestHistory.locator("li").first().innerText(), /HTTP 200/);
+	assert.match(await requestHistory.locator("li").first().innerText(), /缓存命中/);
+	await page.keyboard.press("Escape");
+	checks.push("session HUD shows per-request outcomes, cache hits and the provider response sequence");
 	assert.equal(await page.locator(".cl-msg-user").count(), 1);
 	assert.equal(await page.locator(".cl-msg-ai").count(), 1);
 	const stepGroup = page.locator(".cc-tool-group-head").filter({ hasText: "读取 1 个文件" });
+	assert.match(await stepGroup.getAttribute("aria-description"), /^3 步 · .+秒$/);
 	await stepGroup.click();
 	assert.equal(await page.locator(".cl-tool.done").count(), 3);
+	const stepsPanel = page.locator(".cc-step-list");
+	assert.deepEqual(await stepsPanel.locator(".cc-step-number").allTextContents(), ["1", "2", "3"]);
+	const testStep = stepsPanel.getByRole("group", { name: "第 3 步", exact: true });
+	await testStep.locator(".cc-tool-row").focus();
+	await page.keyboard.press("Enter");
+	await testStep.getByRole("button", { name: "复制输出", exact: true }).waitFor();
+	assert.match(await testStep.locator(".cc-bash-out").innerText(), /greet|问候|pass/);
 	await stepGroup.click();
 	assert.match(await readFile(join(project, "src/greeting.mjs"), "utf8"), /你好/);
 	assert.ok((await input.boundingBox()).height < 100);
@@ -880,6 +910,12 @@ async function verifyClient() {
 	await selectValue(providerSelection, "deepseek");
 	assert.equal(await providerKey.inputValue(), "demo-provider-draft");
 	await providerKey.fill("");
+	const smartRouting = page.getByRole("checkbox", { name: "标准档智能模型路由", exact: true });
+	await page.getByText("模型路由与评审", { exact: true }).click();
+	assert.equal(await smartRouting.isChecked(), false);
+	await smartRouting.check();
+	await selectValue(selectControl("Plan（规划） 模型"), "desktop-demo/desktop-demo-2");
+	await page.getByText(/盲解 · desktop-demo\/desktop-demo-2/).waitFor();
 	await page.getByText("Agent 与自动化", { exact: true }).click();
 	assert.equal(await page.getByRole("checkbox", { name: "允许 fork 子 Agent", exact: true }).isChecked(), true);
 	assert.equal(await page.getByRole("checkbox", { name: "隔离可写 worktree 子 Agent Bash", exact: true }).isChecked(), true);
@@ -890,11 +926,16 @@ async function verifyClient() {
 	await until(
 		async () => {
 			const s = (await snapshot()).settings;
-			return s.forkSubagent === false && s.maxSubagentDepth === 2 && s.maxConcurrentSubagents === 6;
+			return s.forkSubagent === false && s.maxSubagentDepth === 2 && s.maxConcurrentSubagents === 6 &&
+				s.autoRoute === true && s.modelRouting?.plan?.id === "desktop-demo-2";
 		},
 		"P6/P7 settings saved",
 	);
 	await page.getByRole("button", { name: "设置", exact: true }).click();
+	await page.getByText("模型路由与评审", { exact: true }).click();
+	assert.equal(await smartRouting.isChecked(), true);
+	await smartRouting.uncheck();
+	await selectValue(selectControl("Plan（规划） 模型"), "");
 	await page.getByText("Agent 与自动化", { exact: true }).click();
 	await page.getByRole("checkbox", { name: "允许 fork 子 Agent", exact: true }).check();
 	await page.getByRole("spinbutton", { name: "子 Agent 最大嵌套深度", exact: true }).fill("1");
@@ -902,6 +943,8 @@ async function verifyClient() {
 	await page.getByRole("button", { name: "保存设置", exact: true }).click();
 	await until(async () => (await page.getByRole("dialog", { name: /设置/ }).count()) === 0, "settings dialog closed");
 	checks.push("P6/P7 settings dialog controls and persistence");
+	assert.equal(Boolean((await snapshot()).settings.autoRoute), false);
+	checks.push("opt-in virtual routing previews the blind solver, persists the selection and can be disabled");
 	await page.getByRole("button", { name: "搜索会话", exact: true }).click();
 	await page.getByRole("combobox", { name: "搜索会话标题或项目", exact: true }).fill("实现问候函数");
 	await page.locator(".search-results button").filter({ hasText: "实现问候函数与测试" }).click();
@@ -1850,6 +1893,21 @@ async function verifyClient() {
 	const queueList = queue.getByRole("group", { name: "指令列表", exact: true });
 	const stopTask = page.getByRole("button", { name: "停止任务", exact: true });
 	await until(async () => await queueList.locator(".cc-queue-item").count() === 10, "all queued instructions");
+	await queueList.getByRole("button", { name: "上移第 2 条指令", exact: true }).click();
+	await until(async () => (await snapshot()).queuedMessages?.[0]?.startsWith("第 2 条补充指令"), "moving one queued draft");
+	await queueList.getByRole("button", { name: "编辑第 1 条指令", exact: true }).click();
+	const editing = queueList.getByRole("textbox", { name: "修改第 1 条指令", exact: true });
+	assert.match(await editing.inputValue(), /^第 2 条补充指令/);
+	await editing.fill("修改后只撤回这一条");
+	await queueList.getByRole("button", { name: "保存指令" }).click();
+	await queueList.getByText("修改后只撤回这一条", { exact: true }).waitFor();
+	await queueList.getByRole("button", { name: "撤回第 1 条指令", exact: true }).click();
+	await until(async () => (await input.inputValue()) === "修改后只撤回这一条", "single withdrawal");
+	const rest = (await snapshot()).queuedMessages;
+	assert.equal(rest.length, 9);
+	assert.match(rest[0], /^第 1 条补充指令/);
+	assert.match(rest[1], /^第 3 条补充指令/);
+	checks.push("reorder, edit and withdraw a single queued instruction while keeping every other item in order");
 	assert.ok(await queueList.evaluate((list) => list.scrollHeight > list.clientHeight));
 	await queueList.focus();
 	await queueList.press("End");
@@ -2105,14 +2163,23 @@ async function verifyClient() {
 	await submit("验证运行中工具折叠和 Markdown 表格");
 	const liveTool = page.locator(".cl-tool.running > .cc-tool-row").filter({ hasText: /等待工具折叠验证|release-tool-card/ });
 	await liveTool.waitFor();
+	const activeSteps = page.locator(".cl-tool-group.running > .cc-tool-group-head").filter({ hasText: "正在运行命令" });
+	await activeSteps.waitFor();
+	assert.equal(await activeSteps.getAttribute("aria-description"), "第 1 步");
 	assert.equal(await liveTool.getAttribute("aria-expanded"), "true");
 	await liveTool.click();
 	assert.equal(await liveTool.getAttribute("aria-expanded"), "false");
 	await liveTool.click();
 	assert.equal(await liveTool.getAttribute("aria-expanded"), "true");
 	await liveTool.click();
+	await activeSteps.click();
 	await writeFile(join(project, "release-tool-card.flag"), "go\n");
 	await idle();
+	const settledSteps = page.locator(".cc-tool-group-head").filter({ hasText: "等待工具折叠验证" });
+	assert.equal(await settledSteps.getAttribute("aria-expanded"), "true", "the expanded steps survive the next assistant message");
+	assert.match(await settledSteps.getAttribute("aria-description"), /秒$/);
+	await settledSteps.click();
+	checks.push("active tool steps become timed summaries, preserve expansion and expose keyboard-accessible command output");
 	const wideTable = page.locator(".cl-scroll").getByRole("table").filter({ hasText: "本地命令" });
 	await wideTable.waitFor();
 	assert.equal(await wideTable.getByRole("columnheader").count(), 28);
@@ -2762,9 +2829,11 @@ async function verifyClient() {
 	await wfTree.locator(".cc-wf-title").filter({ hasText: "三段式审查" }).waitFor();
 	await wfTree.locator(".cc-wf-metrics").filter({ hasText: /完成 · 3 个 Agent/ }).waitFor({ timeout: 60000 });
 	await idle();
-	// A finished run collapses to its summary line; expand it to read the tree.
-	assert.equal(await wfTree.getByText("开始分阶段审查", { exact: true }).count(), 0);
+	// SmoothCollapse hides the body immediately and removes it after the closing animation.
+	assert.equal(await wfTree.locator(".cc-wf-head").getAttribute("aria-expanded"), "false");
+	await wfTree.getByText("开始分阶段审查", { exact: true }).waitFor({ state: "detached", timeout: 3000 });
 	await wfTree.locator(".cc-wf-head").click();
+	assert.equal(await wfTree.locator(".cc-wf-head").getAttribute("aria-expanded"), "true");
 	await wfTree.getByText("开始分阶段审查", { exact: true }).waitFor();
 	const phaseGroup = wfTree.locator(".cc-wf-group").filter({ hasText: "审查" }).first();
 	assert.equal(await phaseGroup.locator(".cc-wf-step").count(), 2, "both parallel steps sit under their phase");

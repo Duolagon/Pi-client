@@ -2,7 +2,62 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
 import { wrapDesktopWorkspaceContext } from "../src/file-references.ts";
-import { outputLimitNotice, promptText, summarizeTurn, toolOutcome } from "../src/renderer/transcript-presentation.ts";
+import {
+	isExecutionStep, outputLimitNotice, promptText, stepDuration, summarizeSteps, summarizeTurn, toolOutcome,
+	type ExecutionStep,
+} from "../src/renderer/transcript-presentation.ts";
+
+test("the active step follows execution order, prioritizes approvals and never claims queued work has run", () => {
+	const pending: ExecutionStep = { name: "read", outcome: "running" };
+	assert.equal(summarizeSteps([pending]).summary, "准备读取文件");
+	const steps: ExecutionStep[] = [
+		{ name: "write", outcome: "running", startedAt: 500 },
+		{ name: "bash", outcome: "running", startedAt: 200 },
+		pending,
+	];
+	assert.deepEqual(summarizeSteps(steps), {
+		running: true, failed: false, incomplete: false, summary: "正在写入文件", metrics: "第 1 步",
+	});
+	steps[1].waiting = true;
+	assert.equal(summarizeSteps(steps).summary, "待确认运行命令");
+	assert.equal(summarizeSteps(steps).metrics, "第 2 步");
+	steps[1].outcome = "error";
+	assert.equal(summarizeSteps(steps).failed, true);
+	assert.equal(summarizeSteps(steps).summary, "正在写入文件");
+	assert.equal(isExecutionStep("Agent"), false);
+	assert.equal(isExecutionStep("WorkflowRun"), false);
+	assert.equal(isExecutionStep("constructor"), false);
+});
+
+test("tool-group time covers parallel calls and gaps without counting overlapping work twice", () => {
+	const steps: ExecutionStep[] = [
+		{ name: "read", outcome: "done", result: { timestamp: 5200, durationMs: 1200 } },
+		{ name: "grep", outcome: "done", result: { timestamp: 4800, durationMs: 300 } },
+		{ name: "bash", outcome: "done", result: { timestamp: 7900, durationMs: 100 } },
+	];
+	const summary = summarizeSteps(steps);
+	assert.equal(summary.metrics, "3 步 · 3.9 秒");
+	assert.equal(summary.summary, "运行 1 条命令，读取 1 个文件，搜索 1 次");
+	assert.equal(summarizeSteps(steps.slice(0, 2)).metrics, "2 步 · 1.2 秒");
+	assert.equal(stepDuration(0), "<1 毫秒");
+	assert.equal(stepDuration(15.8), "15 毫秒");
+	assert.equal(stepDuration(61500), "1 分 1 秒");
+});
+
+test("legacy and incomplete tool results show step counts without fabricated durations", () => {
+	const step: ExecutionStep = { name: "bash", description: "  项目测试  ", outcome: "done", result: { timestamp: 500 } };
+	assert.equal(summarizeSteps([step]).summary, "项目测试");
+	assert.equal(summarizeSteps([step]).metrics, "");
+	const completed: ExecutionStep = { name: "edit", outcome: "done", result: { timestamp: 100, durationMs: 90 } };
+	for (const durationMs of [undefined, -1, NaN, Infinity]) {
+		assert.equal(stepDuration(durationMs), undefined);
+		assert.equal(summarizeSteps([completed, { ...step, result: { timestamp: 500, durationMs } }]).metrics, "2 步");
+	}
+	const interrupted = summarizeSteps([completed, { name: "write", outcome: "unknown" }]);
+	assert.equal(interrupted.incomplete, true);
+	assert.equal(interrupted.running, false);
+	assert.equal(interrupted.metrics, "2 步");
+});
 
 test("the output limit explains reasoning-only and partial replies without reusing private content in the draft", () => {
 	const reasoning = fauxThinking("PRIVATE_REASONING");

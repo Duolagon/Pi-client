@@ -1,0 +1,51 @@
+.cc-queue-item.cc-queue-entry {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	max-height: none;
+	margin-top: 4px;
+	padding: 5px 6px 5px 10px;
+}
+.cc-queue-body {
+	min-width: 0;
+	flex: 1;
+}
+.cc-queue-body p {
+	margin: 0;
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	overflow: hidden;
+}
+.cc-queue-body small {
+	display: block;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+.cc-queue-body textarea {
+	width: 100%;
+	display: block;
+	box-sizing: border-box;
+	resize: vertical;
+	border: 1px solid var(--cl-line);
+	border-radius: 6px;
+	padding: 4px 6px;
+	background: var(--cl-bg);
+	color: var(--cl-text);
+	font: inherit;
+}
+.cc-queue-entry-actions {
+	display: flex;
+	gap: 2px;
+}
+.cc-queue-entry-actions button {
+	display: inline-grid;
+	place-items: center;
+	min-width: 26px;
+	min-height: 26px;
+	padding: 4px;
+}
+.cc-queue-entry-actions button:disabled {
+	opacity: 0.35;
+}

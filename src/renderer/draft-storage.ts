@@ -23,19 +23,23 @@ function open(): Promise<IDBDatabase> {
 	});
 }
 
-export async function readDraft(id: string): Promise<ComposerDraft> {
+export async function readDraft(id: string): Promise<ComposerDraft & { requestId?: string }> {
 	const store = (await open()).transaction(storeName).objectStore(storeName);
 	const text = store.get([id, "text"]);
 	const attachments = store.get([id, "attachments"]);
+	const request = store.get([id, "request"]);
 	return new Promise((resolve, reject) => {
-		store.transaction.oncomplete = () => resolve({ text: text.result ?? "", attachments: attachments.result ?? [] });
+		store.transaction.oncomplete = () => resolve({ text: text.result ?? "", attachments: attachments.result ?? [], requestId: request.result });
 		store.transaction.onabort = () => reject(store.transaction.error);
 	});
 }
 
 /** Save the changed fields together, without rewriting image data at each keystroke. */
-export async function writeDraft(id: string, patch: Partial<ComposerDraft>): Promise<void> {
+export async function writeDraft(id: string, patch: Partial<ComposerDraft>, requestId?: string): Promise<void> {
 	const store = (await open()).transaction(storeName, "readwrite").objectStore(storeName);
+	// Mark a submitted draft atomically. Any subsequent edit constitutes a new intent.
+	if (requestId) store.put(requestId, [id, "request"]);
+	else store.delete([id, "request"]);
 	for (const field of ["text", "attachments"] as const) {
 		const value = patch[field];
 		if (value === undefined) continue;

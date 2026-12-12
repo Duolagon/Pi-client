@@ -79,7 +79,9 @@ export default function uiProvider(pi) {
 				return slow.provider.streamSimple(model, context, streamOptions);
 			}
 			let response;
-			if (prompt.startsWith("写入后恢复截断验证")) {
+			if (prompt === "验证取消重试") {
+				response = fauxAssistantMessage("", { stopReason: "error", errorMessage: "503 Service Unavailable" });
+			} else if (prompt.startsWith("写入后恢复截断验证")) {
 				response = results.length ? fauxAssistantMessage("已写入，剩余验证未完成", { stopReason: "length" }) :
 					fauxAssistantMessage(fauxToolCall("write", { path: "truncated.txt", content: "partial\n" }), { stopReason: "toolUse" });
 			} else if (prompt === "仅推理触顶验证" || (auxiliary && prompt.includes("验证侧问无正文截断"))) {

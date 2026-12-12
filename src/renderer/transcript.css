@@ -82,7 +82,7 @@
 	width: 14px;
 	height: 14px;
 }
-.cl-transcript .cl-msg-user:nth-last-child(1 of .cl-msg-user) > .cc-user-actions,
+.cl-transcript [data-last-prompt] > .cl-msg-user > .cc-user-actions,
 .cl-transcript .cl-msg-user > .cc-user-actions:has(.is-copied, .is-failed) {
 	opacity: 1;
 	pointer-events: auto;
@@ -99,6 +99,24 @@
 	white-space: nowrap;
 	font-size: 12px;
 	pointer-events: none;
+}
+
+.cc-transcript-row {
+	display: flow-root;
+}
+.cc-transcript-window[data-windowed] {
+	overflow-anchor: none;
+}
+.cc-transcript-window[data-windowed] .cl-msg:not([data-find-hit]) {
+	animation: none;
+}
+.cc-transcript-row:last-child > :last-child {
+	margin-block-end: 0;
+}
+.cl-conv-status.cc-unread {
+	color: var(--cl-clay);
+	background: var(--cl-clay-soft);
+	font-weight: 600;
 }
 .cl-transcript .cl-msg-user > .cc-user-actions button.is-failed,
 .cl-transcript button:is(.cc-codeblock-copy, .cc-meta-action).is-failed {
@@ -195,6 +213,41 @@
 }
 .cl-transcript .cc-tool-verb.cc-tool-group-summary {
 	max-width: 100%;
+}
+.cl-transcript :is(.cc-step-metrics, .cc-step-duration, .cc-step-number) {
+	color: var(--cl-2);
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+.cl-transcript .cc-step {
+	display: grid;
+	grid-template-columns: max-content minmax(0, 1fr);
+	align-items: start;
+	column-gap: 14px;
+}
+.cl-transcript .cc-step-number {
+	min-width: 2ch;
+	text-align: right;
+	line-height: 32px;
+	user-select: none;
+}
+.cl-transcript .cc-step > .cl-tool {
+	margin: 0;
+	min-width: 0;
+}
+.cl-transcript .cc-step-list {
+	gap: 5px;
+	/* Leave room for the tool row's negative inline margins and keyboard focus ring. */
+	padding: 4px 12px 4px 8px;
+}
+@container (max-width: 480px) {
+	.cl-transcript .cc-step-duration {
+		display: none;
+	}
+	.cl-transcript .cc-step-list {
+		padding-left: 2px;
+	}
 }
 .cl-transcript :is(.cc-tool-badge, .cc-tool-error-label, .cc-tool-diff-stat) {
 	font-size: 12px;

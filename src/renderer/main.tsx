@@ -3,6 +3,8 @@ import "./style.css";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { copyText } from "./clipboard.ts";
+import { QueuedInstructions } from "./QueuedInstructions.tsx";
+import { RetryBanner } from "./RetryBanner.tsx";
 import { updateBtwCards } from "./btw-state.ts";
 import { useConfirmation } from "./ConfirmationDialog.tsx";
 import {
@@ -71,7 +73,9 @@ import { applyGrailEvent } from "./grail-state.ts";
 import { IconButton, Modal, PiMark, menuKeyNav } from "../prototype/ui.tsx";
 import { useDesktop } from "./useDesktop.ts";
 import { sessionDollars, sessionUsage, type AuxiliaryEvent } from "../session-usage.ts";
+import { reviewRoutes } from "../model-routing.ts";
 import { TranscriptView, type TodoItem } from "./TranscriptView.tsx";
+import { findTranscript, reviewRow, transcriptRows, type TranscriptTarget } from "./transcript-index.ts";
 import { TodoChecklist } from "./TodoChecklist.tsx";
 import { todoLabel } from "./todo-list.ts";
 import { computeChecklistEta, computeTodoTiming, isChecklistStale } from "../task-eta.ts";
@@ -312,7 +316,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const [findOpen, setFindOpen] = useState(false);
 	const [findQuery, setFindQuery] = useState("");
 	const [findIndex, setFindIndex] = useState<number | null>(null);
-	const [findAnchorKey, setFindAnchorKey] = useState<string>();
+	const [jump, setJump] = useState<{ owner?: string; target: TranscriptTarget; onLocateReview?: (element: HTMLElement) => void }>();
 	const pendingFindScroll = useRef<{ container: HTMLElement; anchor: HTMLElement; top: number } | undefined>(undefined);
 	useLayoutEffect(() => {
 		if (findOpen || !pendingFindScroll.current) return;
@@ -372,7 +376,6 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const scroll = useRef<HTMLDivElement>(null);
 	const stickToEnd = useRef(true);
 	const returningToLatest = useRef<HTMLDivElement | null>(null);
-	const savedScroll = useRef(new Map<string, { top: number; stick: boolean }>());
 	const bindScroll = useCallback((element: HTMLDivElement | null) => {
 		scroll.current = element;
 		if (!element) return;
@@ -421,13 +424,12 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	}, [moreMenuOpen]);
 	useLayoutEffect(() => {
 		const id = snapshot?.active?.id;
-		const position = id ? savedScroll.current.get(id) : undefined;
+		const position = id ? app.reading.position(id) : undefined;
 		returningToLatest.current = null;
-		stickToEnd.current = position?.stick ?? true;
-		scroll.current?.scrollTo({ top: position?.top ?? 0, behavior: "instant" });
-		setShowJump(Boolean(position && !position.stick));
+		stickToEnd.current = !position;
+		setShowJump(Boolean(position));
 		setFindIndex(null);
-		setFindAnchorKey(undefined);
+		setJump(position ? { owner: id, target: { kind: "restore", ...position } } : undefined);
 		setWorkspaceFileReq((previous) => previous?.viewKey === id ? previous : undefined);
 		setDeferredApproval(undefined);
 		setFocusedSubagentTaskId(null);
@@ -470,9 +472,9 @@ function Desktop({ api }: { api: DesktopAPI }) {
 			showSurfaceExit(menu, { direction: "down", group: "conv-menu" });
 		};
 	}, [convMenu]);
-	const actOnQueue = async (action: "withdraw" | "send") => {
+	const actOnQueue = async (action: Parameters<DesktopAPI["actOnQueue"]>[1]): Promise<boolean> => {
 		const id = snapshot?.active?.id;
-		if (!id || queueAction.current) return;
+		if (!id || queueAction.current) return false;
 		queueAction.current = id;
 		setQueueActionId(id);
 		try {
@@ -484,8 +486,10 @@ function Desktop({ api }: { api: DesktopAPI }) {
 			}
 			if (error) app.fail(new Error(error));
 			await app.refresh();
+			return !error;
 		} catch (error) {
 			app.fail(error);
+			return false;
 		} finally {
 			queueAction.current = undefined;
 			setQueueActionId(undefined);
@@ -533,6 +537,11 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		? displayTurnHistory(rawHistory, currentTurnData.entries, { includeAssistants: needsAssistantHistory, running }) : undefined,
 		[rawHistory, currentTurnData, needsAssistantHistory, running]);
 	const history = assistantData?.transcript ?? rawHistory;
+	const transcriptIndex = useMemo(() => transcriptRows(history.messages), [history.messages]);
+	const currentJump = jump?.owner === activeConversationId ? jump : undefined;
+	const markAnswerSeen = useCallback((timestamp: number) => {
+		if (activeConversationId) app.reading.seen(activeConversationId, timestamp);
+	}, [activeConversationId, app.reading.seen]);
 	const entryIds = assistantData?.entryIds ?? {};
 	useLayoutEffect(() => {
 		if (hasTranscript && stickToEnd.current && scroll.current) {
@@ -540,14 +549,10 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		}
 	}, [hasTranscript, history, running]);
 	const [activeWerewolfReportId, setActiveWerewolfReportId] = useState<string>();
-	const [werewolfExpandAll, setWerewolfExpandAll] = useState(false);
 	useEffect(() => {
 		setActiveWerewolfReportId(undefined);
-		setWerewolfExpandAll(false);
 	}, [activeConversationId]);
-	const reviewRoute = snapshot?.settings.modelRouting?.review;
-	const reviewModel = reviewRoute && snapshot?.models.some((item) => item.provider === reviewRoute.provider && item.id === reviewRoute.id)
-		? reviewRoute.id : snapshot?.state?.model?.id;
+	const reviewModel = snapshot ? reviewRoutes(snapshot.settings, snapshot.models, snapshot.state?.model).werewolf?.id : undefined;
 	const werewolfToggleLabel = werewolf?.enabled ? "停用自动核验" : "启用自动核验";
 	const werewolfHelp = "在有 Git 检查点的回复结束后独立核对关键承诺，会额外调用核验模型。";
 	const changeWerewolf = () => {
@@ -579,10 +584,16 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const activeConversationRef = useRef(activeConversationId);
 	activeConversationRef.current = activeConversationId;
 	const jumpToWerewolf: JumpToWerewolf = (review, claim) => {
-		setWerewolfExpandAll(true);
-		requestAnimationFrame(() => {
-			if (activeConversationRef.current !== activeConversationId) return;
-			const article = document.querySelector<HTMLElement>(`[data-werewolf-review-id="${CSS.escape(review.id)}"]`);
+		const row = reviewRow(transcriptIndex, assistantData?.ids, werewolf?.reviews ?? [], review.id);
+		if (!row) {
+			app.setNotice("当前分支未显示这轮回复，已保留原核验报告。");
+			setActiveWerewolfReportId(review.id);
+			return;
+		}
+		if (scroll.current) cancelReturnToLatest(scroll.current);
+		stickToEnd.current = false;
+		setJump({ owner: activeConversationId, target: { kind: "review", key: row.key }, onLocateReview: element => {
+			const article = element.querySelector<HTMLElement>(`[data-werewolf-review-id="${CSS.escape(review.id)}"]`);
 			if (!article) {
 				app.setNotice("当前分支未显示这轮回复，已保留原核验报告。");
 				setActiveWerewolfReportId(review.id);
@@ -598,11 +609,10 @@ function Desktop({ api }: { api: DesktopAPI }) {
 				}
 				if (el === article) app.setNotice("未能精确匹配原话，已定位到该轮回复。");
 			}
-			const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-			el.scrollIntoView({ behavior: reduced ? "instant" : "smooth", block: "center" });
+			el.scrollIntoView({ behavior: prefersReducedMotion() || transcriptIndex.length > 64 ? "instant" : "smooth", block: "center" });
 			el.dataset.wwSpotlight = "true";
 			window.setTimeout(() => { delete el.dataset.wwSpotlight; }, 2200);
-		});
+		} });
 	};
 	const kaggleSelection = activeConversationId ? kaggleSelections[activeConversationId] : undefined;
 	useEffect(() => api.kaggleBrowser.onSelection((selection) => {
@@ -747,8 +757,19 @@ function Desktop({ api }: { api: DesktopAPI }) {
 			for (const t of list) next[t.id] = t;
 			setExternalTasksMap(next);
 		}).catch(() => {});
+		// Paid child turns may be waiting for approval without any parent transcript
+		// event. Coalesce lifecycle changes, never refresh for individual stream deltas.
+		let usageTimer: number | undefined;
+		const updateUsage = (id: string | undefined) => {
+			if (!id || id !== activeConversationRef.current || usageTimer !== undefined) return;
+			usageTimer = window.setTimeout(() => {
+				usageTimer = undefined;
+				if (active && id === activeConversationRef.current) void app.refresh();
+			}, 120);
+		};
 		const unsub = api.tasks.onEvent((event) => {
 			if (event.type === "task_notifications") {
+				updateUsage(event.conversationId);
 				setHeldResults((prev) => ({ ...prev, [event.conversationId]: event.pending }));
 				return;
 			}
@@ -757,6 +778,8 @@ function Desktop({ api }: { api: DesktopAPI }) {
 				return;
 			}
 			if (event.type === "task_updated") {
+				if (event.task.status === "waiting_for_input" || !isActiveTaskStatus(event.task.status))
+					updateUsage(event.task.parentConversationId);
 				setTasksMap((prev) => {
 					const current = prev[event.task.id];
 					if (current && current.revision >= event.task.revision) return prev;
@@ -784,10 +807,11 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		});
 		return () => {
 			active = false;
+			window.clearTimeout(usageTimer);
 			unsub();
 			unsubExt();
 		};
-	}, [api]);
+	}, [api, app.refresh]);
 	useEffect(() => {
 		const activeId = snapshot?.active?.id;
 		if (!activeId || !api.todos?.list) return;
@@ -1733,53 +1757,11 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		if (!hasSecondaryStatus) setConversationStatusOpen(false);
 	}, [hasSecondaryStatus]);
 
-	const [findOccurrenceCount, setFindOccurrenceCount] = useState(0);
-	useEffect(() => {
-		const cssHighlights = (globalThis.CSS as unknown as { highlights?: Map<string, unknown> } | undefined)?.highlights;
-		const HighlightCtor = (globalThis as unknown as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
-		const clearHighlights = () => {
-			cssHighlights?.delete("pi-find");
-			cssHighlights?.delete("pi-find-active");
-		};
-		const term = findQuery.trim().toLowerCase();
-		const container = scroll.current?.querySelector(".cl-transcript") ?? scroll.current;
-		if (!findOpen || !term || !container || !cssHighlights || !HighlightCtor) {
-			clearHighlights();
-			setFindOccurrenceCount(0);
-			return clearHighlights;
-		}
-		const allRanges: Range[] = [];
-		const activeRanges: Range[] = [];
-		const msgNodes = Array.from(scroll.current!.querySelectorAll<HTMLElement>(".cl-msg")).filter((el) =>
-			(el.textContent ?? "").toLowerCase().includes(term),
-		);
-		const activeMsg = findIndex !== null ? msgNodes[findIndex] : undefined;
-		const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
-		let node: Node | null;
-		while ((node = walker.nextNode())) {
-			const text = node.nodeValue;
-			if (!text) continue;
-			const lower = text.toLowerCase();
-			let pos = 0;
-			while (allRanges.length < 1000) {
-				const idx = lower.indexOf(term, pos);
-				if (idx === -1) break;
-				const range = document.createRange();
-				range.setStart(node, idx);
-				range.setEnd(node, idx + term.length);
-				allRanges.push(range);
-				if (activeMsg && activeMsg.contains(node)) activeRanges.push(range);
-				pos = idx + term.length;
-			}
-			if (allRanges.length >= 1000) break;
-		}
-		if (allRanges.length) cssHighlights.set("pi-find", new HighlightCtor(...allRanges));
-		else cssHighlights.delete("pi-find");
-		if (activeRanges.length) cssHighlights.set("pi-find-active", new HighlightCtor(...activeRanges));
-		else cssHighlights.delete("pi-find-active");
-		setFindOccurrenceCount(allRanges.length);
-		return clearHighlights;
-	}, [findOpen, findQuery, findIndex, history.messages, history.tools, focusedSubagentTaskId]);
+	const { hits: findHits, occurrences: findOccurrenceCount } = useMemo(
+		() => findTranscript(transcriptIndex, history.messages, findOpen ? findQuery : ""),
+		[transcriptIndex, history.messages, findOpen, findQuery],
+	);
+	const findHitTotal = findHits.length;
 	const sidebarGroups = useMemo(() => {
 		if (!snapshot) return groupSidebarConversations([]);
 		const filtered = historyScope === "project" && project
@@ -1858,6 +1840,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		returningToLatest.current = null;
 		stickToEnd.current = true;
 		element.scrollTo({ top: element.scrollHeight, behavior: "instant" });
+		if (snapshot.active) app.reading.remember(snapshot.active.id, element, true);
 		setShowJump(false);
 	};
 	const jumpToLatest = () => {
@@ -1875,38 +1858,21 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		returningToLatest.current = element;
 		element.scrollTo({ top: element.scrollHeight, behavior: "smooth" });
 	};
-	const findHitTotal = (() => {
-		const term = findQuery.trim().toLowerCase();
-		if (!findOpen || !term || !scroll.current) return 0;
-		return Array.from(scroll.current.querySelectorAll<HTMLElement>(".cl-msg")).filter((el) =>
-			(el.textContent ?? "").toLowerCase().includes(term),
-		).length;
-	})();
-
 	const jumpFindMatch = (direction: -1 | 1) => {
 		const container = scroll.current;
-		const term = findQuery.trim().toLowerCase();
-		if (!container || !term) return;
-		const nodes = Array.from(container.querySelectorAll<HTMLElement>(".cl-msg"));
-		const hits = nodes.filter((el) => (el.textContent ?? "").toLowerCase().includes(term));
-		if (!hits.length) return;
+		const hits = findHits;
+		if (!container || !hits.length) return;
 		const next = findIndex === null
 			? (direction === 1 ? 0 : hits.length - 1)
 			: ((findIndex + direction) % hits.length + hits.length) % hits.length;
 		cancelReturnToLatest(container);
 		stickToEnd.current = false;
 		setFindIndex(next);
-		for (const el of nodes) delete el.dataset.findHit;
-		const target = hits[next];
-		setFindAnchorKey(target.closest<HTMLElement>("[data-transcript-unit]")?.dataset.transcriptUnit);
-		target.dataset.findHit = "true";
-		window.setTimeout(() => {
-			if (target.dataset.findHit === "true") delete target.dataset.findHit;
-		}, 1100);
-		target.scrollIntoView({ behavior: prefersReducedMotion() ? "instant" : "smooth", block: "center" });
+		setJump({ owner: activeConversationId, target: { kind: "find", key: hits[next] } });
 	};
 	const closeFind = () => {
 		const container = scroll.current;
+		const findAnchorKey = currentJump?.target.kind === "find" ? currentJump.target.key : undefined;
 		const anchor = findAnchorKey && container?.querySelector<HTMLElement>(`[data-transcript-unit="${CSS.escape(findAnchorKey)}"]`);
 		if (container && anchor) {
 			const box = anchor.getBoundingClientRect();
@@ -1915,6 +1881,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 				pendingFindScroll.current = { container, anchor, top: box.top };
 			}
 		}
+		if (findAnchorKey) setJump(undefined);
 		setFindOpen(false);
 		setFindIndex(null);
 		composerInputRef.current?.focus({ preventScroll: true });
@@ -2334,6 +2301,10 @@ function Desktop({ api }: { api: DesktopAPI }) {
 															</span>
 														) : app.activity[session.id] === "running" ? (
 															<span className="cl-conv-status run">{runLabels[app.runPhases[session.id] ?? "running"]}</span>
+														) : app.reading.unread(session.id) ? (
+															<span className="cl-conv-status cc-unread">未读</span>
+														) : !expanded && children.some(child => app.reading.unread(child.id)) ? (
+															<span className="cl-conv-status cc-unread">子任务未读</span>
 														) : null}
 														actions={
 															<>
@@ -2372,6 +2343,8 @@ function Desktop({ api }: { api: DesktopAPI }) {
 																				<span className="cl-conv-status warn">待确认</span>
 																			) : app.activity[child.id] === "running" ? (
 																				<span className="cl-conv-status run">运行中</span>
+																			) : app.reading.unread(child.id) ? (
+																				<span className="cl-conv-status cc-unread">未读</span>
 																			) : null}
 																		/>
 																	))}
@@ -2910,6 +2883,8 @@ function Desktop({ api }: { api: DesktopAPI }) {
 						);
 					}}
 				</SurfacePresence>
+				{snapshot.retryWait && <RetryBanner key={snapshot.retryWait.id} wait={snapshot.retryWait}
+					onCancel={() => app.command({ type: "abort_retry", waitId: snapshot.retryWait!.id })} />}
 				<SurfacePresence show={Boolean(app.notice)} direction="banner" group="notice-banner">
 					{(noticeRef) => (
 						<div ref={noticeRef} className="cl-banner" role="status">
@@ -3018,6 +2993,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 												placeholder="输入关键词按回车定位…"
 												value={findQuery}
 												onChange={(e) => {
+													if (currentJump?.target.kind === "find") setJump(undefined);
 													setFindQuery(e.target.value);
 													setFindIndex(null);
 												}}
@@ -3063,6 +3039,9 @@ function Desktop({ api }: { api: DesktopAPI }) {
 									}}
 									onScrollEnd={(event) => {
 										if (returningToLatest.current === event.currentTarget) finishReturnToLatest(event.currentTarget);
+										else if (hasTranscript && snapshot.active) {
+											app.reading.remember(snapshot.active.id, event.currentTarget, stickToEnd.current);
+										}
 									}}
 									onScroll={(event) => {
 										const element = event.currentTarget;
@@ -3070,8 +3049,8 @@ function Desktop({ api }: { api: DesktopAPI }) {
 										stickToEnd.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
 										const far = element.scrollHeight - element.scrollTop - element.clientHeight > 240;
 										if (far !== showJump) setShowJump(far);
-											const id = snapshot.active?.id;
-											if (id) savedScroll.current.set(id, { top: element.scrollTop, stick: stickToEnd.current });
+										const id = snapshot.active?.id;
+										if (id) app.reading.remember(id, element, stickToEnd.current);
 									}}
 								>
 									{history.messages.length ? (
@@ -3103,8 +3082,13 @@ function Desktop({ api }: { api: DesktopAPI }) {
 											onOpenWerewolfChange={setActiveWerewolfReportId}
 											checkpointIds={checkpointIds}
 											approvalTool={approvalTool}
-											forceExpandAll={findOpen || werewolfExpandAll}
-											findAnchorKey={findAnchorKey}
+											rows={transcriptIndex}
+											navigation={{
+												target: currentJump?.target,
+												query: findOpen ? findQuery : undefined,
+												onSeen: markAnswerSeen,
+												onLocateReview: currentJump?.onLocateReview,
+											}}
 											onRewindPrompt={(checkpointId) => openCheckpoint(checkpointId)}
 											onForkPrompt={(entryId) => {
 												const conversationId = snapshot.active?.id;
@@ -3265,30 +3249,21 @@ function Desktop({ api }: { api: DesktopAPI }) {
 										<span>
 											{running
 												? `${snapshot.state?.pendingMessageCount ?? 0} 条待发送指令`
-												: `已停止，${snapshot.state?.pendingMessageCount ?? 0} 条指令还在排队，会和下一条消息一起发送`}
+												: `已停止，${snapshot.state?.pendingMessageCount ?? 0} 条指令还在排队，可撤回后继续编辑`}
 										</span>
 										<span className="cc-queue-actions">
 											<button type="button" className="cc-mini-btn" disabled={Boolean(queueActionId)} onClick={() => void actOnQueue("withdraw")}>
 												撤回到输入框
 											</button>
-											{running && (
+											{running && !Object.values(snapshot.queuedPromptGroups?.items ?? {}).some(items => items.some(item => item?.paused)) && (
 												<button type="button" className="cc-mini-btn primary" title="中止现在的任务并发送所有排队指令" disabled={Boolean(queueActionId)} onClick={() => void actOnQueue("send")}>
 													停止并发送队列
 												</button>
 											)}
 										</span>
 									</div>
-									<div className="cc-queue-list" role="group" aria-label="指令列表" tabIndex={0}>
-										{([
-											["下一工具步骤", snapshot.queuedPromptGroups?.steering ?? snapshot.queuedMessages ?? []],
-											["本轮结束后", snapshot.queuedPromptGroups?.followUp ?? []],
-										] as const).map(([label, messages]) => messages.length > 0 && (
-											<div className="cc-queue-group" key={label}>
-												<span>{label}</span>
-												{messages.map((value, index) => <p className="cc-queue-item" key={index}>{value}</p>)}
-											</div>
-										))}
-									</div>
+									<QueuedInstructions busy={Boolean(queueActionId)} apply={actOnQueue}
+										groups={snapshot.queuedPromptGroups ?? { steering: snapshot.queuedMessages ?? [], followUp: [] }} />
 								</div>
 							)}
 						</SurfacePresence>

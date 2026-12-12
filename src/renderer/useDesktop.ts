@@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Command, DesktopAPI, DesktopEvent, DesktopPromptResult, Snapshot, RpcExtensionUIRequest, BashResult, SessionActivity } from "../shared.ts";
 import { emptyDraft, mergeDrafts, type ComposerAttachment, type ComposerDraft, type Prompt } from "../composer-draft.ts";
 import { temporaryModelNotice } from "../model-routing.ts";
+import { commandLogNotice } from "../command-log.ts";
 import { readDraft, writeDraft } from "./draft-storage.ts";
 import { phaseFromEvent, phaseFromSnapshot, type RunPhase } from "./run-status.ts";
 import { applyEvent, transcript, type Transcript } from "./messages.ts";
+import { useReadingTrail } from "./useReadingTrail.ts";
 
 type CompactionEnd = Extract<DesktopEvent["event"], { type: "compaction_end" }>;
 type CompactionCompletion = Pick<CompactionEnd, "reason"> & Pick<NonNullable<CompactionEnd["result"]>, "tokensBefore" | "estimatedTokensAfter">;
@@ -45,6 +47,7 @@ function estimatePacketBytes(packet: DesktopEvent): number {
 }
 
 export function useDesktop(api: DesktopAPI) {
+	const reading = useReadingTrail();
 	const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
 	const [history, setHistory] = useState<Transcript>(() => transcript([]));
 	const [running, setRunning] = useState(false);
@@ -97,6 +100,11 @@ export function useDesktop(api: DesktopAPI) {
 	}, []);
 	const [error, setError] = useState("");
 	const [notice, setNotice] = useState("");
+	// A rejected command and the corresponding extension warning can arrive in either order.
+	// Consume the duplicate so dismissing the error can't reveal an old notification.
+	useEffect(() => {
+		if (error && error === notice) setNotice(current => current === error ? "" : current);
+	}, [error, notice]);
 	const previousSnapshotWarning = useRef("");
 	const [compactionCompletions, setCompactionCompletions] = useState<Record<string, CompactionCompletion>>({});
 	const dismissCompaction = (id: string) => setCompactionCompletions((previous) => {
@@ -110,9 +118,12 @@ export function useDesktop(api: DesktopAPI) {
 	const [activity, setActivity] = useState<Record<string, SessionActivity>>({});
 	const [runPhases, setRunPhases] = useState<Record<string, RunPhase>>({});
 	const drafts = useRef(new Map<string, Partial<ComposerDraft>>());
+	const submitted = useRef(new Map<string, string>());
+	const sending = useRef(new Set<string>());
 	const loadedDrafts = useRef(new Set<string>());
 	const getDraft = (id: string) => ({ ...emptyDraft, ...drafts.current.get(id) });
 	const updateDraft = (id: string, patch: Partial<ComposerDraft>) => {
+		submitted.current.delete(id);
 		const next = { ...drafts.current.get(id), ...patch };
 		drafts.current.set(id, next);
 		if (activeId.current === id) putDraft({ ...emptyDraft, ...next });
@@ -131,6 +142,7 @@ export function useDesktop(api: DesktopAPI) {
 		updateDraft(id, mergeDrafts([...restored, getDraft(id)]));
 	};
 	const forgetDraft = (id: string) => {
+		submitted.current.delete(id);
 		drafts.current.delete(id);
 		loadedDrafts.current.delete(id);
 		void writeDraft(id, emptyDraft).catch(fail);
@@ -151,9 +163,23 @@ export function useDesktop(api: DesktopAPI) {
 	}, []);
 	const loadDraft = useCallback(async (id: string) => {
 		try {
-			const saved = await readDraft(id);
+			const { requestId, ...saved } = await readDraft(id);
 			if (loadedDrafts.current.has(id)) return;
-			const next = { ...saved, ...drafts.current.get(id) };
+			let restored = saved;
+			if (requestId && !drafts.current.has(id)) {
+				const status = await api.promptStatus(id, requestId).catch(() => "unknown");
+				if (loadedDrafts.current.has(id)) return;
+				if (!drafts.current.has(id)) {
+					if (status === "unknown") {
+						submitted.current.set(id, requestId);
+						if (activeId.current === id) setNotice("上次发送未确认。请先核对会话和队列，编辑草稿后可作为新指令提交。");
+					} else if (status !== "absent") {
+						restored = emptyDraft;
+						void writeDraft(id, emptyDraft).catch(fail);
+					}
+				}
+			}
+			const next = { ...restored, ...drafts.current.get(id) };
 			drafts.current.set(id, next);
 			loadedDrafts.current.add(id);
 			if (activeId.current === id) putDraft(next);
@@ -162,7 +188,7 @@ export function useDesktop(api: DesktopAPI) {
 		} finally {
 			if (activeId.current === id) setDraftLoading(false);
 		}
-	}, [fail]);
+	}, [api, fail]);
 	const apply = useCallback((next: Snapshot) => {
 		const id = next.active?.id;
 		const sequence = next.eventSequence ?? 0;
@@ -182,6 +208,7 @@ export function useDesktop(api: DesktopAPI) {
 		const currentPhase = next.pendingUI.length ? "approval"
 			: next.engineStatus === "error" ? "failed"
 			: next.state?.isCompacting ? "compacting"
+			: next.retryWait ? "retrying"
 			: phaseFromSnapshot(next.messages, next.liveTranscript?.tools ?? {}, Boolean(next.state?.isStreaming));
 		if (id && currentPhase) setRunPhases((previous) => ({
 			...previous,
@@ -286,6 +313,7 @@ export function useDesktop(api: DesktopAPI) {
 			});
 		}
 		if (!replay && event.type === "bash_execution_update") appendTerminal(conversationId, event.delta);
+		if (!replay && event.type === "message_end") reading.receive(conversationId, event.message);
 		if (!replay && event.type === "compaction_start") dismissCompaction(conversationId);
 		if (!replay && event.type === "compaction_end" && event.result && !event.aborted && !event.errorMessage) {
 			const { tokensBefore, estimatedTokensAfter } = event.result;
@@ -304,6 +332,7 @@ export function useDesktop(api: DesktopAPI) {
 			return;
 		}
 		if (event.type === "desktop_error") {
+			setSnapshot(prev => prev?.retryWait ? { ...prev, retryWait: undefined } : prev);
 			flushPendingHistory();
 			fail(event.message);
 			setRunning(false);
@@ -337,11 +366,13 @@ export function useDesktop(api: DesktopAPI) {
 				void refresh();
 			}
 		}
-		if (event.type === "auto_retry_start")
-			setNotice(`正在重试 ${event.attempt}/${event.maxAttempts}：${event.errorMessage}`);
+		if (event.type === "auto_retry_start" || event.type === "auto_retry_end" || event.type === "agent_start" ||
+			event.type === "agent_settled")
+			setSnapshot(prev => prev?.active?.id === conversationId && prev.retryWait !== packet.retryWait
+				? { ...prev, retryWait: packet.retryWait } : prev);
 		if (event.type === "auto_retry_end") {
-			if (!event.success) fail(event.finalError ?? "重试失败");
-			else setNotice("");
+			if (event.finalError === "Retry cancelled") setNotice("已取消本轮自动重试。");
+			else if (!event.success) fail(event.finalError ?? "重试失败");
 		}
 		if (event.type === "extension_error") fail(event.error);
 		if (event.type === "session_info_changed")
@@ -444,14 +475,13 @@ export function useDesktop(api: DesktopAPI) {
 		} catch (cause) {
 			if (owner !== activeId.current) return;
 			const message = (cause instanceof Error ? cause.message : String(cause)).replace(/^Error invoking remote method .*?: Error: /, "");
-			// A cancelled manual summary reports the same reason as a warning and an RPC rejection.
-			if (value.type === "compact") setNotice(current => current === message ? "" : current);
 			fail(message);
 		}
 	};
 	const send = async (value: Prompt, input?: ComposerDraft, delivery?: Prompt["streamingBehavior"]) => {
 		const id = activeId.current;
-		if (!id) return;
+		if (!id || sending.current.has(id)) return;
+		sending.current.add(id);
 		const previous = running;
 		const submittedDraft = getDraft(id);
 		setError("");
@@ -459,9 +489,20 @@ export function useDesktop(api: DesktopAPI) {
 		setRunning(true);
 		try {
 			const streamingBehavior = delivery ?? (previous ? "steer" : undefined);
-			const result = input
-				? await api.sendPrompt(id, input, streamingBehavior)
-				: await api.command({ ...value, streamingBehavior }, id) as DesktopPromptResult;
+			let result: DesktopPromptResult | undefined;
+			const pending = input && submitted.current.get(id);
+			if (pending) {
+				const status = await api.promptStatus(id, pending);
+				if (status === "unknown") throw new Error("上次发送未确认。请先核对会话和队列，编辑草稿后可作为新指令提交。");
+				if (status !== "absent") result = { disposition: status };
+			}
+			if (!result && input) {
+				const requestId = crypto.randomUUID();
+				submitted.current.set(id, requestId);
+				await writeDraft(id, input, requestId);
+				result = await api.sendPrompt(id, input, streamingBehavior, requestId);
+			}
+			if (!result) result = await api.command({ ...value, streamingBehavior }, id) as DesktopPromptResult;
 			const remaining = getDraft(id);
 			const patch: Partial<ComposerDraft> = {};
 			if (remaining.text === submittedDraft.text) patch.text = "";
@@ -481,6 +522,8 @@ export function useDesktop(api: DesktopAPI) {
 				setRunning(previous);
 			}
 			throw cause;
+		} finally {
+			sending.current.delete(id);
 		}
 	};
 	const respond: DesktopAPI["respond"] = async (response) => {
@@ -498,6 +541,8 @@ export function useDesktop(api: DesktopAPI) {
 		appendTerminal(id, `\n$ ${value}\n`, true);
 		try {
 			const result = (await api.command({ type: "bash", command: value }, id)) as BashResult;
+			const logNotice = commandLogNotice(result);
+			if (logNotice) appendTerminal(id, `\n[${logNotice}]\n`, true);
 			appendTerminal(id, `\n[退出码 ${result.exitCode ?? "—"}${result.cancelled ? "，已取消" : ""}]\n`, true);
 			if (activeId.current === id) await refresh();
 		} catch (cause) {
@@ -511,6 +556,7 @@ export function useDesktop(api: DesktopAPI) {
 		replaceDraft: (id: string, next: ComposerDraft) => updateDraft(id, next),
 		updateAttachments,
 		forgetDraft,
+		reading,
 		snapshot,
 		activity,
 		runPhases,
@@ -520,7 +566,7 @@ export function useDesktop(api: DesktopAPI) {
 		bashBusy,
 		terminal: snapshot?.active?.id ? terminalOutput[snapshot.active.id] ?? "" : "",
 		error,
-		notice,
+		notice: notice === error ? "" : notice,
 		compactionCompletion: snapshot?.active ? compactionCompletions[snapshot.active.id] : undefined,
 		dismissCompaction,
 		draft: draft.text,

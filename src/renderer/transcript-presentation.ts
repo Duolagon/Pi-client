@@ -25,6 +25,84 @@ export function toolOutcome(
 	return progress?.status ?? (isStreaming ? "running" : "unknown");
 }
 
+/** Only these calls join a group. Keep tasks, workflows and approvals with custom controls separate. */
+const actions = {
+	bash: ["bash", "运行命令"],
+	read: ["read", "读取文件"],
+	grep: ["search", "搜索内容"],
+	find: ["search", "查找文件"],
+	ls: ["search", "查看目录"],
+	write: ["edit", "写入文件"],
+	edit: ["edit", "更新文件"],
+	NotebookEdit: ["edit", "更新笔记本"],
+	WebFetch: ["web", "读取网页"],
+	WebSearch: ["web", "搜索网页"],
+} as const;
+
+export interface ExecutionStep {
+	name: keyof typeof actions;
+	outcome: ToolOutcome;
+	description?: string;
+	waiting?: boolean;
+	startedAt?: number;
+	result?: { timestamp: number; durationMs?: number };
+}
+
+export function isExecutionStep(name: string): name is ExecutionStep["name"] {
+	return Object.hasOwn(actions, name);
+}
+
+export function stepDuration(ms?: number) {
+	if (ms === undefined || !Number.isFinite(ms) || ms < 0) return;
+	if (ms < 1) return "<1 毫秒";
+	if (ms < 1000) return `${Math.floor(ms)} 毫秒`;
+	if (ms < 60000) return `${Math.floor(ms / 100) / 10} 秒`;
+	return `${Math.floor(ms / 60000)} 分 ${Math.floor(ms / 1000) % 60} 秒`;
+}
+
+/** Derive the group from receipts, without a clock or a timer. Parallel calls overlap, so
+ * measure from the first start to the last result, including waits between calls. */
+export function summarizeSteps(steps: readonly ExecutionStep[]) {
+	const counts = { bash: 0, read: 0, search: 0, edit: 0, web: 0 };
+	let active = -1;
+	let failed = false;
+	let incomplete = false;
+	let start = Infinity;
+	let end = -Infinity;
+	let timed = 0;
+	for (const [index, step] of steps.entries()) {
+		counts[actions[step.name][0]]++;
+		if (step.outcome === "running") {
+			// Prefer a decision the user can act on, then the most recently started call.
+			const prior = steps[active];
+			if (!prior || step.waiting || (!prior.waiting && (step.startedAt ?? 0) >= (prior.startedAt ?? 0))) active = index;
+			continue;
+		}
+		if (step.outcome === "error") failed = true;
+		if (step.outcome === "unknown") incomplete = true;
+		const result = step.result;
+		if (!result || result.durationMs === undefined || !Number.isFinite(result.timestamp) ||
+			!Number.isFinite(result.durationMs) || result.durationMs < 0) continue;
+		start = Math.min(start, result.timestamp - result.durationMs);
+		end = Math.max(end, result.timestamp);
+		timed++;
+	}
+	const parts: string[] = [];
+	if (counts.bash) parts.push(`运行 ${counts.bash} 条命令`);
+	if (counts.read) parts.push(`读取 ${counts.read} 个文件`);
+	if (counts.search) parts.push(`搜索 ${counts.search} 次`);
+	if (counts.edit) parts.push(`编辑 ${counts.edit} 个文件`);
+	if (counts.web) parts.push(`查阅 ${counts.web} 个网页`);
+	const current = steps[active];
+	const description = steps.length === 1 && steps[0].description?.trim();
+	const summary = current
+		? `${current.waiting ? "待确认" : current.startedAt === undefined ? "准备" : "正在"}${actions[current.name][1]}`
+		: description || parts.join("，");
+	const duration = timed === steps.length && !incomplete ? stepDuration(end - start) : undefined;
+	const metrics = current ? `第 ${active + 1} 步` : [steps.length > 1 && `${steps.length} 步`, duration].filter(Boolean).join(" · ");
+	return { summary, metrics, running: Boolean(current), failed, incomplete };
+}
+
 interface TurnMessage {
 	stopReason?: string;
 	errorMessage?: string;
