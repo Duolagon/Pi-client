@@ -94,7 +94,7 @@ export function computeTodoTiming(item: TimedTodoLike, now: number, isRunning = 
 		let label: string | undefined;
 		if (elapsedMs !== undefined && estimatedMs !== undefined) {
 			label = overdue
-				? `已跑 ${formatDurationClock(elapsedMs)} · 超出预计 ${formatDurationBrief(estimatedMs)}`
+				? `已跑 ${formatDurationClock(elapsedMs)} · 已超时 ${formatDurationBrief(elapsedMs - estimatedMs)}`
 				: `已跑 ${formatDurationClock(elapsedMs)} / 预计 ~${formatDurationBrief(estimatedMs)}`;
 		} else if (elapsedMs !== undefined) {
 			label = `已跑 ${formatDurationClock(elapsedMs)}`;
@@ -136,6 +136,10 @@ export function computeChecklistEta(items: readonly TimedTodoLike[], now: number
 	if (openItems.length === 0) return { approximate: false, anyOverdue: false };
 
 	let totalRemainingMs = 0;
+	if (!isRunning && openItems.some(item => item.status === "in_progress"))
+		return { approximate: false, anyOverdue: false, summaryLabel: "已暂停" };
+
+	let unknownCount = 0;
 	let hasEstimate = false;
 	let approximate = false;
 	let anyOverdue = false;
@@ -159,6 +163,7 @@ export function computeChecklistEta(items: readonly TimedTodoLike[], now: number
 			approximate = true;
 			totalRemainingMs += Math.max(0, avgCompletedMs - elapsedMs);
 		} else {
+			unknownCount++;
 			approximate = true;
 		}
 	}
@@ -173,7 +178,9 @@ export function computeChecklistEta(items: readonly TimedTodoLike[], now: number
 	}
 
 	let summaryLabel: string | undefined;
-	if (totalRemainingMs <= 0) {
+	if (unknownCount) {
+		summaryLabel = `已估部分剩 ${formatDurationBrief(totalRemainingMs)}，另有 ${unknownCount} 项待估`;
+	} else if (totalRemainingMs <= 0) {
 		summaryLabel = anyOverdue ? "已超预计" : undefined;
 	} else if (approximate) {
 		summaryLabel = `约剩 ~${formatDurationBrief(totalRemainingMs)}`;
@@ -182,7 +189,7 @@ export function computeChecklistEta(items: readonly TimedTodoLike[], now: number
 	}
 
 	return {
-		remainingMs: totalRemainingMs,
+		remainingMs: unknownCount ? undefined : totalRemainingMs,
 		approximate,
 		anyOverdue,
 		activeElapsedMs,

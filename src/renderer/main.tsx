@@ -89,7 +89,7 @@ import { ExternalApprovalCard } from "./ExternalApprovalCard.tsx";
 import { WorkspacePanel } from "./WorkspacePanel.tsx";
 import { ControlsDialog, type ControlsTab } from "./ControlsDialog.tsx";
 import { CheckpointsDialog } from "./CheckpointsDialog.tsx";
-import { TasksDrawer } from "./TasksDrawer.tsx";
+import { TasksDrawer, type TaskLaunchDraft } from "./TasksDrawer.tsx";
 import { backgroundWork } from "./agent-row.ts";
 import { plannedPhases } from "./workflow-tree.ts";
 import { SessionsDialog } from "./SessionsDialog.tsx";
@@ -290,6 +290,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const requestTasksTab = (tab: "tasks" | "workflows") => setTasksTab((prev) => ({ tab, seq: (prev?.seq ?? 0) + 1 }));
 	const [taskInitialId, setTaskInitialId] = useState<string | undefined>(undefined);
 	const [sessionsOpen, setSessionsOpen] = useState(false);
+	const taskDrafts = useRef(new Map<string, TaskLaunchDraft>());
 	const memoryDrafts = useRef(new Map<string, string>());
 	const [memoryTab, setMemoryTab] = useState<"memory" | "context" | "status" | null>(null);
 	const [paletteOpen, setPaletteOpen] = useState(false);
@@ -4204,7 +4205,10 @@ function Desktop({ api }: { api: DesktopAPI }) {
 			)}
 			{tasksOpen && (
 				<TasksDrawer
+					drafts={taskDrafts.current}
 					key={snapshot.active?.id}
+					running={running}
+					conversations={snapshot.conversations}
 					project={snapshot.active?.project}
 					conversationId={snapshot.active?.id}
 					readOnly={activePermMode === "read" || activePermMode === "plan"}

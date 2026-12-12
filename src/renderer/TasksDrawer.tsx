@@ -1,3 +1,4 @@
+import { cancellationTargets, isActiveTask as isActive, taskDescendants } from "../task-scope.ts";
 import { ExternalEffortSelect } from "./ExternalEffortSelect.tsx";
 import { useEffect, useState } from "react";
 import { ArrowDownToLine, Check, Circle, Clock, Eye, GitBranch, GitMerge, ListTodo, LoaderCircle, Play, Send, Square, Trash2, Users, Workflow } from "lucide-react";
@@ -19,7 +20,7 @@ import { useTaskTranscript } from "./useTaskTranscript.ts";
 import { formatCompactDuration, formatCompactTokens, formatTaskProgressSummary } from "../delegation-format.ts";
 import { computeChecklistEta, computeMonitorTiming, computeTodoTiming } from "../task-eta.ts";
 import { truncateText } from "../delegation-limits.ts";
-import type { CronJobRecord, DesktopTask, ExternalExecutor, ExternalProvider, ExternalTask, MonitorRecord, TaskProgress, TeamRecord, TodoRecord, WorkflowRecord, WorktreeInfo } from "../shared.ts";
+import type { Conversation, CronJobRecord, DesktopTask, ExternalExecutor, ExternalProvider, ExternalTask, MonitorRecord, TaskProgress, TeamRecord, TodoRecord, WorkflowRecord, WorktreeInfo } from "../shared.ts";
 
 const TASK_STATUS_LABELS: Record<string, string> = {
 	running: "运行中",
@@ -59,7 +60,18 @@ function formatStopReason(reason?: string): string | undefined {
 	return TASK_STOP_REASON_LABELS[reason] ?? reason;
 }
 
+export interface TaskLaunchDraft {
+	newPrompt: string;
+	newExecutor: ExternalProvider | "pi";
+	nativeModel: string;
+	nativeEffort: string;
+	isolation: "worktree" | "shared";
+}
+
 export function TasksDrawer({
+	drafts,
+	running,
+	conversations,
 	project,
 	conversationId,
 	readOnly = false,
@@ -71,6 +83,9 @@ export function TasksDrawer({
 	onNotice,
 	fail,
 }: {
+	drafts: Map<string, TaskLaunchDraft>;
+	running: boolean;
+	conversations: Conversation[];
 	project?: string;
 	/** Active conversation; the stop-all action is scoped to its background work. */
 	conversationId?: string;
@@ -84,6 +99,7 @@ export function TasksDrawer({
 	onNotice: (msg: string) => void;
 	fail: (error: unknown) => void;
 }) {
+	const [showAll, setShowAll] = useState(!conversationId);
 	const [tab, setTab] = useState<"tasks" | "remote" | "todos" | "cron" | "workflows" | "teams" | "worktrees">(tabRequest?.tab ?? "tasks");
 	useEffect(() => {
 		if (tabRequest) setTab(tabRequest.tab);
@@ -109,7 +125,7 @@ export function TasksDrawer({
 	const [clockNow, setClockNow] = useState(() => Date.now());
 	const hasActiveItems =
 		monitors.some((m) => m.status === "running") ||
-		todos.some((t) => t.status === "in_progress") ||
+		(running && todos.some((t) => t.status === "in_progress")) ||
 		tasks.some((t) => t.status === "running" || t.status === "queued" || t.status === "waiting_for_input") ||
 		externalTasks.some((t) => t.status === "running" || t.status === "queued" || t.status === "waiting_for_input");
 	useEffect(() => {
@@ -125,12 +141,21 @@ export function TasksDrawer({
 	const [extFollowUp, setExtFollowUp] = useState("");
 	const [piFollowUp, setPiFollowUp] = useState("");
 	const [notifyParent, setNotifyParent] = useState(false);
-	const [newPrompt, setNewPrompt] = useState("");
 	const [executors, setExecutors] = useState<ExternalExecutor[]>([]);
-	const [newExecutor, setNewExecutor] = useState<ExternalProvider | "pi">("pi");
-	const [nativeModel, setNativeModel] = useState("");
-	const [nativeEffort, setNativeEffort] = useState("");
-	const [isolation, setIsolation] = useState<"worktree" | "shared">("worktree");
+	const draftKey = conversationId ?? "";
+	const [draft, setDraft] = useState<TaskLaunchDraft>(() => drafts.get(draftKey) ?? {
+		newPrompt: "", newExecutor: "pi", nativeModel: "", nativeEffort: "", isolation: "worktree",
+	});
+	const { newPrompt, newExecutor, nativeModel, nativeEffort, isolation } = draft;
+	const [launchError, setLaunchError] = useState("");
+	const updateDraft = (patch: Partial<TaskLaunchDraft>) => {
+		const next = { ...draft, ...patch };
+		setLaunchError("");
+		setDraft(next);
+		if (next.newPrompt || next.nativeModel || next.newExecutor !== "pi" || next.isolation !== "worktree")
+			drafts.set(draftKey, next);
+		else drafts.delete(draftKey);
+	};
 	const [busy, setBusy] = useState(false);
 
 	const canDelegate = Boolean(conversationId) && !delegated;
@@ -157,7 +182,7 @@ export function TasksDrawer({
 				window.pi.externalAgents.list(),
 				window.pi.worktrees.list(project),
 				conversationId && window.pi.todos?.list ? window.pi.todos.list(conversationId) : Promise.resolve([]),
-				window.pi.monitors?.list ? window.pi.monitors.list(conversationId) : Promise.resolve([]),
+				window.pi.monitors?.list ? window.pi.monitors.list() : Promise.resolve([]),
 				window.pi.cron?.list ? window.pi.cron.list(conversationId) : Promise.resolve([]),
 				window.pi.workflow?.list ? window.pi.workflow.list(conversationId) : Promise.resolve([]),
 				agentTeams && conversationId && window.pi.teams?.get ? window.pi.teams.get(conversationId) : Promise.resolve(null),
@@ -225,7 +250,7 @@ export function TasksDrawer({
 		});
 		const unsubMonitors = window.pi.monitors?.onEvent?.(() => {
 			if (window.pi.monitors?.list) {
-				void window.pi.monitors.list(conversationId).then(setMonitors).catch(() => {});
+				void window.pi.monitors.list().then(setMonitors).catch(() => {});
 			}
 		});
 		const unsubCron = window.pi.cron?.onEvent?.(() => {
@@ -292,10 +317,18 @@ export function TasksDrawer({
 		e.preventDefault();
 		if (!canStart) return;
 		const prompt = newPrompt.trim();
+		setLaunchError("");
 		setBusy(true);
 		try {
-			if (newExecutor === "pi") await window.pi.tasks.start({ project, message: prompt, isolation });
-			else {
+			if (newExecutor === "pi") {
+				// A manually started Pi task owns a separate conversation, not a delegated child.
+				await window.pi.tasks.start({
+					project, message: prompt, isolation: readOnly ? "shared" : isolation,
+					...(readOnly ? { permissionMode: "read" } : {}),
+				});
+				setShowAll(true);
+				setArmedAction(null);
+			} else {
 				const task = await window.pi.externalAgents.start({
 					executor: newExecutor, conversationId, prompt,
 					description: truncateText(prompt.replace(/\s+/g, " "), 160),
@@ -305,10 +338,11 @@ export function TasksDrawer({
 				});
 				await openExternalDetail(task);
 			}
-			setNewPrompt("");
+			if (drafts.get(draftKey) === draft) drafts.delete(draftKey);
+			setDraft({ ...draft, newPrompt: "" });
 			await refresh();
 		} catch (error) {
-			fail(error);
+			setLaunchError(error instanceof Error ? error.message.replace(/^Error invoking remote method.*?: Error: /, "") : "请稍后重试。");
 		} finally {
 			setBusy(false);
 		}
@@ -387,11 +421,16 @@ export function TasksDrawer({
 		}
 	};
 
-	const totalTasks = tasks.length + externalTasks.length;
-	const isActive = (status: string) => status === "running" || status === "queued" || status === "waiting_for_input";
+	const descendants = conversationId ? taskDescendants(tasks, conversationId) : new Set<string>();
+	const visibleTasks = showAll ? tasks : tasks.filter(task => descendants.has(task.conversationId) || task.conversationId === conversationId);
+	const visibleExternal = showAll ? externalTasks : externalTasks.filter(task => task.parentConversationId === conversationId);
+	const visibleMonitors = showAll ? monitors : monitors.filter(m => m.conversationId === conversationId || m.rootConversationId === conversationId);
+	const totalTasks = visibleTasks.length + visibleExternal.length + visibleMonitors.length;
+	const titles = new Map(conversations.map(c => [c.id, c.title]));
+	const ownerName = (id: string) => `${titles.get(id) ?? "会话"} #${id.slice(0, 8)}`;
 	const backgroundChildren = conversationId
-		? tasks.filter((task) => task.parentConversationId === conversationId && task.runInBackground && isActive(task.status)).length +
-			externalTasks.filter((task) => task.parentConversationId === conversationId && isActive(task.status)).length
+		? cancellationTargets(tasks, conversationId, { backgroundOnly: true }).length +
+			externalTasks.filter(task => task.parentConversationId === conversationId && task.runInBackground && isActive(task.status)).length
 		: 0;
 	const backgroundMonitors = conversationId ? monitors.filter((monitor) => monitor.status === "running" &&
 		(monitor.conversationId === conversationId || monitor.rootConversationId === conversationId)).length : 0;
@@ -455,7 +494,18 @@ export function TasksDrawer({
 				)}
 				{tab === "tasks" && (
 					<div className="cc-controls-body">
-						{backgroundCount > 0 && !detailTask && !extDetail && (
+						{conversationId && !detailTask && !extDetail && (
+							<div className="cc-tool-ctrl-actions" role="group" aria-label="任务范围">
+								{[false, true].map(all => (
+									<button key={String(all)} type="button" aria-pressed={showAll === all}
+										className={`cc-mini-btn ${showAll === all ? "active" : ""}`}
+										onClick={() => { setShowAll(all); setArmedAction(null); }}>
+										{all ? "全部会话" : "当前会话"}
+									</button>
+								))}
+							</div>
+						)}
+						{!showAll && backgroundCount > 0 && !detailTask && !extDetail && (
 							<div className="cc-task-stop-all">
 								<span>当前会话有 {backgroundCount} 项活跃后台任务。</span>
 								<button
@@ -474,7 +524,7 @@ export function TasksDrawer({
 								placeholder="新建后台任务指令…"
 								aria-label="新建后台任务指令"
 								value={newPrompt}
-								onChange={(e) => setNewPrompt(e.target.value)}
+								onChange={(e) => updateDraft({ newPrompt: e.target.value })}
 								disabled={busy || !project}
 							/>
 							<SelectPopover
@@ -487,12 +537,10 @@ export function TasksDrawer({
 									return { value: executor.id, label: executor.label ?? EXECUTOR_LABELS[executor.id] ?? executor.id, disabled: Boolean(hint), hint };
 								})]}
 								onChange={(value) => {
-									setNewExecutor(value as ExternalProvider | "pi");
-									setNativeModel("");
-									setNativeEffort("");
+									updateDraft({ newExecutor: value as ExternalProvider | "pi", nativeModel: "", nativeEffort: "" });
 								}}
 							/>
-							{externalOnly ? <span className="cc-source-tag">{readOnly ? "只读 · 共享目录" : "Worktree 隔离"}</span> : <SelectPopover
+							{externalOnly || readOnly ? <span className="cc-source-tag">{readOnly ? "只读 · 共享目录" : "Worktree 隔离"}</span> : <SelectPopover
 								ariaLabel="隔离模式"
 								direction="down"
 								align="right"
@@ -502,13 +550,13 @@ export function TasksDrawer({
 									{ value: "worktree", label: "Worktree 隔离" },
 									{ value: "shared", label: "共享目录" },
 								]}
-								onChange={(val) => setIsolation(val as "worktree" | "shared")}
+								onChange={(val) => updateDraft({ isolation: val as "worktree" | "shared" })}
 							/>}
 							<button type="submit" className="primary-button" disabled={!canStart}>
 								<Play size={13} /> 启动
 							</button>
 							{externalOnly && <div className="cc-external-launch-options">
-								<input aria-label="任务模型" placeholder="模型 · 默认" value={nativeModel} onChange={(event) => { setNativeModel(event.target.value); setNativeEffort(""); }} disabled={busy} maxLength={200} spellCheck={false} />
+								<input aria-label="任务模型" placeholder="模型 · 默认" value={nativeModel} onChange={(event) => updateDraft({ nativeModel: event.target.value, nativeEffort: "" })} disabled={busy} maxLength={200} spellCheck={false} />
 								<ExternalEffortSelect
 									ariaLabel="任务思考强度"
 									executor={selectedExecutor}
@@ -516,9 +564,11 @@ export function TasksDrawer({
 									model={nativeModel}
 									value={nativeEffort}
 									disabled={busy}
-									onChange={setNativeEffort}
+									onChange={(value) => updateDraft({ nativeEffort: value })}
 								/>
 							</div>}
+							{readOnly && <small className="subtle-note cc-task-feedback">当前模式不允许创建 Worktree。任务只能读取共享目录。</small>}
+							{launchError && <div role="alert" className="cc-task-feedback">启动失败，{launchError}</div>}
 						</form>
 
 						{detail && detailTask ? (
@@ -640,7 +690,7 @@ export function TasksDrawer({
 							</div>
 						) : (
 							<div className="cc-list-scroll">
-								{externalTasks.map((task) => (
+								{visibleExternal.map((task) => (
 									<div key={task.id} className="cc-tool-ctrl-row">
 										<div className="cc-tool-ctrl-info">
 											<div className="cc-tool-ctrl-name">
@@ -651,7 +701,7 @@ export function TasksDrawer({
 													{formatStatusBadge(task.status)}
 												</span>
 											</div>
-											<p className="cc-tool-ctrl-desc">{task.workingDirectory}</p>
+											<p className="cc-tool-ctrl-desc">{showAll && `${ownerName(task.parentConversationId)} · `}{task.workingDirectory}</p>
 										</div>
 										<div className="cc-tool-ctrl-actions">
 											<button type="button" className="cc-mini-btn" onClick={() => void openExternalDetail(task)}>
@@ -669,13 +719,14 @@ export function TasksDrawer({
 										</div>
 									</div>
 								))}
-								{tasks.map((task) => {
+								{visibleTasks.map((task) => {
 									const active = isActive(task.status);
 									const prog = progressMap[task.id];
 									const modelId = task.stats?.model?.id ?? task.model?.id;
 									const totalTokens = active ? prog?.tokens.total : task.stats?.tokens.total;
 									const durationMs = active ? prog?.durationMs : task.stats?.durationMs;
 									const metaParts = [
+										showAll && (task.parentConversationId ? ownerName(task.parentConversationId) : `独立任务 #${task.id.slice(0, 8)}`),
 										modelId,
 										task.thinkingLevel ? `effort:${task.thinkingLevel}` : undefined,
 										totalTokens ? `${formatCompactTokens(totalTokens)} tokens` : undefined,
@@ -723,7 +774,7 @@ export function TasksDrawer({
 										</div>
 									);
 								})}
-								{monitors.map((mon) => {
+								{visibleMonitors.map((mon) => {
 									const monTiming = computeMonitorTiming(mon, clockNow);
 									return (
 										<div key={mon.id} className="cc-tool-ctrl-row">
@@ -742,7 +793,7 @@ export function TasksDrawer({
 													{monTiming.timeoutLabel && <span className="cc-eta-pill">{monTiming.timeoutLabel}</span>}
 												</div>
 												<p className="cc-tool-ctrl-desc">
-													id={mon.id} · {mon.kind === "shell" ? `输出行数=${mon.eventCount}${mon.status !== "running" && mon.exitCode !== undefined ? ` · 退出码=${mon.exitCode ?? "无"}` : ""}` : `事件数=${mon.eventCount}`} · {mon.target}
+													{showAll && `${ownerName(mon.conversationId)} · `}id={mon.id} · {mon.kind === "shell" ? `输出行数=${mon.eventCount}${mon.status !== "running" && mon.exitCode !== undefined ? ` · 退出码=${mon.exitCode ?? "无"}` : ""}` : `事件数=${mon.eventCount}`} · {mon.target}
 												</p>
 											</div>
 											<div className="cc-tool-ctrl-actions">
@@ -759,14 +810,14 @@ export function TasksDrawer({
 										</div>
 									);
 								})}
-								{!totalTasks && !monitors.length && <p className="subtle-note">暂无后台任务、Monitor 或模型子 Agent。</p>}
+								{!totalTasks && <p className="subtle-note">暂无后台任务、Monitor 或模型子 Agent。</p>}
 							</div>
 						)}
 					</div>
 				)}
 
 				{tab === "todos" && (() => {
-					const drawerEta = todos.length > 0 ? computeChecklistEta(todos, clockNow) : undefined;
+					const drawerEta = todos.length > 0 ? computeChecklistEta(todos, clockNow, running) : undefined;
 					return (
 					<div className="cc-controls-body">
 						{drawerEta?.summaryLabel && (
@@ -777,7 +828,7 @@ export function TasksDrawer({
 						)}
 						<div className="cc-list-scroll">
 							{todos.map((item) => {
-								const timing = computeTodoTiming(item, clockNow);
+								const timing = computeTodoTiming(item, clockNow, running);
 								return (
 								<div key={item.id} className="cc-tool-ctrl-row">
 									<div className="cc-tool-ctrl-info">
@@ -785,13 +836,13 @@ export function TasksDrawer({
 											{item.status === "completed" ? (
 												<Check size={13} className="ok" />
 											) : item.status === "in_progress" ? (
-												<LoaderCircle size={13} className="spin run" />
+												<LoaderCircle size={13} className={running ? "spin run" : "pending"} />
 											) : (
 												<Circle size={12} className="pending" />
 											)}
 											<strong>#{item.id} {item.subject}</strong>
 											<span className={`cc-action-badge ${item.status === "completed" ? "allow" : item.status === "in_progress" ? "ask" : ""}`}>
-												{item.status}
+												{item.status === "in_progress" && !running ? "已暂停" : item.status}
 											</span>
 											{timing.label && (
 												<span className={`cc-eta-pill ${timing.overdue ? "overdue" : ""}`}>

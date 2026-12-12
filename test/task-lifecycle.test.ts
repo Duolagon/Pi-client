@@ -267,6 +267,16 @@ test("read mode rejects isolated task creation before any Worktree is created", 
 		await assert.rejects(data.service.startTask({ message: "should not create a Worktree" }), /只读/);
 		assert.deepEqual(await data.service.listWorktrees(), []);
 		assert.deepEqual(await data.service.listTasks(), []);
+		const source = (await data.service.snapshot()).active!.id;
+		await data.service.saveSettings({ permission: "auto", theme: "light" });
+		for (const mode of ["read", "plan"] as const) {
+			await data.service.setConversationPermission(source, mode);
+			const shared = await data.service.startTask({ message: "short response", isolation: "shared" });
+			assert.equal(shared.readOnly, true);
+			assert.equal(shared.worktreeId, undefined);
+			await data.service.setConversationPermission(source, "auto");
+			assert.equal((await data.service.listTasks()).find(task => task.id === shared.id)?.readOnly, true);
+		}
 	} finally {
 		await data.cleanup();
 	}

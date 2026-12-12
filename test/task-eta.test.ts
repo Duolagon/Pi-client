@@ -36,7 +36,7 @@ test("computeTodoTiming handles pending, in_progress, overdue, and completed sta
 	assert.equal(running.overdue, false);
 
 	const overdue = computeTodoTiming({ id: "3", status: "in_progress", startedAt: now - 1_110_000, estimatedSeconds: 900 }, now);
-	assert.equal(overdue.label, "已跑 18:30 · 超出预计 15m");
+	assert.equal(overdue.label, "已跑 18:30 · 已超时 3m 30s");
 	assert.equal(overdue.overdue, true);
 
 	const done = computeTodoTiming({ id: "4", status: "completed", startedAt: now - 200_000, completedAt: now }, now);
@@ -146,4 +146,16 @@ test("TodoService persists estimatedSeconds and auto-stamps startedAt/completedA
 	} finally {
 		await rm(dir, { recursive: true, force: true });
 	}
+});
+
+test("partial estimates are labelled and paused tasks have no running countdown", () => {
+	const items = [
+		{ id: "1", status: "in_progress", startedAt: 1000, estimatedSeconds: 60 },
+		{ id: "2", status: "pending" },
+	];
+	const eta = computeChecklistEta(items, 11000);
+	assert.equal(eta.summaryLabel, "已估部分剩 50s，另有 1 项待估");
+	assert.equal(eta.remainingMs, undefined);
+	assert.equal(computeChecklistEta(items, 91000, false).summaryLabel, "已暂停");
+	assert.equal(computeTodoTiming(items[0], 91000).label, "已跑 01:30 · 已超时 30s");
 });

@@ -6497,7 +6497,8 @@ export class DesktopService {
 			}
 			signal?.throwIfAborted();
 			const isolated = input.isolation !== "shared";
-			if (isolated && !existing && this.isReadRestricted(delegation?.parentConversationId))
+			const restricted = this.isReadRestricted(delegation?.parentConversationId) || (!delegation && input.permissionMode === "read");
+			if (isolated && !existing && restricted)
 				throw new Error("只读模式请使用 shared 隔离方式，不能创建 Worktree。");
 			const worktree =
 				existing ?? (isolated ? await this.worktrees.create({ project, baseRef: input.baseRef }) : undefined);
@@ -6589,6 +6590,8 @@ export class DesktopService {
 				...(input.omitClaudeMd ? { omitClaudeMd: true } : {}),
 				...(input.mcpServers ? { mcpServers: input.mcpServers } : {}),
 				...delegation,
+				// Manual tasks lack a parent policy. Keep the launch restriction even after switching sessions.
+				...(!delegation && restricted ? { readOnly: true } : {}),
 				...(input.structuredOutputSchema !== undefined ? { structuredOutputSchema: input.structuredOutputSchema } : {}),
 				...(systemPromptFile ? { systemPromptFile } : {}),
 			};

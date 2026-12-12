@@ -755,6 +755,12 @@ async function verifyClient() {
 	await writeFile(join(task.workingDirectory, ignoredWorktreeFile), "ignored fixture\n");
 	await page.getByRole("button", { name: "后台任务与 Worktree", exact: true }).click();
 	const worktreeDrawer = page.getByRole("dialog", { name: "后台任务、子 Agent 与 Worktree (/tasks)", exact: true });
+	const independent = worktreeDrawer.locator(".cc-tool-ctrl-row").filter({ hasText: "后台接口验证" });
+	await worktreeDrawer.getByRole("button", { name: "全部会话", exact: true }).click();
+	await independent.getByText(/独立任务 #/).waitFor();
+	await worktreeDrawer.getByRole("button", { name: "当前会话", exact: true }).click();
+	await independent.waitFor({ state: "hidden" });
+	checks.push("the task drawer separates standalone Pi tasks from the current conversation");
 	await worktreeDrawer.getByRole("tab", { name: /Worktrees/ }).click();
 	await worktreeDrawer.getByRole("button", { name: "清理", exact: true }).click();
 	const cleanupWorktree = worktreeDrawer.getByRole("group", { name: "确认清理 Worktree", exact: true });

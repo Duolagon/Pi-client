@@ -182,6 +182,8 @@ const snapshot = await window.pi.tasks.snapshot(task.id);
 
 `task.id` 与 `task.conversationId` 相同。`project` 是原项目，`workingDirectory` 是实际执行目录，`worktreeId` 标识隔离目录。源项目为子目录时，执行目录保持它在 Git 仓库内的相对位置。
 
+只读或计划模式下，任务窗口为手动 Pi 任务选择 `isolation: "shared"` 并请求 `permissionMode: "read"`。IPC 仅接受收紧权限的 `read` 值。后端独立检查启动时的会话限制，并将只读约束保留在任务上。切换前台会话不会放宽已启动任务的权限。
+
 `start()` 返回已登记的任务，不等待模型生成完成。状态为 `queued / running / waiting_for_input / completed / failed / cancelled / interrupted`；`revision` 单调递增。默认最多同时运行四个后台任务，超出后排队。`waiting_for_input` 占用并发名额。
 
 `Snapshot.turn` 和回合事件携带 `id / active / runningShells`。后台 Bash 的 `MonitorRecord.ownerRunId` 标记启动它的回合。前台回复结束后，仍可用 `pi.tasks.stopCurrentTurn(conversationId, runId)` 停止同一轮的本机后台命令。回合 ID 已变时请求会失败，旧轮命令仍可在任务抽屉单独停止。

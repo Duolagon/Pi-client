@@ -1,3 +1,4 @@
+import { cancellationTargets } from "./task-scope.ts";
 import { isAbsolute, relative, sep } from "node:path";
 import { validateAgentScopePaths, verifyAgentScopePaths } from "./agent-read-scope.ts";
 import type { DesktopTask, TaskRunStats, TaskStopReason } from "./task-types.ts";
@@ -160,28 +161,7 @@ export class ModelDelegation {
 	 */
 	async cancelChildren(owner: string, options: { foregroundOnly?: boolean; backgroundOnly?: boolean; reason?: TaskStopReason } = {}): Promise<DesktopTask[]> {
 		const tasks = await this.callbacks.listTasks();
-		const targets: DesktopTask[] = [];
-		const visited = new Set<string>([owner]);
-		const collect = (parentId: string) => {
-			for (const task of tasks) {
-				if (task.parentConversationId !== parentId || visited.has(task.conversationId)) continue;
-				visited.add(task.conversationId);
-				const active = activeStatuses.has(task.status);
-				if (options.foregroundOnly) {
-					if (active && !task.runInBackground) targets.push(task);
-					else if (!active) collect(task.conversationId);
-					continue;
-				}
-				if (options.backgroundOnly) {
-					if (active && task.runInBackground) targets.push(task);
-					else collect(task.conversationId);
-					continue;
-				}
-				if (active) targets.push(task);
-				else collect(task.conversationId);
-			}
-		};
-		collect(owner);
+		const targets = cancellationTargets(tasks, owner, options);
 		return Promise.all(targets.map((task) => this.callbacks.cancelTask(task.id, options.reason ?? "parent_abort")));
 	}
 

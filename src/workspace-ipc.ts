@@ -76,6 +76,8 @@ export function installWorkspaceHandlers(
 			baseRef: optionalText(input.baseRef, "Git 基准", 1000),
 			isolation,
 			worktreeId: optionalId(input.worktreeId),
+			// The drawer can only tighten the backend's policy, even if the active session changes.
+			...(input.permissionMode === "read" ? { permissionMode: "read" } : {}),
 		};
 		if (input.model !== undefined) {
 			const model = object(input.model);

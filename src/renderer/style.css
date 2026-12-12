@@ -2995,6 +2995,14 @@ body {
 	color: var(--cl-3);
 }
 .cc-rule-form,
+.cc-task-feedback {
+	flex-basis: 100%;
+	overflow-wrap: anywhere;
+}
+.cc-task-feedback[role="alert"] {
+	color: var(--cl-red);
+}
+
 .cc-task-start {
 	display: flex;
 	flex-wrap: wrap;
