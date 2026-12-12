@@ -11,9 +11,10 @@ import { buildSubagentPanelState } from "../src/renderer/subagent-panel-state.ts
 import { createCoreFixture } from "./fixtures/core-fixture.ts";
 
 /** Count requests at the HTTP boundary. A parent notification is a separate run. */
-async function setup(t: TestContext) {
+async function setup(t: TestContext, budget?: { maxCostUsd: number; writePromptTokens: number }) {
 	const fixture = await createCoreFixture();
 	let calls = 0;
+	let parentCalls = 0;
 	const server = createServer(async (req, res) => {
 		let body = "";
 		for await (const data of req) body += data;
@@ -21,6 +22,7 @@ async function setup(t: TestContext) {
 		const user = messages.findLast((entry: { role: string }) => entry.role === "user")?.content;
 		const child = JSON.stringify(user ?? "").includes("local-cancel-probe") && !body.includes("<task-notification");
 		if (child) calls++;
+		else parentCalls++;
 		const step = !child ? undefined : calls === 1 ? ["read", { path: "seed.txt" }]
 			: calls === 2 ? ["write", { path: "unexpected.txt", content: "synthetic" }] : undefined;
 		const delta = step ? { tool_calls: [{ index: 0, id: "local-" + calls, type: "function",
@@ -29,7 +31,7 @@ async function setup(t: TestContext) {
 		for (const chunk of [
 			{ choices: [{ index: 0, delta }] },
 			{ choices: [{ index: 0, delta: {}, finish_reason: step ? "tool_calls" : "stop" }],
-				usage: { prompt_tokens: 11, completion_tokens: 7 } },
+				usage: { prompt_tokens: child && calls === 2 && budget ? budget.writePromptTokens : 11, completion_tokens: 7 } },
 		]) res.write("data: " + JSON.stringify({ id: "response-" + calls, ...chunk }) + "\n\n");
 		res.end("data: [DONE]\n\n");
 	});
@@ -63,15 +65,88 @@ async function setup(t: TestContext) {
 		encrypt: value => Buffer.from(value).toString("base64"), decrypt: value => Buffer.from(value, "base64").toString(),
 	});
 	await service.initialize();
-	const { active } = await service.saveSettings({ permission: "ask", theme: "light", provider: "deepseek", apiKey: "fixture-only" });
+	const { active } = await service.saveSettings({
+		permission: "ask", theme: "light", provider: "deepseek", apiKey: "fixture-only", maxCostUsd: budget?.maxCostUsd,
+	});
 	assert.ok(active);
 	await service.setWerewolfEnabled(active.id, false);
+	const approval = Promise.withResolvers<void>();
+	const unsubscribe = service.subscribe(({ conversationId, event }) => {
+		if (conversationId !== active.id && event.type === "extension_ui_request" && event.method === "confirm") {
+			unsubscribe();
+			approval.resolve();
+		}
+	});
 	const task = await service.startTask({ message: "local-cancel-probe", isolation: "worktree" }, {
 		parentConversationId: active.id, parentToolCallId: "local-call", subagentType: "general-purpose",
 		delegationDepth: 1, readOnly: false, runInBackground: true,
 	});
-	return { service, task, parent: active.id, calls: () => calls };
+	return { service, task, parent: active.id, calls: () => calls, parentCalls: () => parentCalls, approval: approval.promise };
 }
+
+for (const path of ["side", "main", "below"] as const) {
+	test("pending approval charges child receipts to the parent budget: " + path, { timeout: 30000 }, async t => {
+		const maxCostUsd = 0.01;
+		const { service, task, parent, calls, parentCalls, approval } = await setup(t, {
+			maxCostUsd, writePromptTokens: path === "below" ? 30_000 : 40_000,
+		});
+		await approval;
+		assert.equal(calls(), 2);
+		assert.equal((await service.snapshot()).childApprovals?.length, 1);
+		const spent = (await service.usageStats()).totals.cost;
+		assert.ok(spent > 0.008, "the receipt exceeds the initial child reservation");
+		assert.equal(spent > maxCostUsd, path !== "below");
+		const pending = (await service.listTasks()).find(item => item.id === task.id);
+		assert.equal(pending?.status, "waiting_for_input");
+		assert.equal(pending.stats?.cost, spent, "the approval must show the same spend the guard checks");
+		if (path === "below") {
+			assert.equal((await service.askBtw("side before cancellation", parent)).answer, "finished");
+			assert.equal(parentCalls(), 1, "do not subtract both the reservation and the receipt");
+		} else if (path === "side") {
+			await assert.rejects(service.askBtw("side before cancellation", parent), /费用额度/);
+		} else {
+			const reply = await service.command({ type: "prompt", message: "parent before cancellation" }, parent);
+			assert.equal((reply as { disposition: string }).disposition, "handled");
+		}
+		if (path !== "below") assert.equal(parentCalls(), 0, "no request while the child waits for approval");
+		const cancelled = await service.cancelTask(task.id);
+		assert.equal(cancelled.status, "cancelled");
+		assert.ok(Math.abs(cancelled.stats!.cost - spent) < 1e-12);
+		assert.equal(calls(), 2);
+		if (path === "below") {
+			assert.equal((await service.askBtw("side after cancellation", parent)).answer, "finished");
+		} else {
+			await assert.rejects(service.askBtw("side after cancellation", parent), /费用额度/);
+			assert.equal(parentCalls(), 0, "cancellation must not erase the charge");
+		}
+	});
+}
+
+test("pending approval accounts for summary and cache receipts once per native entry", { timeout: 30000 }, async t => {
+	const { service, task, parent, parentCalls, approval } = await setup(t, { maxCostUsd: 0.01, writePromptTokens: 11 });
+	await approval;
+	const host = service as unknown as {
+		runtimes: Map<string, { progress: { cost: number } }>;
+		sessionPermit(runtime: unknown, check: unknown): Promise<{ customType: string } | undefined>;
+		onEvent(runtime: unknown, event: unknown): void;
+	};
+	const runtime = host.runtimes.get(task.conversationId)!;
+	const direct = runtime.progress.cost;
+	const append = (id: string, total: number) => host.onEvent(runtime, {
+		type: "entry_appended", entry: { id, type: "usage", usage: { cost: { total } } },
+	});
+	await host.sessionPermit(runtime, { at: "summary_receipt", entryId: "summary", spent: 0.006, anticipated: 0 });
+	assert.ok(Math.abs(runtime.progress.cost - direct - 0.006) < 1e-12);
+	append("summary", 0.006);
+	assert.ok(Math.abs(runtime.progress.cost - direct - 0.006) < 1e-12);
+	append("cache", 0.004);
+	const stop = await host.sessionPermit(runtime, { at: "request", spent: direct, anticipated: 0 });
+	assert.equal(stop?.customType, "desktop_max_cost", "a lagging caller snapshot cannot bypass its own receipt");
+	await assert.rejects(service.askBtw("side after cache receipt", parent), /费用额度/);
+	assert.equal(parentCalls(), 0);
+	const cancelled = await service.cancelTask(task.id);
+	assert.ok(Math.abs(cancelled.stats!.cost - direct - 0.01) < 1e-12);
+});
 
 for (const stage of ["write started", "approval visible"]) {
 	test("task cancellation waits for acknowledgement and stops HTTP calls at " + stage, { timeout: 25000 }, async t => {

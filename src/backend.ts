@@ -402,12 +402,29 @@ interface SessionRuntime {
 		lastToolName?: string;
 		tokens: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number };
 		cost: number;
+		usageEntries?: Set<string>;
 		startedAt: number;
 		recentActivities: TaskProgressActivity[];
 		readPaths: Set<string>;
 		emitTimer?: ReturnType<typeof setTimeout>;
 		lastEmitAt: number;
 		lastPersistAt: number;
+	};
+}
+function currentTaskProgress(runtime: SessionRuntime | undefined, task: DesktopTask) {
+	const progress = runtime?.progress;
+	return progress?.taskId === task.id && progress.turn === (task.turn ?? 1) ? progress : undefined;
+}
+function currentTaskCost(runtime: SessionRuntime | undefined, task: DesktopTask) {
+	return Math.max(finiteCount(currentTaskProgress(runtime, task)?.cost), finiteCount(task.stats?.cost));
+}
+function snapshotTaskProgress(runtime: SessionRuntime, task: DesktopTask, progress: NonNullable<SessionRuntime["progress"]>) {
+	progress.lastPersistAt = Date.now();
+	const model = runtime.state?.model ? { provider: runtime.state.model.provider, id: runtime.state.model.id } : task.model;
+	task.stats = {
+		tokens: { ...progress.tokens }, cost: progress.cost, toolUses: progress.toolUses,
+		startedAt: progress.startedAt, durationMs: Math.max(0, progress.lastPersistAt - progress.startedAt),
+		...(model ? { model } : {}),
 	};
 }
 interface WorkingTurn {
@@ -1061,11 +1078,12 @@ export class DesktopService {
 	private async sessionPermit(runtime: SessionRuntime, check: PermitCheck): Promise<SpendingStop | undefined> {
 		const id = runtime.conversationId;
 		if (this.runtimes.get(id) !== runtime) return cancelledStop;
+		const task = this.store.tasks.find(item => item.conversationId === id);
 		if (check.at === "summary_receipt") {
 			this.chargeGoal(runtime, check.spent, check.entryId);
+			this.chargeTaskEntry(runtime, task, check.spent, check.entryId);
 			return;
 		}
-		const task = this.store.tasks.find(item => item.conversationId === id);
 		const cancelled = () => this.cancellingRun(runtime) || this.runtimes.get(id) !== runtime ||
 			task?.status === "cancelled" || task?.status === "interrupted";
 		if (cancelled()) return cancelledStop;
@@ -1074,8 +1092,8 @@ export class DesktopService {
 			if (!task?.parentConversationId)
 				return !canSpend(await this.rootCostLimit(id), check.spent, check.anticipated);
 			const owner = this.rootConversationId(id, false);
-			const used = Math.max(0, check.spent - (task.statsAtTurnStart?.cost ?? 0));
 			const remaining = await this.availableModelCost(owner, task.id).catch(() => 0);
+			const used = Math.max(currentTaskCost(runtime, task), check.spent - (task.statsAtTurnStart?.cost ?? 0));
 			return !canSpend(remaining, used, check.anticipated);
 		});
 		if (cancelled()) return cancelledStop;
@@ -1127,18 +1145,24 @@ export class DesktopService {
 		const cap = this.store.settings.maxCostUsd ?? 0;
 		if (!cap) return 0;
 		const { cost: independent } = await this.independentUsage(owner, true);
-		let reserved = 0;
+		// Each worker occupies one share. Its receipts replace the reservation as
+		// soon as they exceed it, even before the next progress flush or approval.
+		const held = new Map<string, number>();
 		for (const [id, reservation] of this.costReservations)
-			if (id !== exclude && reservation.owner === owner) reserved += reservation.amount;
+			if (id !== exclude && reservation.owner === owner) held.set(id, reservation.amount);
 		let undelivered = 0;
 		for (const task of this.store.tasks) {
 			if (!task.parentConversationId || this.rootConversationId(task.conversationId, false) !== owner) continue;
 			undelivered += task.priorSilentCostUsd ?? 0;
 			for (const previous of task.undelivered ?? []) undelivered += finiteCount(previous.stats?.cost);
-			if (task.runInBackground && !this.costReservations.has(task.id) &&
-				!["queued", "running", "waiting_for_input"].includes(task.status) && task.notifiedTurn !== task.turn)
-				undelivered += finiteCount(task.stats?.cost);
+			// A caller checks its current run separately, never its earlier turns.
+			if (task.id === exclude || task.notifiedTurn === task.turn) continue;
+			if (!isActiveTask(task.status) && !task.runInBackground && !held.has(task.id)) continue;
+			const observed = currentTaskCost(this.runtimes.get(task.conversationId), task);
+			held.set(task.id, Math.max(held.get(task.id) ?? 0, observed));
 		}
+		let reserved = 0;
+		for (const amount of held.values()) reserved += amount;
 		return Math.max(0, cap - independent - reserved - undelivered - this.external.measuredCostUsd(owner));
 	}
 
@@ -8486,23 +8510,18 @@ export class DesktopService {
 	private async recordRunStats(runtime: SessionRuntime, task: DesktopTask): Promise<void> {
 		const baseline = task.statsAtTurnStart;
 		const stats = baseline ? await this.taskUsageSnapshot(runtime) : undefined;
-		const model = runtime.state?.model ? { provider: runtime.state.model.provider, id: runtime.state.model.id } : task.model;
+		const progress = currentTaskProgress(runtime, task);
 		if (!baseline || !stats) {
 			// Without both snapshots, the only attributable usage is this run's own events.
-			const p = runtime.progress;
-			if (!p || p.taskId !== task.id || p.turn !== (task.turn ?? 1)) return;
-			task.stats = {
-				tokens: { ...p.tokens }, cost: p.cost, toolUses: p.toolUses,
-				startedAt: p.startedAt, durationMs: Math.max(0, Date.now() - p.startedAt),
-				...(model ? { model } : {}),
-			};
+			if (progress) snapshotTaskProgress(runtime, task, progress);
 			return;
 		}
+		const model = runtime.state?.model ? { provider: runtime.state.model.provider, id: runtime.state.model.id } : task.model;
 		const now = statTokens(stats.tokens);
 		const delta = (key: keyof typeof now) => Math.max(0, now[key] - baseline.tokens[key]);
 		task.stats = {
 			tokens: { input: delta("input"), output: delta("output"), cacheRead: delta("cacheRead"), cacheWrite: delta("cacheWrite"), total: delta("total") },
-			cost: Math.max(0, finiteCount(stats.cost) - baseline.cost),
+			cost: Math.max(finiteCount(progress?.cost), finiteCount(stats.cost) - baseline.cost),
 			toolUses: Math.max(0, finiteCount(stats.toolCalls) - baseline.toolCalls),
 			startedAt: baseline.startedAt,
 			durationMs: Math.max(0, Date.now() - baseline.startedAt),
@@ -9085,6 +9104,19 @@ export class DesktopService {
 		};
 	}
 
+	/** Summaries are reported by the spending guard, cache usage by Pi's event stream. */
+	private chargeTaskEntry(runtime: SessionRuntime, task: DesktopTask | undefined, cost: unknown, entryId?: string): void {
+		const amount = finiteCount(cost);
+		if (!amount || !entryId || !task || !isActiveTask(task.status)) return;
+		const progress = currentTaskProgress(runtime, task);
+		if (!progress) return;
+		const entries = progress.usageEntries ??= new Set<string>();
+		if (entries.has(entryId)) return;
+		entries.add(entryId);
+		progress.cost += amount;
+		this.scheduleProgressEmit(runtime, task);
+	}
+
 	private clearTaskProgressTimer(runtime: SessionRuntime): void {
 		if (runtime.progress?.emitTimer) {
 			clearTimeout(runtime.progress.emitTimer);
@@ -9093,8 +9125,8 @@ export class DesktopService {
 	}
 
 	private buildTaskProgress(runtime: SessionRuntime, task: DesktopTask): TaskProgress | undefined {
-		const p = runtime.progress;
-		if (!p || p.taskId !== task.id) return undefined;
+		const p = currentTaskProgress(runtime, task);
+		if (!p) return undefined;
 		const now = Date.now();
 		return {
 			taskId: task.id,
@@ -9112,8 +9144,8 @@ export class DesktopService {
 	}
 
 	private emitTaskProgress(runtime: SessionRuntime, task: DesktopTask): void {
-		const p = runtime.progress;
-		if (!p || p.taskId !== task.id || this.closed) return;
+		const p = currentTaskProgress(runtime, task);
+		if (!p || this.closed) return;
 		const now = Date.now();
 		p.lastEmitAt = now;
 		const progress = this.buildTaskProgress(runtime, task);
@@ -9123,23 +9155,14 @@ export class DesktopService {
 		if (direct) for (const listener of direct) listener(progress);
 		// Progress events never persist on every tick; flush running stats to disk at most every 5s.
 		if (now - p.lastPersistAt >= TASK_PROGRESS_PERSIST_MS && ["running", "waiting_for_input"].includes(task.status)) {
-			p.lastPersistAt = now;
-			const model = runtime.state?.model ? { provider: runtime.state.model.provider, id: runtime.state.model.id } : task.model;
-			task.stats = {
-				tokens: { ...p.tokens },
-				cost: p.cost,
-				toolUses: p.toolUses,
-				startedAt: p.startedAt,
-				durationMs: progress.durationMs,
-				...(model ? { model } : {}),
-			};
+			snapshotTaskProgress(runtime, task, p);
 			void this.persist().catch(() => {});
 		}
 	}
 
 	private scheduleProgressEmit(runtime: SessionRuntime, task: DesktopTask, immediate = false): void {
-		const p = runtime.progress;
-		if (!p || p.taskId !== task.id) return;
+		const p = currentTaskProgress(runtime, task);
+		if (!p) return;
 		const elapsed = Date.now() - p.lastEmitAt;
 		if (immediate || elapsed >= TASK_PROGRESS_THROTTLE_MS) {
 			this.clearTaskProgressTimer(runtime);
@@ -9286,6 +9309,10 @@ export class DesktopService {
 			runtime.pendingUI.set(event.id, event);
 			this.syncTaskPendingApprovals(runtime, task);
 			if (task && task.status !== "cancelled" && task.status !== "interrupted") {
+				// The status transition already persists. Include receipts even if the
+				// next throttled progress update is minutes away behind this prompt.
+				const progress = currentTaskProgress(runtime, task);
+				if (progress) snapshotTaskProgress(runtime, task, progress);
 				this.updateTask(task, "waiting_for_input");
 				this.scheduleProgressEmit(runtime, task, true);
 			}
@@ -9329,7 +9356,7 @@ export class DesktopService {
 			}
 		}
 		if (event.type === "tool_execution_start" && task && ["running", "waiting_for_input"].includes(task.status)) {
-			if (!runtime.progress || runtime.progress.taskId !== task.id) this.initTaskProgress(runtime, task);
+			if (!currentTaskProgress(runtime, task)) this.initTaskProgress(runtime, task);
 			const p = runtime.progress!;
 			p.toolUses++;
 			p.lastToolName = event.toolName;
@@ -9371,15 +9398,17 @@ export class DesktopService {
 		}
 		if (runningTurn?.active && runningTurn.goal && event.type === "extension_ui_request" && event.method === "notify")
 			runningTurn.goal.notice = event.message;
-		if (event.type === "entry_appended" && event.entry.type === "usage")
+		if (event.type === "entry_appended" && event.entry.type === "usage") {
 			this.chargeGoal(runtime, event.entry.usage.cost?.total, event.entry.id);
+			this.chargeTaskEntry(runtime, task, event.entry.usage.cost?.total, event.entry.id);
+		}
 		if (event.type === "message_end" && event.message.role === "assistant") {
 			this.chargeGoal(runtime, event.message.usage?.cost?.total);
 			runtime.outputTruncated = event.message.stopReason === "length";
 			if (event.message.stopReason === "error")
 				runtime.lastError = event.message.errorMessage ?? "模型请求失败。";
 			if (task && ["running", "waiting_for_input"].includes(task.status) && event.message.usage) {
-				if (!runtime.progress || runtime.progress.taskId !== task.id) this.initTaskProgress(runtime, task);
+				if (!currentTaskProgress(runtime, task)) this.initTaskProgress(runtime, task);
 				const p = runtime.progress!;
 				const usage = event.message.usage;
 				const input = finiteCount(usage.input);
