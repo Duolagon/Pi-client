@@ -633,6 +633,7 @@ function installHandlers() {
 	});
 	handle("pi:grail:seal", (id) => service.sealGrailWish(string(id, "会话 ID", 200)));
 	handle("pi:werewolf:state", (id) => service.werewolfState(string(id, "会话 ID", 200)));
+	handle("pi:werewolf:configure", (id, options) => service.configureWerewolf(string(id, "会话 ID", 200), object(options)));
 	handle("pi:werewolf:enabled", (id, enabled) => {
 		if (typeof enabled !== "boolean") throw new Error("狼人核验开关格式错误。");
 		return service.setWerewolfEnabled(string(id, "会话 ID", 200), enabled);

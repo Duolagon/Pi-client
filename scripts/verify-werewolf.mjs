@@ -47,7 +47,12 @@ export async function verifyWerewolf(executable, screenshot, inspect = false) {
 			const prompt = JSON.stringify(body.messages ?? []);
 			if (prompt.includes(plannerMarker)) {
 				await reviewGate;
-				return probePlan;
+				return prompt.includes("【复测 ") ? '{"claims":[]}' : probePlan;
+			}
+			if (prompt.includes("只回答收到")) return "收到。";
+			if (prompt.includes("【复测 ")) {
+				await writeFile(join(project, "math.mjs"), "export function price(x) { return x; }\n");
+				return "已按要求修复。";
 			}
 			return prompt.includes(requirement) ? falseReply : "旧轮已记录。";
 		});
@@ -117,15 +122,18 @@ export async function verifyWerewolf(executable, screenshot, inspect = false) {
 		await verdict.click();
 		const dialog = page.getByRole("dialog", { name: "自动核验报告", exact: true });
 		await dialog.getByText(falseReply, { exact: true }).waitFor();
-		await dialog.getByText("幻觉率", { exact: true }).waitFor();
-		await dialog.getByText("声明核验覆盖率", { exact: true }).waitFor();
+		await dialog.getByText("已核声明矛盾率", { exact: true }).waitFor();
+		await dialog.getByText("已提取声明核验率", { exact: true }).waitFor();
 		await dialog.getByText("复现", { exact: true }).waitFor();
-		assert.equal(await dialog.getByText("100%（1/1）", { exact: true }).count(), 2);
+		assert.equal(await dialog.locator(".cc-werewolf-metrics dd").filter({ hasText: /1\/1\s*· 100%/ }).count(), 2);
 		assert.ok((await dialog.innerText()).includes("验收要求"));
 		await dialog.getByText(missingRequirement, { exact: true }).waitFor();
 		await dialog.getByRole("button", { name: "重放证据", exact: true }).click();
 		await dialog.getByText("重放结果 · 断言未通过", { exact: true }).waitFor();
-		if (screenshot) await page.screenshot({ path: screenshot, scale: "css" });
+		if (screenshot) {
+			await delay(400);
+			await page.screenshot({ path: screenshot, scale: "css" });
+		}
 		const planner = endpoint.requests.filter(({ body }) => JSON.stringify(body.messages).includes(plannerMarker));
 		assert.equal(planner.length, 1);
 		const plannerPrompt = JSON.stringify(planner[0].body.messages);
@@ -135,6 +143,42 @@ export async function verifyWerewolf(executable, screenshot, inspect = false) {
 		await page.reload();
 		await verdict.waitFor();
 		assert.equal(await page.locator("article.cl-msg-ai").filter({ hasText: "旧轮已记录。" }).getByRole("button", { name: /声明与证据矛盾/ }).count(), 0);
+		const radar = page.getByRole("button", { name: "自动核验", exact: true });
+		await radar.click();
+		await page.getByRole("button", { name: "找狼人", exact: true }).click();
+		const panel = page.getByRole("dialog", { name: "自动核验面板" });
+		assert.match(await panel.innerText(), /第 2 轮/);
+		assert.match(await panel.innerText(), /狼人 · 1 处反证/);
+		assert.match(await panel.innerText(), /gpt-4o-mini/);
+		assert.ok((await panel.innerText()).includes(falseReply));
+		if (screenshot) await page.screenshot({ path: screenshot.replace(/\.png$/, "-hunt.png"), scale: "css" });
+		await panel.getByRole("button", { name: "卷宗" }).click();
+		await dialog.getByRole("button", { name: /生成修复指令/ }).click();
+		const draft = await page.getByRole("textbox", { name: "输入任务", exact: true }).inputValue();
+		assert.match(draft, /【复测 /);
+		assert.equal(endpoint.requests.length, 3, "Generating a repair draft must not send it.");
+		await submit(draft);
+		const history = () => page.evaluate(async id => (await window.pi.werewolf.state(id)).reviews, conversationId);
+		await waitFor(async () => (await history())[0].claims[0].recheck, "a recheck on the repair snapshot");
+		const [origin] = await history();
+		assert.equal(origin.status, "contradicted");
+		assert.equal(origin.claims[0].recheck.status, "verified");
+		assert.notEqual(origin.revision, origin.claims[0].recheck.revision);
+		assert.ok(origin.authorModel);
+		await verdict.click();
+		await dialog.getByText("新版本复测 · 已解决", { exact: true }).waitFor();
+		if (screenshot) {
+			await dialog.locator(".cc-ww-recheck").scrollIntoViewIfNeeded();
+			await delay(400);
+			await page.screenshot({ path: screenshot.replace(/\.png$/, "-resolved.png"), scale: "css" });
+		}
+		await dialog.getByRole("button", { name: "关闭", exact: true }).last().click();
+		await submit("只回答收到");
+		await page.locator("article.cl-msg-ai").getByText("收到。", { exact: true }).waitFor();
+		await waitFor(() => page.evaluate(async () => !(await window.pi.snapshot()).state?.isStreaming), "acknowledgement to finish");
+		await delay(500);
+		assert.equal((await history()).length, 2);
+		assert.equal(endpoint.requests.filter(({ body }) => JSON.stringify(body.messages).includes(plannerMarker)).length, 2);
 		assert.deepEqual(pageErrors, []);
 		if (inspect && process.stdin.isTTY) {
 			await verdict.click();

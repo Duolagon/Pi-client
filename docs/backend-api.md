@@ -135,11 +135,16 @@ const navigation = await window.pi.sessions.navigate({ conversationId, targetId:
 
 `pi.searchConversations(query)` 查询会话当前分支的历史，返回 `{ matches, partial }`。分支文件不可读取或达到扫描上限时，`partial` 为 `true`；空查询取消当前扫描。
 
-## 自动核验（`pi.werewolf`）
+## 狼人杀与自动核验（`pi.werewolf`）
 
-自动核验默认启用。「更多工具」和命令面板可以为当前会话停用或重新启用，已保存的选择会继续生效。启用后，Pi 在带 Git 检查点的用户回合正常结束时，使用已封存的工作区和当前回合的输入做验收，报告随原生回复保存。核验使用配置的复核模型或当前模型设计探针，有独立超时并根据模型返回的用量检查费用预算。脚本执行需要受信任项目和可用的只读沙箱。
+自动核验默认开启。正常结束的 Pi 回合需要有 Git 检查点和原生回复标识。纯应答且无修改或检查时跳过。受信任项目可调用复核模型或当前模型设计探针，在封存快照上执行。宿主独立核对测试、类型检查、lint 和明确的命令退出码，模型离线或输出无效时仍保留本机反证。行为探针需要可用的严格沙箱。源码摘录或无法绑定原话的结果保留为待核验。
 
-`pi.werewolf.state(conversationId)` 查询报告，`setEnabled(conversationId, enabled)` 切换状态，`onEvent(listener)` 订阅状态变化。`replay(conversationId, reviewId, claimId)` 在原代码指纹上复现已记录的行为探针，无需调用模型。证据可引用原记录、源码摘录或沙箱中的导出函数执行；源码摘录和无法证明适用范围的执行保留为待核验。
+顶栏「狼人杀」中的「找狼人」按未解决项数列出有直接反证的回复，并汇总回复模型。只统计最近保留的最多 30 条报告。模型名称取自原生助手消息，旧报告可能没有记录。卷宗显示轮次、原话、预期、实测和版本。回复未提及的需求单列。比例只描述已提取的声明。
+
+- `state(conversationId)` 读取报告，`onEvent(listener)` 订阅变化。`setEnabled(conversationId, enabled)` 保存会话选择，优先于项目默认值。
+- `configure(conversationId, {projectDefault?, budgetUsd?})` 设置项目默认开关或本会话累计预算。接口接受 0.01 至 1000 美元或 `null` 取消限制。面板提供常用金额。单次模型预算 0.03 美元，按返回用量累计，最后一次请求可能超出预算。历史报告过期不会重置累计金额。
+- `replay(conversationId, reviewId, claimId)` 在原代码指纹上重放行为探针，无需模型。检查点过期后仍可查看报告。
+- 「生成修复指令」追加草稿。保持自动核验开启，在原会话分支发送带复测标记的草稿，客户端会在下一份对应的封存快照上复测已绑定的行为用例，更新原声明的 `recheck`，保留原判定。命令回执不会作为脚本重新执行。
 
 ## 导入已有 Pi CLI 历史
 

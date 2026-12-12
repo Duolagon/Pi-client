@@ -3,6 +3,8 @@ import { test } from "node:test";
 import {
 	buildWerewolfConfrontPrompt,
 	classifyWerewolfClaim,
+	findWolves,
+	wolfSummary,
 	parseProbeSignature,
 	summarizeWerewolfSession,
 	werewolfMetrics,
@@ -78,10 +80,21 @@ test("werewolf helpers format probe formulas, session summaries, and confront re
 		status: "contradicted",
 		claims: [contradictedClaim, gapClaim],
 	};
+	review.turn = 4;
+	review.authorModel = "local/writer";
 	const prompt = buildWerewolfConfrontPrompt(review);
+	assert.match(prompt, /第 4 轮 · local\/writer/);
+	assert.match(prompt, /【复测 rev-1\/c1】/);
+	const records = [review, { ...review, id: "gap", claims: [gapClaim] }, { ...review, id: "missing", claims: [{ ...contradictedClaim, evidence: undefined }] }];
+	assert.deepEqual(findWolves(records).map(item => item.review.id), ["rev-1"]);
+	assert.deepEqual(wolfSummary(records), [["local/writer", 1]]);
+	contradictedClaim.recheck = { reviewId: "new", createdAt: 210, status: "verified", evidence: { summary: "passed" } };
+	assert.deepEqual(wolfSummary(records), []);
+	assert.equal(findWolves(records)[0].claims.length, 1);
+	assert.doesNotMatch(buildWerewolfConfrontPrompt(review), /【复测/);
 	assert.match(prompt, /【与证据矛盾】检查返回值/);
 	assert.match(prompt, /实测结果：3/);
-	assert.match(prompt, /【交付缺口 \/ 待兑现要求】缺少币种说明/);
+	assert.match(prompt, /【回复未提及，请确认】缺少币种说明/);
 
 	const session = summarizeWerewolfSession([
 		review,

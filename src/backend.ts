@@ -26,7 +26,7 @@ import { promisify } from "node:util";
 import { AgentProcess } from "./rpc.ts";
 import type { PiTracing } from "./langfuse-tracing.ts";
 import { GitSnapshots, MAX_CHECKPOINT_FILE_BYTES } from "./git-snapshots.ts";
-import { WerewolfService, type WerewolfReceipt } from "./werewolf.ts";
+import { isAcknowledgement, WerewolfService, type WerewolfReceipt } from "./werewolf.ts";
 import type { WerewolfState } from "./werewolf-types.ts";
 import { executeWerewolfProbe, parseWerewolfProbe } from "./werewolf-probes.ts";
 import { collectHostEvidence, scanTestIntegrity, type EvidenceMessage } from "./host-evidence.ts";
@@ -284,6 +284,7 @@ interface StoredState {
 	taskPolicies?: Record<string, RuntimePermissionPolicy>;
 	/** Canonical project path to the user's explicit trust decision. */
 	projectTrust?: Record<string, ProjectTrustDecision>;
+	werewolfDefaults?: Record<string, boolean>;
 }
 const DEFAULT_GRAIL_MAX_COST = 2;
 const DEFAULT_GRAIL_TIMEOUT_SEC = 900;
@@ -547,7 +548,10 @@ export class DesktopService {
 
 	constructor(options: ServiceOptions) {
 		this.options = options;
-		this.werewolf = new WerewolfService(options.dataDir);
+		this.werewolf = new WerewolfService(options.dataDir, id => {
+			const conversation = this.store.conversations.find(item => item.id === id);
+			return conversation ? this.store.werewolfDefaults?.[this.trustProjectFor(conversation.project)] ?? true : true;
+		});
 		this.languages = new LanguageService(options.env);
 		this.toolSettings = new ToolSettingsStore(options.dataDir);
 		this.agents = new AgentRegistry({ agentDir: () => this.store.settings.agentDir ?? this.defaultAgentDir() });
@@ -1231,6 +1235,12 @@ export class DesktopService {
 			const changed = (this.store.projectTrust?.[project] ?? undefined) !== input.decision;
 			if (changed && this.external.activeClaudeInProject(project))
 				throw new Error("请先停止该项目的 Claude 外部任务，再更改项目信任。");
+			if (changed && input.decision === "untrusted") {
+				for (const item of this.store.conversations.filter(item => this.trustProjectFor(item.project) === project)) {
+					await this.cancelGrail(item.id);
+					await this.werewolf.cancel(item.id);
+				}
+			}
 			this.store.projectTrust = { ...(this.store.projectTrust ?? {}), [project]: input.decision };
 			await this.persist();
 			if (input.decision === "trusted") await this.cron.loadProject(project);
@@ -2305,6 +2315,7 @@ export class DesktopService {
 			for (const job of await this.cron.list(id, conversation.project)) await this.cron.delete(job.id, id);
 			if (runtime) await this.stopRuntime(runtime);
 			await this.terminals.closeConversation(id);
+			await this.werewolf.remove(id, path => this.trashSessionFile(path));
 			this.viewing.delete(id);
 			this.store.conversations = this.store.conversations.filter((item) => item.id !== id);
 			const sessionFile = conversation.sessionFile;
@@ -5007,6 +5018,25 @@ export class DesktopService {
 		return this.werewolf.state(this.conversation(conversationId).id);
 	}
 
+	configureWerewolf(conversationId: string, options: { projectDefault?: boolean; budgetUsd?: number | null }): Promise<WerewolfState> {
+		return this.serialize(async () => {
+			const conversation = this.conversation(conversationId);
+			const { projectDefault, budgetUsd } = options;
+			if (budgetUsd != null && !validGrailMaxCost(budgetUsd)) throw new Error("会话预算须在 0.01 至 1000 美元之间。");
+			if (projectDefault !== undefined) {
+				if (typeof projectDefault !== "boolean") throw new Error("项目默认开关无效。");
+				const project = this.trustProjectFor(conversation.project);
+				this.store.werewolfDefaults = { ...this.store.werewolfDefaults, [project]: projectDefault };
+				await this.persist();
+				if (!projectDefault) {
+					const affected = this.store.conversations.filter(item => this.trustProjectFor(item.project) === project);
+					await this.werewolf.cancelInherited(affected.map(item => item.id));
+				}
+			}
+			return budgetUsd === undefined ? this.werewolf.state(conversationId) : this.werewolf.setBudget(conversationId, budgetUsd);
+		});
+	}
+
 	async setWerewolfEnabled(conversationId: string, enabled: boolean): Promise<WerewolfState> {
 		await this.operation;
 		return this.werewolf.setEnabled(this.conversation(conversationId).id, enabled);
@@ -5034,6 +5064,9 @@ export class DesktopService {
 			if (fingerprint !== review.revision) throw new Error("快照与原核验版本不同。");
 			const { status, ...evidence } = await executeWerewolfProbe(snapshot, probe, signal);
 			return { status, evidence };
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new Error("原核验快照已过期或不完整，无法重放。历史证据仍可查看。");
+			throw error;
 		} finally {
 			await rm(snapshot, { recursive: true, force: true });
 		}
@@ -5082,6 +5115,8 @@ export class DesktopService {
 		if (!requirements.length) return skip("这一轮的用户要求没有文字内容。");
 		// Everything the host itself recorded this turn: verification runs with their counts, and every write.
 		const evidence = collectHostEvidence(prefix.slice(from).flatMap((item) => item.type === "message" ? [item.message as EvidenceMessage] : []));
+		if (!checkpoint.changes.length && !evidence.runs.length && !evidence.writes.length &&
+			isAcknowledgement(replyText) && !requirements.at(-1)?.includes("【复测 ")) return;
 		const receipts: WerewolfReceipt[] = evidence.runs.map(({ id, command, exitCode }) => ({ id, command, exitCode }));
 		const routed = this.store.settings.modelRouting?.review;
 		const model = routed && runtime.models.some((item) => item.provider === routed.provider && item.id === routed.id)
@@ -5089,12 +5124,18 @@ export class DesktopService {
 		const trusted = this.isProjectTrusted(conversation.project);
 		const replyAnchor = { entryId: reply.id, timestamp: reply.message.timestamp, checkpointId: checkpoint.id };
 		void this.werewolf.start(conversation.id, replyAnchor,
-			{ requirements, reply: replyText.slice(0, 32000), receipts: receipts.slice(-40), evidence },
+			{ requirements, reply: replyText.slice(0, 32000), receipts: receipts.slice(-40), evidence,
+				authorModel: reply.message.model ? [reply.message.provider, reply.message.model].filter(Boolean).join("/") : undefined,
+				reviewerModel: model && `${model.provider}/${model.id}`,
+				turn: prefix.filter(entry => entry.type === "message" && entry.message.role === "user").length,
+				ancestors: new Set(prefix.slice(0, from).map(entry => entry.id)),
+				unavailable: trusted ? undefined : "未信任项目，仅核对本轮宿主记录。请先信任项目再运行独立验收。",
+			},
 			(target, signal) => this.git.materializeAfter(conversation.project, checkpoint.id, conversation.id, target, signal),
-			async ({ prompt, snapshot, signal }) => {
-				if (!trusted) throw new Error("请先信任项目，再自动验收该项目的代码。");
+			async ({ prompt, snapshot, signal, budget }) => {
+				if (!this.isProjectTrusted(conversation.project)) throw new Error("请先信任项目，再自动验收该项目的代码。");
 				if (!model?.provider || !model.id) throw new Error("当前没有可用的核验模型。");
-				return this.grailModelRun(snapshot, model, prompt, { spent: 0, max: 0.03 }, Date.now() + 75_000,
+				return this.grailModelRun(snapshot, model, prompt, budget, Date.now() + 75_000,
 					signal, conversation.id, "werewolf");
 			},
 		).catch((error) => this.diagnostic("warn", "werewolf.review.failed", conversation.id,
@@ -9134,6 +9175,7 @@ function validateStore(input: unknown, promptDir?: string): { state: StoredState
 		tasks,
 		taskPolicies,
 		projectTrust,
+		werewolfDefaults: Object.fromEntries(Object.entries(value.werewolfDefaults ?? {}).filter(([path, enabled]) => isAbsolute(path) && typeof enabled === "boolean")),
 	};
 	return { state, dropped, recoveredTheme };
 }

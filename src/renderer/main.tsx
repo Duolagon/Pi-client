@@ -514,7 +514,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		setPane(null);
 		setPreviewUrl(url);
 	}, [setPane, setPreviewUrl]);
-	const { state: werewolf, toggle: toggleWerewolf, toggling: togglingWerewolf } = useWerewolf(api.werewolf, activeConversationId);
+	const { state: werewolf, toggle: toggleWerewolf, configure: configureWerewolf, toggling: togglingWerewolf } = useWerewolf(api.werewolf, activeConversationId);
 	const [activeWerewolfReportId, setActiveWerewolfReportId] = useState<string>();
 	const [werewolfExpandAll, setWerewolfExpandAll] = useState(false);
 	useEffect(() => {
@@ -533,8 +533,8 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	};
 	const confrontWerewolfPrompt = (promptText: string) => {
 		if (!promptText.trim()) return;
-		app.setDraft(app.draft.trim() ? `${app.draft.trim()}\n\n${promptText}` : promptText);
-		app.setNotice("已将破绽证据填入输入框，可直接发送要求修正。");
+		app.setDraft(app.draft.trim() ? `${app.draft}\n\n${promptText}` : promptText);
+		app.setNotice("已追加到草稿，尚未发送。发送后将在新检查点复测可执行用例。");
 		requestAnimationFrame(() => {
 			const input = composerInputRef.current;
 			if (!input) return;
@@ -2503,11 +2503,12 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								toggling={togglingWerewolf}
 								disabled={changing}
 								onToggle={changeWerewolf}
+								onConfigure={options => void configureWerewolf(options).catch(app.fail)}
 								onJumpToReview={(rev) => {
 									setWerewolfExpandAll(true);
 									requestAnimationFrame(() => {
 										const el = document.querySelector<HTMLElement>(`[data-werewolf-review-id="${CSS.escape(rev.id)}"]`);
-										if (!el) return;
+										if (!el) { setActiveWerewolfReportId(rev.id); return; }
 										const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 										el.scrollIntoView({ behavior: reduced ? "instant" : "smooth", block: "center" });
 										el.dataset.wwSpotlight = "true";

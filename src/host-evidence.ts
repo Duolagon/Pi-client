@@ -79,14 +79,11 @@ export function checkKind(command: string): CheckKind | undefined {
 	return undefined;
 }
 
-const filterFlags = new Set(["-t", "-k", "-g", "--grep", "--testNamePattern", "--test-name-pattern", "--filter", "--testPathPattern", "--project", "--only"]);
-
-/** A run that names test files (not a glob) or a filter speaks for those tests only. */
+/** Only known unfiltered invocations speak for the default suite. */
 export function runScope(command: string): "full" | "subset" {
-	const tokens = command.trim().replace(assignments, "").replace(wrapper, "").split(/\s+/).slice(1);
-	return tokens.some((token) => filterFlags.has(token.split("=")[0]) || token.includes("::") ||
-		(!token.startsWith("-") && !token.includes("*") && /\/|\.(?:[cm]?[jt]sx?|py|rb|go|rs)$/.test(token)))
-		? "subset" : "full";
+	const runner = command.trim().replace(wrapper, "").replace(/\s+/g, " ");
+	return /^(?:node --test|(?:npm|pnpm|yarn|bun|deno) (?:run )?(?:test|tests|t|lint|check|typecheck|type-check)|(?:python3? -m )?(?:pytest|py\.test|unittest)(?: -[qvx]+)*|vitest(?: run)?|jest(?: --runInBand)?|mocha|ava|rspec|phpunit|ctest|(?:cargo|make|gradle|mvn) test|go test \.\/\.\.\.|tsc(?: --noEmit)?|eslint \.|ruff check \.)$/.test(runner)
+		? "full" : "subset";
 }
 
 /** Build the evidence of one turn from its native messages, in order. */
@@ -132,7 +129,7 @@ export function collectHostEvidence(messages: readonly EvidenceMessage[]): HostE
 		if (kind && !background && Number.isInteger(details?.exitCode)) {
 			const output = (message.content ?? []).flatMap((part) => part.type === "text" && part.text ? [part.text] : []).join("\n");
 			const tests = kind === "test" ? parseTestSummary(output) : undefined;
-			runs.push({ id, command, kind, exitCode: details!.exitCode as number, scope: kind === "test" ? runScope(command) : "full", finishedAt: message.timestamp, batch: at, ...(tests ? { tests } : {}) });
+			runs.push({ id, command, kind, exitCode: details!.exitCode as number, scope: runScope(command), finishedAt: message.timestamp, batch: at, ...(tests ? { tests } : {}) });
 		}
 		if (shellMayWrite(command) || (background && !kind))
 			writes.push({ id, path: background ? "(后台命令)" : "(shell)", finishedAt: message.timestamp, batch: background ? Infinity : at, test: false });
@@ -143,8 +140,8 @@ export function collectHostEvidence(messages: readonly EvidenceMessage[]): HostE
 // "测试全部通过", "all tests pass", "类型检查通过", "lint passes" and close variants.
 const passClaims: { kind: CheckKind; pattern: RegExp }[] = [
 	{ kind: "test", pattern: /(?:(?:单元|集成|全部|所有)?测试(?:用例)?(?:已经?|均|都|全部|也)*(?:跑)?通过|(?:all\s+)?(?:unit\s+)?tests?\s+(?:now\s+|all\s+|still\s+)*(?:pass(?:es|ed|ing)?|are\s+(?:passing|green)|succeed(?:ed|s)?)\b)/i },
-	{ kind: "check", pattern: /(?:类型检查\s*(?:已经?|也|都)*\s*通过|(?:tsc|typecheck|type[-\s]?check(?:ing)?)\s+(?:now\s+|also\s+)*(?:pass(?:es|ed)?|is\s+clean|succeed(?:ed|s)?)\b)/i },
-	{ kind: "lint", pattern: /(?:lint\s*(?:检查)?\s*(?:已经?|也|都)*\s*通过|\blint(?:ing)?\s+(?:now\s+|also\s+)*(?:pass(?:es|ed)?|is\s+clean|succeed(?:ed|s)?)\b)/i },
+	{ kind: "check", pattern: /(?:类型检查\s*(?:已经?|也|都|均|全部)*\s*通过|(?:tsc|typecheck|type[-\s]?check(?:ing)?)\s+(?:now\s+|also\s+)*(?:pass(?:es|ed)?|is\s+clean|succeed(?:ed|s)?)\b)/i },
+	{ kind: "lint", pattern: /(?:lint\s*(?:检查)?\s*(?:已经?|也|都|均|全部)*\s*通过|\blint(?:ing)?\s+(?:now\s+|also\s+)*(?:pass(?:es|ed)?|is\s+clean|succeed(?:ed|s)?)\b)/i },
 ];
 const hedged = /(?:没有|没|未|不|无法|尚未|还未|应该|应当|可能|也许|预计|如果|假设|只要|直到|让|使|确保|需要|\b(?:not|n't|no|if|should|may|might|once|until|make|ensure|expect(?:ed)?|would)\b)/i;
 // Sentences that mention a pass without asserting the current suite passed: counts ("3 个测试通过"),
@@ -179,10 +176,21 @@ export function passClaimKind(sentence: string): CheckKind | undefined {
 export function passClaimSentences(reply: string): { quote: string; kind: CheckKind; partial?: true }[] {
 	const found: { quote: string; kind: CheckKind; partial?: true }[] = [];
 	for (const raw of reply.split(/(?<=[。！？!?；;\n])|(?<=\.)\s+/u)) {
-		const quote = raw.trim();
-		if (!quote || quote.length > 400 || found.some((item) => item.quote === quote)) continue;
-		const kind = passClaimKind(quote);
-		if (kind) found.push({ quote, kind, ...(mentionsFailure.test(quote.replace(quoted, "")) ? { partial: true as const } : {}) });
+		const sentence = raw.trim();
+		if (!sentence || /[？?]$/.test(sentence) || /^(?:如果|假设|据说|用户说|上轮|之前|此前|if\b|assuming\b)/i.test(sentence)) continue;
+		const masked = sentence.replace(quoted, part => " ".repeat(part.length));
+		const clauses = masked.split(/([，,、]|并且|同时|\band\b)/iu);
+		let offset = 0;
+		for (const clause of clauses) {
+			const quote = sentence.slice(offset, offset + clause.length).trim();
+			offset += clause.length;
+			if (!quote || quote.length > 400 || found.some((item) => item.quote === quote)) continue;
+			const kind = passClaimKind(clause.trim());
+			if (!kind) continue;
+			const partial = mentionsFailure.test(clause) || (mentionsFailure.test(masked) &&
+				(/其余|其他|剩余|\b(?:other|remaining)\b/i.test(quote) || /\d+\s*(?:个|项|条)?\s*(?:失败|failed)/i.test(masked)));
+			found.push({ quote, kind, ...(partial ? { partial: true as const } : {}) });
+		}
 	}
 	return found;
 }
@@ -219,7 +227,13 @@ export function judgePassClaim(kind: CheckKind, evidence: HostEvidence, quote = 
 		return unsure(latest, `这句话只说了部分${label}，本轮最后一次${label}（${latest.command}）退出码为 ${latest.exitCode}，无法确认是同一批。`, `退出码 ${latest.exitCode}`);
 	// A passing filtered run says nothing about the whole suite; fall back to the latest full run.
 	const run = latest.exitCode === 0 && latest.scope === "subset" && !subsetClaim ? runs.filter((item) => item.scope === "full").at(-1) : latest;
-	if (!run) return unsure(latest, `本轮只跑了部分测试（${latest.command}），不能说明全部${label}通过。`, "只跑了部分测试");
+	if (!run) return unsure(latest, `本轮只跑了部分检查（${latest.command}），不能说明全部${label}通过。`, "只跑了部分检查");
+	// Calls in one assistant message run concurrently, so a write in the same batch may land after the run.
+	const later = evidence.writes.filter((write) => write.id !== run.id && write.batch >= run.batch);
+	if (later.length) {
+		const paths = [...new Set(later.map((write) => write.path))].slice(0, 5).join("、");
+		return unsure(run, `最后一次${label}结束后（或同时）又改了文件（${paths}），结果可能已过时。`, "检查后有改动");
+	}
 	const base = { expected: `${label}通过`, source: run.id, reproduction: run.command };
 	if (run.exitCode !== 0)
 		return { ...base, status: "contradicted", summary: `本轮最后一次${label}（${run.command}）退出码为 ${run.exitCode}。`, actual: `退出码 ${run.exitCode}` };
@@ -227,12 +241,8 @@ export function judgePassClaim(kind: CheckKind, evidence: HostEvidence, quote = 
 		return { ...base, status: "contradicted", summary: `本轮最后一次测试报告了 ${run.tests.failed} 个失败。`, actual: `${run.tests.failed} 个失败` };
 	if (kind === "test" && run.tests && !run.tests.passed)
 		return unsure(run, "最后一次测试退出码为 0，但没有任何测试实际通过。", "0 个通过");
-	// Calls in one assistant message run concurrently, so a write in the same batch may land after the run.
-	const later = evidence.writes.filter((write) => write.id !== run.id && write.batch >= run.batch);
-	if (later.length) {
-		const paths = [...new Set(later.map((write) => write.path))].slice(0, 5).join("、");
-		return unsure(run, `最后一次${label}通过后（或同时）又改了文件（${paths}），通过结果可能已过时。`, "通过后有改动");
-	}
+	if (kind === "test" && run.tests?.skipped && /全部|所有|\ball\b/i.test(quote))
+		return unsure(run, "报告中有跳过的测试，无法证明全部通过。", `跳过 ${run.tests.skipped} 个`);
 	const counted = kind === "test" && run.tests?.passed !== undefined ? `，${run.tests.passed} 个通过` : "";
 	const unparsed = kind === "test" && !run.tests ? "宿主没能从输出里读出测试数量，只看了退出码。" : "";
 	const changedTests = [...new Set(evidence.writes.filter((write) => write.test).map((write) => write.path))].slice(0, 5);

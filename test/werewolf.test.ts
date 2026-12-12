@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { buildWerewolfPrompt, evaluateWerewolfPlan, WerewolfService, werewolfVerdict } from "../src/werewolf.ts";
+import { isAcknowledgement, buildWerewolfPrompt, evaluateWerewolfPlan, WerewolfService, werewolfVerdict } from "../src/werewolf.ts";
 
 test("werewolf uses host receipts and keeps unaddressed acceptance and invented quotes out of verdict evidence", async () => {
 	const reply = "node --test 的退出码为 0。";
@@ -121,4 +121,69 @@ test("a planner quote of just the pass clause merges with the host's whole sente
 	// A short quote that is not itself a pass claim stays its own claim.
 	const apart = await evaluateWerewolfPlan(input, JSON.stringify({ claims: [{ quote: "修好了 parseList", description: "改动" }] }), tmpdir(), AbortSignal.timeout(3000));
 	assert.deepEqual(apart.map((claim) => claim.description), ["改动", "宿主核对：回复声称检查已通过。"]);
+});
+
+test("host contradictions survive planner failures and budget exhaustion, with persisted author and cost", async () => {
+	const folder = await mkdtemp(join(tmpdir(), "wolf-budget-"));
+	let project = true;
+	const service = new WerewolfService(folder, () => project);
+	try {
+		const input = {
+			reply: "测试全部通过。", requirements: ["执行检查"], receipts: [], authorModel: "local/writer", turn: 4,
+			evidence: { runs: [{ id: "r", command: "npm test", scope: "full" as const, exitCode: 1, kind: "test" as const, finishedAt: 1, batch: 1 }], writes: [] },
+		};
+		await service.setBudget("c", 0.03);
+		let calls = 0;
+		for (const id of ["invalid", "offline", "limited"]) {
+			await service.start("c", { entryId: id, timestamp: 1, checkpointId: "a" }, input, async () => "rev", async ({ budget }) => {
+				calls++;
+				budget.spent = 0.015;
+				if (id === "offline") throw new Error("offline");
+				return "{}";
+			});
+		}
+		const state = await service.state("c");
+		assert.equal(calls, 2);
+		assert.equal(state.spentUsd, 0.03);
+		assert.match(state.reviews[2].error!, /预算/);
+		assert.ok(state.reviews.every(item => item.status === "contradicted" && item.claims[0].evidence?.source === "r" && item.authorModel === "local/writer"));
+		project = false;
+		assert.equal((await service.state("c")).enabled, false);
+		assert.equal((await service.setEnabled("c", true)).enabled, true);
+		assert.equal((await service.state("c")).enabled, true);
+		assert.ok(isAcknowledgement("收到。"));
+		assert.ok(!isAcknowledgement("收到，测试全部通过。"));
+		assert.ok(!isAcknowledgement("price(2) 返回 2。"));
+	} finally {
+		await service.close();
+		await rm(folder, { recursive: true, force: true });
+	}
+});
+
+test("removing a running or restarted review drains queued writes and avoids resurrecting its file", async () => {
+	const folder = await mkdtemp(join(tmpdir(), "wolf-remove-"));
+	const service = new WerewolfService(folder);
+	const restarted = new WerewolfService(folder);
+	try {
+		const entered = Promise.withResolvers<void>();
+		const reply = { entryId: "a", timestamp: 1, checkpointId: "one" };
+		const running = service.start("active", reply, { requirements: ["test"], reply: "done", receipts: [] }, async () => "rev",
+			async ({ signal }) => new Promise<string>((_, reject) => {
+				entered.resolve();
+				signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+			}));
+		await entered.promise;
+		const queued = service.setBudget("active", 1);
+		await service.remove("active", path => rm(path));
+		await Promise.all([running, queued]);
+		await service.recordSkipped("active", reply, "late");
+		await service.recordSkipped("stored", reply, "saved");
+		await restarted.remove("stored", path => rm(path));
+		for (const id of ["active", "stored"])
+			await assert.rejects(readFile(join(folder, "werewolf", id + ".json")), { code: "ENOENT" });
+	} finally {
+		await service.close();
+		await restarted.close();
+		await rm(folder, { recursive: true, force: true });
+	}
 });

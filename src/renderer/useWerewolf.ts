@@ -44,5 +44,18 @@ export function useWerewolf(api: DesktopWerewolfAPI | undefined, conversationId?
 		}
 	}, [api, state]);
 
-	return { state, toggle, toggling };
+	const configure = useCallback(async (options: Parameters<DesktopWerewolfAPI["configure"]>[1]) => {
+		if (!api || !state || toggleInFlight.current) return;
+		toggleInFlight.current = true;
+		setToggling(true);
+		try {
+			const next = await api.configure(state.conversationId, options);
+			if (activeId.current === state.conversationId) setState(next);
+		} finally {
+			toggleInFlight.current = false;
+			setToggling(false);
+		}
+	}, [api, state]);
+
+	return { state, toggle, toggling, configure };
 }

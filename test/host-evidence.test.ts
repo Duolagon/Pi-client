@@ -128,7 +128,7 @@ test("check kind follows the runner or script name, and builds count as none", (
 	assert.equal(runScope("node --test test/a.test.ts"), "subset");
 	assert.equal(runScope("npx vitest run -t parser"), "subset");
 	assert.equal(runScope("pytest tests/test_a.py::test_b"), "subset");
-	assert.equal(runScope("node --test test/*.test.ts"), "full");
+	assert.equal(runScope("node --test test/*.test.ts"), "subset");
 	assert.equal(runScope("npm test"), "full");
 });
 
@@ -195,4 +195,33 @@ test("only a new swallow in a script the judge runs is a veto", () => {
 	assert.deepEqual(hits('@@ -3,1 +3,1 @@\n-    "test": "node --test",\n+    "test": "node --test --silent || echo",\n'), [["修改了检查脚本", true], ["修改了检查脚本", true]]);
 	assert.deepEqual(hits('@@ -3,1 +3,1 @@\n-    "lint-staged": "x",\n+    "lint-staged": "x || true",\n'), []);
 	assert.deepEqual(hits('@@ -3,1 +3,1 @@\n-    "lint": "eslint .",\n+    "lint": "eslint . || :",\n'), [["修改了检查脚本", true], ["检查脚本会吞掉失败", false]]);
+});
+
+test("scoped runners, mixed pass claims, and stale receipts cannot clear a wolf", async () => {
+	for (const command of ["node --test test/unit/*.test.js", "npm test -- auth", "npm run test:unit", "npx jest parser", "pytest -k login", "go test ./pkg"])
+		assert.equal(runScope(command), "subset", command);
+	const evidence = collectHostEvidence([
+		call("tests", "bash", { command: "node --test" }), result("tests", 10, { exitCode: 0 }, "ℹ tests 1\nℹ pass 1\nℹ fail 0"),
+		call("lint", "bash", { command: "npm run lint" }), result("lint", 20, { exitCode: 1 }),
+	]);
+	const judge = (reply: string, claims: unknown[]) => evaluateWerewolfPlan({
+		requirements: ["测试和 lint"], reply, receipts: evidence.runs, evidence,
+	}, JSON.stringify({ claims }), tmpdir(), AbortSignal.timeout(3000));
+	const mixed = "测试全部通过，lint 通过。";
+	for (const plan of [[], [{ quote: mixed }]]) {
+		const claims = await judge(mixed, plan);
+		assert.deepEqual(claims.map(c => c.status), ["verified", "contradicted"]);
+		assert.equal(claims[1].evidence?.source, "lint");
+	}
+	assert.deepEqual(passClaimSentences("Tests pass and lint passes.").map(c => c.kind), ["test", "lint"]);
+	assert.deepEqual(passClaimSentences("如果测试通过，lint 通过，就提交。"), []);
+	assert.deepEqual(passClaimSentences("用户说“测试通过，lint 通过”。"), []);
+	evidence.writes.push({ id: "w", path: "app.ts", finishedAt: 21, batch: 3, test: false });
+	const stale = "node --test 的退出码为 0，测试全部通过。";
+	for (const plan of [[], [{ quote: stale, receipt: { id: "tests", expectedExitCode: 0 } }]]) {
+		const claims = await judge(stale, plan);
+		assert.deepEqual(claims.map(c => c.status), ["verified", "unverified"]);
+		assert.equal(werewolfVerdict(claims), "unverified");
+	}
+	assert.equal(judgePassClaim("lint", evidence).status, "unverified", "failure before a write has also expired");
 });

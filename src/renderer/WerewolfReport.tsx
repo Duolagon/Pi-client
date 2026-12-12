@@ -7,6 +7,9 @@ import { MetricRingGauge, MoonWatchIcon, SeerEyeEmblem, VillagerSealEmblem, Wolf
 import type { WerewolfClaim, WerewolfEvidence, WerewolfReview, WerewolfState } from "../werewolf-types.ts";
 import {
 	buildWerewolfConfrontPrompt,
+	findWolves,
+	wolfSummary,
+	reviewAuthor,
 	classifyWerewolfClaim,
 	parseProbeSignature,
 	summarizeWerewolfSession,
@@ -22,9 +25,18 @@ const REVIEW_LABELS = {
 	unverified: "声明待核验",
 } satisfies Record<WerewolfReview["status"], string>;
 
+function reviewLabel(review: WerewolfReview) {
+	const wolf = findWolves([review])[0];
+	if (wolf) return wolf.unresolved.length ? "发现狼人 · 声明与证据矛盾" : "已解决 · 原声明与证据矛盾";
+	if (review.status === "unverified" && review.error) return review.claims.length ? "部分核验 · 模型未完成" :
+		review.error.startsWith("未核验") ? "未核验" : "核验未完成";
+	if (review.status !== "pending" && !review.claims.length) return "无可核验声明";
+	return REVIEW_LABELS[review.status];
+}
+
 const HERO_SUBTITLES = {
 	pending: "正在隔离快照中比对承诺原话、回执与可执行探针…",
-	verified: "所有已检验的客观承诺均与实测快照及命令回执吻合，未发现伪造结论。",
+	verified: "本次已提取的声明均有证据支持，仍可能存在未提取的要求。",
 	contradicted: "独立沙箱探针或宿主回执推翻了回复中的事实声明，请审阅下方破绽证据。",
 	unverified: "部分声明暂缺可直接绑定的确定性探针，或属于待补充的验收项。",
 } satisfies Record<WerewolfReview["status"], string>;
@@ -74,11 +86,11 @@ export function WerewolfBadge({ review, onOpen }: { review: WerewolfReview; onOp
 			type="button"
 			className={`cc-werewolf-badge ${review.status}`}
 			aria-haspopup="dialog"
-			title={`${REVIEW_LABELS[review.status]} · 查看核验证据`}
+			title={`${reviewLabel(review)} · 查看核验证据`}
 			onClick={onOpen}
 		>
 			<ReviewIcon status={review.status} size={13} />
-			<span>{REVIEW_LABELS[review.status]}</span>
+			<span>{reviewLabel(review)}</span>
 			{review.status === "contradicted" && metrics.contradicted > 0 ? (
 				<small>破绽 {metrics.contradicted}</small>
 			) : (
@@ -101,7 +113,8 @@ export function WerewolfCalloutStrip({
 	const confrontPrompt = useMemo(() => buildWerewolfConfrontPrompt(review), [review]);
 	if (review.status !== "contradicted") return null;
 	const contradictedClaims = review.claims.filter((c) => c.status === "contradicted");
-	const first = contradictedClaims[0];
+	const wolf = findWolves([review])[0];
+	const first = wolf?.unresolved[0] ?? contradictedClaims[0];
 	return (
 		<div className="cc-werewolf-callout" role="region" aria-label="独立证据警示">
 			<div className="cc-werewolf-callout-icon" aria-hidden="true">
@@ -109,10 +122,10 @@ export function WerewolfCalloutStrip({
 			</div>
 			<div className="cc-werewolf-callout-body">
 				<strong>
-					识破 {contradictedClaims.length || 1} 处事实矛盾
+					{wolf ? wolf.unresolved.length ? "发现狼人 · " : "复测已解决 · " : ""}{reviewAuthor(review)} · {contradictedClaims.length} 处矛盾
 					{first?.evidence?.actual !== undefined ? ` · 实测返回 ${first.evidence.actual.slice(0, 48)}` : ""}
 				</strong>
-				{first && <p>{first.quote ? `原话「${first.quote.slice(0, 88)}」与沙箱实测结果相悖` : first.description}</p>}
+				{first && <p>{first.quote ? `原话「${first.quote.slice(0, 88)}」与记录不符` : first.description}</p>}
 			</div>
 			<div className="cc-werewolf-callout-actions">
 				<button type="button" className="cc-mini-btn" onClick={onOpenReport}>
@@ -120,7 +133,7 @@ export function WerewolfCalloutStrip({
 				</button>
 				{onConfront && confrontPrompt && (
 					<button type="button" className="cc-mini-btn cc-ww-confront-btn" onClick={() => onConfront(confrontPrompt)}>
-						追责修复
+						生成修复指令
 					</button>
 				)}
 			</div>
@@ -135,6 +148,7 @@ export function WerewolfRadarControl({
 	toggling,
 	disabled = false,
 	onToggle,
+	onConfigure,
 	onJumpToReview,
 	onOpenReview,
 }: {
@@ -143,10 +157,12 @@ export function WerewolfRadarControl({
 	toggling: boolean;
 	disabled?: boolean;
 	onToggle: () => void;
+	onConfigure: (options: { projectDefault?: boolean; budgetUsd?: number | null }) => void;
 	onJumpToReview: (review: WerewolfReview) => void;
 	onOpenReview: (review: WerewolfReview) => void;
 }) {
 	const [open, setOpen] = useState(false);
+	const [wolvesOnly, setWolvesOnly] = useState(false);
 	const wrapRef = useRef<HTMLDivElement>(null);
 	const summary = useMemo(() => summarizeWerewolfSession(state?.reviews ?? []), [state?.reviews]);
 
@@ -167,17 +183,19 @@ export function WerewolfRadarControl({
 	}, [open]);
 
 	if (!state) return null;
+	const wolves = findWolves(state.reviews);
+	const outstanding = wolves.reduce((n, item) => n + item.unresolved.length, 0);
 	const tone = !state.enabled
 		? "off"
 		: summary.pendingCount > 0
 			? "pending"
-			: summary.wolfTurns > 0
+			: outstanding > 0
 				? "contradicted"
 				: summary.villagerTurns > 0
 					? "verified"
 					: "idle";
 
-	const orderedReviews = [...state.reviews].reverse();
+	const orderedReviews = wolvesOnly ? wolves.map(item => item.review) : [...state.reviews].reverse();
 
 	return (
 		<div className="cc-werewolf-radar-wrap" ref={wrapRef}>
@@ -193,8 +211,8 @@ export function WerewolfRadarControl({
 						? "独立证据核验已停用（点击查看设置）"
 						: summary.pendingCount > 0
 							? `正在后台核验 ${summary.pendingCount} 条回复…`
-							: summary.wolfTurns > 0
-								? `本会话有 ${summary.wolfTurns} 轮声明与证据矛盾 · 查看核验记录`
+							: outstanding > 0
+								? `本会话有 ${outstanding} 项证据矛盾待处理 · 查看核验记录`
 								: "自动核验已开启 · 可能额外调用模型"
 				}
 				onClick={() => setOpen((v) => !v)}
@@ -209,11 +227,11 @@ export function WerewolfRadarControl({
 					<MoonWatchIcon size={14} />
 				)}
 				<span className="cc-ww-radar-label">
-					{!state.enabled ? "核验已关" : tone === "pending" ? "核验中" : "自动核验"}
+					{!state.enabled ? "核验已关" : tone === "pending" ? "核验中" : outstanding ? "发现狼人" : "狼人杀"}
 				</span>
-				{state.enabled && (summary.wolfTurns > 0 || summary.villagerTurns > 0 || summary.pendingCount > 0) && (
-					<em className={`cc-top-count ${summary.wolfTurns > 0 ? "danger" : summary.pendingCount > 0 ? "warn" : "ok"}`.trim()}>
-						{summary.wolfTurns > 0 ? summary.wolfTurns : summary.pendingCount > 0 ? summary.pendingCount : summary.villagerTurns}
+				{state.enabled && (outstanding > 0 || summary.villagerTurns > 0 || summary.pendingCount > 0) && (
+					<em className={`cc-top-count ${outstanding > 0 ? "danger" : summary.pendingCount > 0 ? "warn" : "ok"}`.trim()}>
+						{outstanding > 0 ? outstanding : summary.pendingCount > 0 ? summary.pendingCount : summary.villagerTurns}
 					</em>
 				)}
 			</button>
@@ -224,7 +242,7 @@ export function WerewolfRadarControl({
 							<div className="cc-ww-pop-title">
 								<MoonWatchIcon size={15} />
 								<div>
-									<strong>自动核验</strong>
+									<strong>狼人杀 · 自动核验</strong>
 									<small>{state.enabled ? "自动在检查点回复后独立取证" : "当前会话已暂停自动取证"}</small>
 								</div>
 							</div>
@@ -241,7 +259,26 @@ export function WerewolfRadarControl({
 							</button>
 						</div>
 
-						<small className="cc-ww-usage">开启后，受信任项目中带 Git 检查点的回复可能额外调用 {model || "当前模型"}，产生模型费用。</small>
+						<details className="cc-ww-options">
+							<summary>核验设置 · 本会话已记录 ${(state.spentUsd ?? 0).toFixed(4)}</summary>
+							<label><input type="checkbox" checked={state.projectDefault ?? true} disabled={toggling}
+								onChange={event => onConfigure({ projectDefault: event.target.checked })} /> 项目默认开启（未单独设置的会话）</label>
+							<label>会话累计预算 <select disabled={toggling} value={state.budgetUsd ?? ""}
+								onChange={event => onConfigure({ budgetUsd: event.target.value ? Number(event.target.value) : null })}>
+								<option value="">不限累计</option>
+								{[0.03, 0.3, 1, 3, 10].map(n => <option key={n} value={n}>${n}</option>)}
+							</select></label>
+							<small className="cc-ww-usage">受信任项目可能调用 {model || "当前模型"}。单次预算 $0.03，按模型返回用量累计，最后一次请求可能超出预算。</small>
+						</details>
+						<div className="cc-ww-hunt">
+							<button type="button" className="cc-mini-btn" aria-pressed={wolvesOnly} onClick={() => setWolvesOnly(value => !value)}>
+								<Crosshair size={13} />{wolvesOnly ? "全部记录" : "找狼人"}
+							</button>
+							<small>{wolves.length ? `${wolves.length} 轮有反证 · ${outstanding} 项待处理` : "暂无直接反证"}</small>
+						</div>
+						{wolvesOnly && wolfSummary(state.reviews).map(([author, count]) =>
+							<div key={author} className="cc-ww-hunt"><strong>{author}</strong><span>{count} 项待处理</span></div>)}
+						<small className="cc-ww-usage">只标记有直接反证的回复。{wolvesOnly && "按未解决项排序。"}最近 {state.reviews.length} 条记录，最多 30 条。</small>
 						<div className="cc-ww-pop-stats">
 							<div className="cc-ww-stat-box crimson">
 								<span>声明矛盾</span>
@@ -252,16 +289,15 @@ export function WerewolfRadarControl({
 								<strong>{summary.villagerTurns} 轮</strong>
 							</div>
 							<div className="cc-ww-stat-box indigo">
-								<span>总幻觉率</span>
-								<strong>
-									{summary.hallucinationRate === undefined ? "—" : percentage.format(summary.hallucinationRate)}
-								</strong>
+								<span>需求待确认</span>
+								<strong>{summary.totalGapClaims} 项</strong>
 							</div>
 						</div>
 
 						{orderedReviews.length > 0 ? (
 							<div className="cc-ww-pop-list" role="list" aria-label="本会话查验记录">
-								{orderedReviews.slice(0, 12).map((rev, i) => {
+								{orderedReviews.map((rev) => {
+									const wolf = wolves.find(item => item.review.id === rev.id);
 									const m = werewolfMetrics(rev.claims);
 									return (
 										<div key={rev.id} className={`cc-ww-pop-row ${rev.status}`} role="listitem">
@@ -270,11 +306,11 @@ export function WerewolfRadarControl({
 											</span>
 											<div className="cc-ww-pop-info">
 												<strong>
-													#{state.reviews.length - i} · {REVIEW_LABELS[rev.status]}
+													{reviewAuthor(rev)}
 												</strong>
 												<small>
-													{new Date(rev.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-													{rev.status !== "pending" && ` · ${m.verified} 核实 / ${m.contradicted} 矛盾`}
+													{wolf ? `狼人 · ${m.contradicted} 处反证 · ${wolf.unresolved.length ? "待处理 " + wolf.unresolved.length : "复测已解决"}` : reviewLabel(rev)}
+													{wolf && <span className="cc-ww-quote">「{(wolf.unresolved[0] ?? wolf.claims[0]).quote?.slice(0, 52)}」</span>}
 												</small>
 											</div>
 											<div className="cc-ww-pop-actions">
@@ -306,7 +342,7 @@ export function WerewolfRadarControl({
 							</div>
 						) : (
 							<p className="cc-ww-pop-empty">
-								{state.enabled
+								{wolvesOnly ? "没有找到与直接证据冲突的回复。证据不足和未提及的需求不计入狼人。" : state.enabled
 									? "尚无查验记录。当模型产生带代码检查点的回复后，系统将自动在隔离快照中取证核实。"
 									: "开启右上角开关后，系统将在每轮代码修改后独立抽检事实承诺。"}
 							</p>
@@ -522,7 +558,7 @@ export function WerewolfReportDialog({
 	const visibleClaims = filter === "all" ? sortedClaims : sortedClaims.filter((c) => classifyWerewolfClaim(c) === filter);
 	const replayableCount = useMemo(() => review.claims.filter((c) => canReplay(c, review)).length, [review]);
 	const fullConfrontPrompt = useMemo(() => buildWerewolfConfrontPrompt(review), [review]);
-	const actionableCount = counts.contradicted + counts.gap;
+	const actionableCount = counts.contradicted + counts.gap - review.claims.filter(c => c.recheck?.status === "verified").length;
 
 	return (
 		<Modal title="自动核验报告" close={close} wide className="cc-werewolf-modal">
@@ -539,12 +575,18 @@ export function WerewolfReportDialog({
 					<div className="cc-werewolf-hero-main">
 						<div className={`cc-werewolf-summary ${review.status}`} role="status">
 							<ReviewIcon status={review.status} size={15} />
-							<strong>{REVIEW_LABELS[review.status]}</strong>
+							<strong>{reviewLabel(review)}</strong>
 							{review.revision && <code title={review.revision}>版本 {review.revision.slice(0, 12)}</code>}
 							<small>{new Date(review.createdAt).toLocaleString("zh-CN")}</small>
 						</div>
 						<p className="cc-werewolf-hero-desc">
-							{review.status === "pending" ? "正在核对本条回复与执行证据。" : HERO_SUBTITLES[review.status]}
+							{reviewAuthor(review)} · {review.status === "pending" || review.claims.length ? HERO_SUBTITLES[review.status] : reviewLabel(review)}
+						</p>
+						<p className="cc-werewolf-hero-desc">
+							{review.reviewerModel && `核验模型 ${review.reviewerModel} · `}
+							{review.costUsd !== undefined && `已记录 $${review.costUsd.toFixed(4)} · `}
+							已核实 {metrics.verified} 项 · 发现矛盾 {metrics.contradicted} 项 · 回复未提及 {counts.gap} 项
+							{review.claims.some(c => c.recheck) && ` · 新版本复测已解决 ${review.claims.filter(c => c.recheck?.status === "verified").length} 项`}
 						</p>
 						{review.checkpointId && onOpenCheckpoint && (
 							<div className="cc-werewolf-hero-links">
@@ -575,11 +617,10 @@ export function WerewolfReportDialog({
 					<dl className="cc-werewolf-metrics">
 						<div className={metrics.contradicted > 0 ? "is-alert" : ""}>
 							<div className="cc-ww-metric-copy">
-								<dt title="被反证的声明占有明确结论的声明比例">幻觉率</dt>
+								<dt title="被反证的声明占有明确结论的声明比例">已核声明矛盾率</dt>
 								<dd>
-									{metrics.hallucinationRate === undefined
-										? "样本不足"
-										: `${percentage.format(metrics.hallucinationRate)}（${metrics.contradicted}/${metrics.checked}）`}
+									{metrics.hallucinationRate === undefined ? "样本不足" :
+										<>{metrics.contradicted}/{metrics.checked} <small>· {percentage.format(metrics.hallucinationRate)}</small></>}
 								</dd>
 							</div>
 							<MetricRingGauge
@@ -589,11 +630,10 @@ export function WerewolfReportDialog({
 						</div>
 						<div>
 							<div className="cc-ww-metric-copy">
-								<dt title="有明确结论的声明占已提取声明的比例">声明核验覆盖率</dt>
+								<dt title="有明确结论的声明占已提取声明的比例">已提取声明核验率</dt>
 								<dd>
-									{metrics.coverage === undefined
-										? "样本不足"
-										: `${percentage.format(metrics.coverage)}（${metrics.checked}/${metrics.total}）`}
+									{metrics.coverage === undefined ? "样本不足" :
+										<>{metrics.checked}/{metrics.total} <small>· {percentage.format(metrics.coverage)}</small></>}
 								</dd>
 							</div>
 							<MetricRingGauge value={metrics.coverage} tone="indigo" />
@@ -625,19 +665,14 @@ export function WerewolfReportDialog({
 								<span className="seg contradicted" style={{ flexGrow: counts.contradicted }} title={`与证据矛盾 ${counts.contradicted}`} />
 							)}
 							{counts.gap > 0 && (
-								<span className="seg gap" style={{ flexGrow: counts.gap }} title={`交付缺口 ${counts.gap}`} />
+								<span className="seg gap" style={{ flexGrow: counts.gap }} title={`回复未提及 ${counts.gap}`} />
 							)}
 							{counts.unverified > 0 && (
 								<span className="seg unverified" style={{ flexGrow: counts.unverified }} title={`待核验 ${counts.unverified}`} />
 							)}
 						</div>
 						<div className="cc-ww-toolbar">
-							{metrics.total > 0 && (
-								<p className="subtle-note">
-									回复声明中，{metrics.verified} 项已核实 · {metrics.contradicted} 项与证据矛盾 · {metrics.pending} 项待核验
-									{counts.gap > 0 ? ` · 另有 ${counts.gap} 项交付缺口` : ""}
-								</p>
-							)}
+							<p className="subtle-note">比例仅统计已提取的声明。回复未提及的需求仍需确认。</p>
 							{onReplay && replayableCount > 1 && (
 								<button
 									type="button"
@@ -654,8 +689,8 @@ export function WerewolfReportDialog({
 								{(
 									[
 										["all", `全部 (${counts.all})`],
-										...(counts.contradicted > 0 ? [["contradicted", `矛盾破绽 (${counts.contradicted})`]] : []),
-										...(counts.gap > 0 ? [["gap", `交付缺口 (${counts.gap})`]] : []),
+										...(counts.contradicted > 0 ? [["contradicted", `证据矛盾 (${counts.contradicted})`]] : []),
+										...(counts.gap > 0 ? [["gap", `回复未提及 (${counts.gap})`]] : []),
 										...(counts.verified > 0 ? [["verified", `已核实 (${counts.verified})`]] : []),
 										...(counts.unverified > 0 ? [["unverified", `待核验 (${counts.unverified})`]] : []),
 									] as Array<[ClaimFilter, string]>
@@ -682,7 +717,7 @@ export function WerewolfReportDialog({
 						{visibleClaims.map((claim, index) => {
 							const cat = classifyWerewolfClaim(claim);
 							const probeInfo = parseProbeSignature(claim.evidence?.reproduction);
-							const canConfrontItem = Boolean(onConfront && (cat === "contradicted" || cat === "gap"));
+							const canConfrontItem = Boolean(onConfront && ((cat === "contradicted" && claim.recheck?.status !== "verified") || cat === "gap"));
 							return (
 								<li
 									key={claim.id}
@@ -692,7 +727,7 @@ export function WerewolfReportDialog({
 									<div className="cc-ww-claim-head">
 										<h3>
 											<span className={`cc-ww-claim-pill ${claim.status} ${cat === "gap" ? "is-gap" : ""}`.trim()}>
-												{cat === "gap" ? "交付缺口" : CLAIM_LABELS[claim.status]}
+												{cat === "gap" ? "回复未提及" : CLAIM_LABELS[claim.status]}
 											</span>
 											{" · "}
 											{claim.description}
@@ -711,7 +746,7 @@ export function WerewolfReportDialog({
 												}}
 											>
 												<ArrowUpRight size={12} />
-												<span>追责此项</span>
+												<span>生成此项指令</span>
 											</button>
 										)}
 									</div>
@@ -722,6 +757,11 @@ export function WerewolfReportDialog({
 										</div>
 									)}
 									<ClaimEvidence claim={claim} onOpenFile={onOpenFile} />
+									{claim.recheck && <div className="cc-ww-recheck" role="status">
+										<strong>新版本复测 · {claim.recheck.status === "verified" ? "已解决" : claim.recheck.status === "contradicted" ? "仍失败" : "不可确认"}</strong>
+										<small>{new Date(claim.recheck.createdAt).toLocaleString()} · {claim.recheck.revision?.slice(0, 12) ?? "无版本"}</small>
+										<span>{claim.recheck.evidence.summary} {claim.recheck.evidence.actual !== undefined && `实测 ${claim.recheck.evidence.actual}`}</span>
+									</div>}
 									{onReplay && canReplay(claim, review) && (
 										<ReplayControl
 											replay={() => onReplay(review.id, claim.id)}
@@ -740,13 +780,14 @@ export function WerewolfReportDialog({
 						<button
 							type="button"
 							className="primary-button cc-ww-confront-all"
+							title="追加到草稿，确认发送后在新快照复测可执行用例"
 							onClick={() => {
 								close();
 								onConfront(fullConfrontPrompt);
 							}}
 						>
 							<MessageSquareWarning size={14} />
-							<span>一键发回追责修复 ({actionableCount} 项)</span>
+							<span>生成修复指令 ({actionableCount} 项)</span>
 						</button>
 					) : (
 						<span />

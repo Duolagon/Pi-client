@@ -1152,3 +1152,28 @@ article.cl-msg-ai[data-ww-spotlight="true"] {
 		transition: none !important;
 	}
 }
+
+.cc-ww-options, .cc-ww-hunt, .cc-ww-recheck {
+	font-size: 12px;
+	color: var(--cl-2);
+	overflow-wrap: anywhere;
+}
+.cc-ww-options summary { cursor: pointer; }
+.cc-ww-options label, .cc-ww-hunt {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex-wrap: wrap;
+}
+.cc-ww-options label { margin: 8px 0; }
+.cc-ww-hunt { justify-content: space-between; }
+.cc-ww-hunt button[aria-pressed="true"] { color: var(--ww-crimson); }
+.cc-ww-quote { display: block; overflow-wrap: anywhere; color: var(--cl-text); }
+.cc-ww-pop-list { flex: none; }
+.cc-ww-recheck {
+	display: grid;
+	gap: 4px;
+	border-left: 2px solid var(--ww-indigo);
+	padding: 4px 10px;
+}
+.cc-werewolf-hero-desc, .cc-werewolf-callout-body { overflow-wrap: anywhere; }
