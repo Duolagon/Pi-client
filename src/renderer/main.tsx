@@ -3207,7 +3207,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 										{app.requests[0].id === deferredApproval ? (
 											<button type="button" className="secondary-button" onClick={() => setDeferredApproval(undefined)}>继续处理审批</button>
 										) : (
-											<PermissionDialog inline key={app.requests[0].id} request={app.requests[0]}
+											<PermissionDialog inline manageRules={() => setControlsTab("tools")} key={app.requests[0].id} request={app.requests[0]}
 												conversationId={snapshot.active?.id} project={snapshot.active?.project}
 												respond={app.respond} defer={() => setDeferredApproval(app.requests[0]?.id)} fail={app.fail} />
 										)}

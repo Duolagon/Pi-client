@@ -28,6 +28,18 @@
 	background: var(--cl-surface);
 	padding: 12px 14px;
 }
+.cc-approval-rule {
+	padding: 20px;
+	overflow-wrap: anywhere;
+	line-height: 1.6;
+}
+.cc-approval-rule .dialog-actions {
+	flex-wrap: wrap;
+	margin-top: 16px;
+}
+.cc-approval-rule p {
+	margin: 6px 0;
+}
 .cc-inline-approval > h3 {
 	margin: 0 0 8px;
 	font-size: 14px;

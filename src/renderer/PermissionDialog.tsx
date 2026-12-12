@@ -22,6 +22,7 @@ export function PermissionDialog({
 	project,
 	subagentSource,
 	queuePosition,
+	manageRules,
 	respond,
 	defer,
 	fail,
@@ -32,6 +33,7 @@ export function PermissionDialog({
 	project?: string;
 	/** Present when this approval bubbled up from a delegated sub-agent. */
 	subagentSource?: SubagentApprovalSource;
+	manageRules?: () => void;
 	queuePosition?: { index: number; total: number };
 	respond: (response: Response) => Promise<void>;
 	defer?: () => void;
@@ -40,11 +42,13 @@ export function PermissionDialog({
 	const [value, setValue] = useState("");
 	const [questionAnswers, setQuestionAnswers] = useState<Record<string, string[]>>({});
 	const [questionCustom, setQuestionCustom] = useState<Record<string, string>>({});
+	const [showRule, setShowRule] = useState(false);
 	const [pending, setPending] = useState(false);
 	useEffect(() => {
 		setValue(request.method === "editor" ? (request.prefill ?? "") : "");
 		setQuestionAnswers({});
 		setQuestionCustom({});
+		setShowRule(false);
 		setPending(false);
 	}, [request.id]);
 	const answer = async (response: Response) => {
@@ -178,6 +182,7 @@ export function PermissionDialog({
 			}
 			await respond({ type: "extension_ui_response", id: request.id, confirmed: true });
 		} catch (error) {
+			setShowRule(false);
 			fail(error);
 			setPending(false);
 		}
@@ -187,7 +192,11 @@ export function PermissionDialog({
 		? `子 Agent ‹${subagentSource.name || subagentSource.description}› (${subagentSource.subagentType || "general-purpose"})`
 		: undefined;
 	const queueTag = queuePosition && queuePosition.total > 1 ? ` [${queuePosition.index + 1}/${queuePosition.total}]` : "";
-	const modalTitle = subagentLabel ? `${subagentLabel} 请求：${title}${queueTag}` : `${title}${queueTag}`;
+	const actionTitle = singleRemoteUse ? title : inferredTool === "write" ? "允许写入文件？" : inferredTool === "edit" ? "允许编辑文件？"
+		: inferredTool === "bash" ? "允许运行命令？" : title;
+	const modalTitle = subagentLabel ? `${subagentLabel} 请求：${actionTitle}${queueTag}` : `${actionTitle}${queueTag}`;
+	const ruleScope = subagentSource ? "当前主会话的所有子 Agent（不含主会话）"
+		: project ? `整个项目 ${project}` : conversationId ? "当前会话" : "所有项目和会话";
 
 	const canDefer = Boolean(defer) && !("timeout" in request && request.timeout);
 	const reason = parsedConfirm?.reason;
@@ -256,19 +265,10 @@ export function PermissionDialog({
 							>
 								拒绝
 							</button>
-							{inferredTool && allowSelector && (
-								<button
-									type="button"
-									disabled={pending}
-									onClick={() => void alwaysAllow()}
-									className="secondary-button"
-									title={
-										subagentSource
-											? `对当前会话的所有子 Agent（委派树）始终允许 ${allowSelector.label}，不放宽主会话自身`
-											: `在当前${project ? "项目" : "会话"}始终允许 ${allowSelector.label}`
-									}
-								>
-									{subagentSource ? `对所有子 Agent 始终允许 ${allowSelector.label}` : `始终允许 ${allowSelector.label}`}
+							{allowSelector && (
+								<button type="button" disabled={pending} className="secondary-button"
+									aria-haspopup="dialog" onClick={() => setShowRule(true)}>
+									长期授权…
 								</button>
 							)}
 							<button
@@ -277,9 +277,25 @@ export function PermissionDialog({
 								onClick={() => void answer({ type: "extension_ui_response", id: request.id, confirmed: true })}
 								className="primary-button"
 							>
-								{singleRemoteUse ? "仅本次执行" : "允许执行"}
+								{singleRemoteUse ? "仅本次执行" : "仅本次允许"}
 							</button>
 						</div>
+						{showRule && allowSelector && (
+							<Modal title="长期授权范围" close={() => { if (!pending) setShowRule(false); }}>
+								<div className="cc-approval-rule">
+									<strong>{ruleScope}</strong>
+									<p>本次操作将立即执行。此后匹配{inferredTool === "bash" ? "命令前缀" : "工具规则"} <code>{allowSelector.label}</code> 的请求可自动通过，直到撤销。
+										{(inferredTool === "write" || inferredTool === "edit") && "授权涵盖其他文件。"}
+									</p>
+									<p>可在「更多工具 → 工具与权限」撤销。</p>
+									<div className="dialog-actions">
+										{manageRules && <button type="button" className="cc-mini-btn" onClick={() => { setShowRule(false); manageRules(); }} disabled={pending}>管理规则</button>}
+										<button type="button" className="secondary-button" data-autofocus disabled={pending} onClick={() => setShowRule(false)}>取消</button>
+										<button type="button" className="secondary-button" disabled={pending} onClick={() => void alwaysAllow()}>确认长期授权并执行</button>
+									</div>
+								</div>
+							</Modal>
+						)}
 					</>
 				)}
 				{request.method === "select" && (

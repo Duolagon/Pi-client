@@ -504,7 +504,7 @@ async function verifyClient() {
 	checks.push("conversation attachment isolation, input resize and upload limits");
 
 	await submit("审批拒绝验证");
-	await page.getByRole("region", { name: "允许执行 write？", exact: true }).waitFor();
+	await page.getByRole("region", { name: "允许写入文件？", exact: true }).waitFor();
 	await page.getByRole("button", { name: "拒绝", exact: true }).click();
 	await page.getByText("写入已按你的选择取消。", { exact: true }).waitFor();
 	await idle();
@@ -543,10 +543,10 @@ async function verifyClient() {
 	};
 	await submit("请实现问候函数，并运行测试确认中文问候语正确。");
 	for (const name of ["write", "bash"]) {
-		await page.getByRole("region", { name: `允许执行 ${name}？`, exact: true }).waitFor();
+		await page.getByRole("region", { name: name === "write" ? "允许写入文件？" : "允许运行命令？", exact: true }).waitFor();
 		await assertChatEdges(".cc-active-request");
 		if (name === "write") {
-			await page.getByRole("region", { name: "允许执行 write？", exact: true })
+			await page.getByRole("region", { name: "允许写入文件？", exact: true })
 				.locator(".cc-code-lines .tok-keyword").getByText("export", { exact: true }).waitFor();
 			await resizeWindow(1100);
 			await page.getByRole("button", { name: "代码修改", exact: true }).click();
@@ -562,7 +562,13 @@ async function verifyClient() {
 			await page.getByRole("button", { name: "关闭工作区面板", exact: true }).click();
 			await resizeWindow(originalWidth);
 		}
-		await page.getByRole("button", { name: "允许执行", exact: true }).click();
+		const disclosure = page.getByRole("button", { name: "长期授权…", exact: true });
+		await disclosure.click();
+		const scope = page.getByRole("dialog", { name: "长期授权范围" });
+		assert.ok((await scope.innerText()).includes(project));
+		if (name === "write") assert.match(await scope.innerText(), /其他文件/);
+		await scope.getByRole("button", { name: "取消", exact: true }).click();
+		await page.getByRole("button", { name: "仅本次允许", exact: true }).click();
 	}
 	await page.getByText("已完成问候函数，并通过项目测试。", { exact: true }).waitFor();
 	await idle();
@@ -1396,7 +1402,7 @@ async function verifyClient() {
 	const attention = page.getByRole("region", { name: "任务动态", exact: true });
 	await attention.getByRole("heading", { name: /待我处理/ }).waitFor();
 	await attention.getByRole("button", { name: /审批拒绝验证/ }).first().click();
-	await page.getByRole("region", { name: "允许执行 write？", exact: true }).waitFor();
+	await page.getByRole("region", { name: "允许写入文件？", exact: true }).waitFor();
 	assert.equal(await input.inputValue(), "只属于第一条会话的草稿");
 	assert.equal((await snapshot()).active.id, approvalSession.id);
 	assert.equal((await snapshot()).activity[secondSession.id], "running");
@@ -1477,11 +1483,11 @@ async function verifyClient() {
 	await page.getByRole("region", { name: "子 Agent 面板", exact: true }).waitFor();
 	await page.locator(".cc-subagent-row").filter({ hasText: "E2E 子审批" }).waitFor();
 	await page.getByRole("button", { name: "展开 1 个子 Agent 会话", exact: true }).waitFor();
-	const childApproval = page.getByRole("region", { name: /子 Agent ‹E2E 子审批›.*允许执行 write？/ });
+	const childApproval = page.getByRole("region", { name: /子 Agent ‹E2E 子审批›.*允许写入文件？/ });
 	const reviewChild = page.getByRole("button", { name: "查看子 Agent 审批 (1)", exact: true });
 	await input.focus();
 	await reviewChild.waitFor();
-	assert.equal(await page.getByRole("dialog", { name: /允许执行 write？/ }).count(), 0);
+	assert.equal(await page.getByRole("dialog", { name: /允许写入文件？/ }).count(), 0);
 	assert.ok(await input.evaluate((element) => document.activeElement === element));
 	await reviewChild.click();
 	await childApproval.getByText("should be denied", { exact: true }).waitFor();
@@ -1774,7 +1780,7 @@ async function verifyClient() {
 	assert.equal((await snapshot()).conversations.find((item) => item.id === autoConversationId)?.permissionMode, "auto");
 	await submit("请删除演示云端作业");
 	await remoteApproval.waitFor();
-	assert.equal(await remoteApproval.getByRole("button", { name: /始终允许/ }).count(), 0);
+	assert.equal(await remoteApproval.getByRole("button", { name: /长期授权|始终允许/ }).count(), 0);
 	assert.equal(await readFile(kaggleLog, "utf8"), "status\nsubmissions\ndelete\n");
 	await remoteApproval.getByRole("button", { name: "仅本次执行", exact: true }).click();
 	await page.getByText("演示远端操作结束。", { exact: true }).waitFor();
