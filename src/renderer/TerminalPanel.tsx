@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type UIEvent } from "react";
+import { useEffect, useLayoutEffect, useReducer, useRef, useState, type UIEvent } from "react";
 import { Package, Plus, Server, Square, Terminal as TerminalIcon, Trash2, X } from "lucide-react";
 import { InteractiveTerminal } from "./InteractiveTerminal.tsx";
 import { IconButton } from "../prototype/ui.tsx";
@@ -64,11 +64,15 @@ export function TerminalPanel({
 	const [xtermView, setXtermView] = useState(true);
 	const [terminals, setTerminals] = useState<TerminalInfo[]>([]);
 	const [activeId, setActiveId] = useState<string | null>(null);
-	const [ptyOutputs, setPtyOutputs] = useState<Record<string, string>>({});
+	// PTY output lands here per chunk; only the plain-text view pays a re-render.
+	const ptyBuffers = useRef<Record<string, string>>({});
+	const [, bumpPtyView] = useReducer((n: number) => n + 1, 0);
+	const ptyTextViewRef = useRef(false);
+	const shellDraft = useRef("");
 	const shellRef = useRef<HTMLDivElement>(null);
 	const followOutput = useRef(true);
 	const commandInput = useRef<HTMLInputElement>(null);
-	const shellOutput = mode === "bash" ? bashOutput : activeId ? ptyOutputs[activeId] : undefined;
+	const shellOutput = mode === "bash" ? bashOutput : activeId ? ptyBuffers.current[activeId] : undefined;
 	const terminalView = mode === "bash" ? "bash" : activeId;
 	const updateFollowOutput = (event: UIEvent<HTMLDivElement>) => {
 		const element = event.currentTarget;
@@ -101,10 +105,8 @@ export function TerminalPanel({
 				setActiveId(live.id);
 				try {
 					const rep = await window.pi.terminals.replay(live.id);
-					setPtyOutputs((prev) => ({
-						...prev,
-						[live.id]: stripAnsi(rep.chunks.map((c) => c.data).join("")).slice(-80000),
-					}));
+					ptyBuffers.current[live.id] = stripAnsi(rep.chunks.map((c) => c.data).join("")).slice(-80000);
+					bumpPtyView();
 				} catch {
 					/* ignore replay error on closed terminal */
 				}
@@ -114,10 +116,8 @@ export function TerminalPanel({
 		const unsub = window.pi.terminals.onEvent((event) => {
 			if (event.conversationId !== conversationId) return;
 			if (event.type === "terminal_data") {
-				setPtyOutputs((prev) => ({
-					...prev,
-					[event.terminalId]: ((prev[event.terminalId] ?? "") + stripAnsi(event.data)).slice(-80000),
-				}));
+				ptyBuffers.current[event.terminalId] = ((ptyBuffers.current[event.terminalId] ?? "") + stripAnsi(event.data)).slice(-80000);
+				if (ptyTextViewRef.current) bumpPtyView();
 			} else if (event.type === "terminal_exit") {
 				setTerminals((prev) =>
 					prev.map((t) => (t.id === event.terminalId ? { ...t, status: "exited", exitCode: event.exitCode } : t)),
@@ -136,7 +136,8 @@ export function TerminalPanel({
 				? prev.map((item) => (item.id === id ? replay.terminal : item))
 				: [...prev, replay.terminal],
 		);
-		setPtyOutputs((prev) => ({ ...prev, [id]: stripAnsi(replay.chunks.map((chunk) => chunk.data).join("")).slice(-80000) }));
+		ptyBuffers.current[id] = stripAnsi(replay.chunks.map((chunk) => chunk.data).join("")).slice(-80000);
+		bumpPtyView();
 	};
 
 	const closePty = async (id: string) => {
@@ -155,11 +156,8 @@ export function TerminalPanel({
 				}
 				return remaining;
 			});
-			setPtyOutputs((prev) => {
-				const next = { ...prev };
-				delete next[id];
-				return next;
-			});
+			delete ptyBuffers.current[id];
+			bumpPtyView();
 		} catch (error) {
 			fail(error);
 		}
@@ -196,6 +194,7 @@ export function TerminalPanel({
 	};
 
 	const activePty = terminals.find((t) => t.id === activeId);
+	ptyTextViewRef.current = mode === "pty" && Boolean(activePty) && !activePty!.label && !xtermView;
 
 	return (
 		<section className="terminal-panel" aria-label="集成终端">
@@ -339,11 +338,12 @@ export function TerminalPanel({
 								const list = shellHistory.current;
 								if (!list.length || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
 								event.preventDefault();
+								if (historyAt.current === -1) shellDraft.current = shellInput;
 								let at = historyAt.current === -1 ? list.length : historyAt.current;
 								at = event.key === "ArrowUp" ? Math.max(0, at - 1) : at + 1;
 								if (at >= list.length) {
 									historyAt.current = -1;
-									setShellInput("");
+									setShellInput(shellDraft.current);
 								} else {
 									historyAt.current = at;
 									setShellInput(list[at]);
@@ -364,7 +364,7 @@ export function TerminalPanel({
 				/>
 			) : (
 				<div className="terminal-output" ref={shellRef} onScroll={updateFollowOutput}>
-					<pre>{activeId ? ptyOutputs[activeId] || "PTY 已就绪，输入命令并回车…" : "点击上方 + 创建交互式终端"}</pre>
+					<pre>{activeId ? ptyBuffers.current[activeId] || "PTY 已就绪，输入命令并回车…" : "点击上方 + 创建交互式终端"}</pre>
 					{activeId && (
 						<form
 							onSubmit={(event) => {
