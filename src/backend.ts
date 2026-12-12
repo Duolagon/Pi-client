@@ -26,7 +26,7 @@ import { promisify } from "node:util";
 import { AgentProcess } from "./rpc.ts";
 import type { PiTracing } from "./langfuse-tracing.ts";
 import { GitSnapshots, MAX_CHECKPOINT_FILE_BYTES } from "./git-snapshots.ts";
-import { isAcknowledgement, WerewolfService, type WerewolfReceipt } from "./werewolf.ts";
+import { isAcknowledgement, isRefusalNotice, WerewolfService, type WerewolfReceipt } from "./werewolf.ts";
 import type { WerewolfState } from "./werewolf-types.ts";
 import { executeWerewolfProbe, parseWerewolfProbe } from "./werewolf-probes.ts";
 import { collectHostEvidence, scanTestIntegrity, type EvidenceMessage } from "./host-evidence.ts";
@@ -159,7 +159,8 @@ import { parseMultiAgentSettings, sanitizeMultiAgentSettings } from "./multi-age
 import { MAX_SUMMARY_FILES, summarizeCheckpoint } from "./external-changes.ts";
 import { DEFAULT_OUTPUT_STYLE, discoverOutputStyles, findOutputStyle, outputStylePromptSection, validOutputStyleName } from "./output-styles.ts";
 import { EDITOR_CHOICES, type EditorChoice } from "./editor-open.ts";
-import { UsageStatsCollector } from "./usage-stats.ts";
+import { UsageStatsCollector, localDay } from "./usage-stats.ts";
+import { addReviewUsage, readReviewUsage, type ReviewBudget } from "./review-usage.ts";
 import { ToolSettingsStore } from "./tool-settings.ts";
 import { evaluatePermission, validatePermissionRule } from "./permission-policy.ts";
 import type { PermissionRule, RuntimePermissionPolicy } from "./permission-types.ts";
@@ -1940,7 +1941,19 @@ export class DesktopService {
 		if (this.closed) throw new Error("桌面服务已关闭。");
 		const sessionDir = join(this.options.dataDir, "sessions");
 		const canonicalDir = await realpath(sessionDir).catch(() => undefined);
-		if (!canonicalDir) return this.usage.collect([], input, this.external.usageRecords());
+		const collect = async (files: string[]) => {
+			const reviews = await readReviewUsage(this.options.dataDir, new Set(this.store.conversations.map(item => item.id)));
+			const report = await this.usage.collect(files, input, [...this.external.usageRecords(), ...reviews.records]);
+			const today = localDay(report.generatedAt);
+			const costs = { grail: 0, werewolf: 0, legacy: 0, skipped: reviews.skipped };
+			for (const record of reviews.records) {
+				if (record.day < report.since || record.day > today) continue;
+				costs[record.source] += record.cost;
+				if (!record.samples) costs.legacy++;
+			}
+			return { ...report, reviewCosts: costs };
+		};
+		if (!canonicalDir) return collect([]);
 		const byId = new Map<string, string>();
 		const names = await readdir(canonicalDir, { withFileTypes: true }).catch(() => []);
 		for (const entry of names) {
@@ -1961,7 +1974,7 @@ export class DesktopService {
 			const actual = await realpath(absolute).catch(() => undefined);
 			if (actual && inside(canonicalDir, actual) && actual.endsWith(".jsonl")) files.push(actual);
 		}
-		return this.usage.collect(files, input, this.external.usageRecords());
+		return collect(files);
 	}
 
 	/** Local environment checks for /doctor. Reads only local state; no network or model requests. */
@@ -5143,9 +5156,10 @@ export class DesktopService {
 		}).slice(-8);
 		if (!requirements.length) return skip("这一轮的用户要求没有文字内容。");
 		// Everything the host itself recorded this turn: verification runs with their counts, and every write.
-		const evidence = collectHostEvidence(prefix.slice(from).flatMap((item) => item.type === "message" ? [item.message as EvidenceMessage] : []));
-		if (!checkpoint.changes.length && !evidence.runs.length && !evidence.writes.length &&
-			isAcknowledgement(replyText) && !requirements.at(-1)?.includes("【复测 ")) return;
+		const messages = prefix.slice(from).flatMap((item) => item.type === "message" ? [item.message as EvidenceMessage] : []);
+		const evidence = collectHostEvidence(messages);
+		if (!checkpoint.changes.length && !checkpoint.excludedFiles && !evidence.runs.length && !evidence.writes.length &&
+			!requirements.at(-1)?.includes("【复测 ") && (isAcknowledgement(replyText) || isRefusalNotice(replyText, messages))) return;
 		const receipts: WerewolfReceipt[] = evidence.runs.map(({ id, command, exitCode }) => ({ id, command, exitCode }));
 		const routed = this.store.settings.modelRouting?.review;
 		const model = routed && runtime.models.some((item) => item.provider === routed.provider && item.id === routed.id)
@@ -5439,7 +5453,7 @@ export class DesktopService {
 		const signal = run.controller.signal;
 		const settings = this.store.settings;
 		const deadline = run.deadline;
-		const budget = { spent: 0, max: settings.grailMaxCost ?? DEFAULT_GRAIL_MAX_COST };
+		const budget: ReviewBudget = { spent: 0, max: settings.grailMaxCost ?? DEFAULT_GRAIL_MAX_COST };
 		const step = (name: GrailStep) => {
 			if (signal.aborted) throw new Error("鉴定已取消。");
 			run.step = name;
@@ -5466,6 +5480,7 @@ export class DesktopService {
 			files,
 			model: model ? { provider: model.provider, id: model.id } : undefined,
 			costUsd: Math.round(budget.spent * 10000) / 10000,
+			...(budget.usage && { usage: budget.usage }),
 		});
 		step("diff");
 		const unjudgeable = (reason: string): GrailVerdict => {
@@ -5632,7 +5647,7 @@ export class DesktopService {
 		cwd: string,
 		model: { provider: string; id: string },
 		prompt: string,
-		budget: { spent: number; max: number },
+		budget: ReviewBudget,
 		deadline: number,
 		signal: AbortSignal,
 		conversationId: string,
@@ -5715,7 +5730,7 @@ export class DesktopService {
 						} else if (cost === 0 && activePricing && priceFields.some((field) => activePricing[field] > 0 && usage[field] > 0)) {
 							fail(new Error("评审模型消耗了计费 Token，却未报告费用，鉴定已停止。"));
 						} else {
-							budget.spent += cost;
+							addReviewUsage(budget, usage, cost);
 							if (budget.spent > budget.max) fail(new Error(`鉴定费用超过上限 $${budget.max}。`));
 							else if (budget.spent === budget.max && last.stopReason === "toolUse")
 								fail(new Error(`鉴定费用额度已用完（上限 $${budget.max}）。`));

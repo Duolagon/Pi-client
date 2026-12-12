@@ -143,6 +143,17 @@ export async function verifyWerewolf(executable, screenshot, inspect = false) {
 		await page.reload();
 		await verdict.waitFor();
 		assert.equal(await page.locator("article.cl-msg-ai").filter({ hasText: "旧轮已记录。" }).getByRole("button", { name: /声明与证据矛盾/ }).count(), 0);
+		const accounting = await page.evaluate(async id => {
+			const review = (await window.pi.werewolf.state(id)).reviews.at(-1);
+			const report = await window.pi.usageStats({ days: 30 });
+			const { stats } = await window.pi.snapshot();
+			return { steps: review?.usage?.messages, fee: review?.costUsd, recorded: report.reviewCosts?.werewolf,
+				main: stats?.cost, total: report.totals.cost, count: report.totals.messages };
+		}, conversationId);
+		assert.equal(accounting.steps, 1, "one independent planner call persisted across reload");
+		assert.equal(accounting.count, 3, "two conversation messages plus one independent planner call");
+		assert.equal(accounting.recorded, accounting.fee);
+		assert.ok(Math.abs(accounting.total - accounting.main - accounting.fee) < 1e-9);
 		const radar = page.getByRole("button", { name: "自动核验", exact: true });
 		await radar.click();
 		await page.getByRole("button", { name: "找狼人", exact: true }).click();

@@ -76,7 +76,7 @@ export function UsageStatsDialog({ close }: { close: () => void }) {
 		<Modal title="用量统计" close={close} wide>
 			<div className="simple-dialog cc-usage">
 				<p className="subtle-note">
-					统计本机全部会话（含子 Agent 会话）近 30 天的 Token 用量，只读取本地会话记录。费用取决于服务商定价，服务商未报价时记为 $0。
+					近 30 天的本地记录，含子 Agent、压缩、分支摘要及已保存的核验和鉴定。美元费用按模型报价估算，缺少报价或用量的部分未计入。
 				</p>
 				{loading && !report && <p className="subtle-note cc-shimmer-text">正在统计…</p>}
 				{error && (
@@ -104,7 +104,7 @@ export function UsageStatsDialog({ close }: { close: () => void }) {
 								</dd>
 							</div>
 							<div>
-								<dt>费用</dt>
+								<dt>已记录费用</dt>
 								<dd>{cost(totals.cost)}</dd>
 							</div>
 							<div>
@@ -112,6 +112,13 @@ export function UsageStatsDialog({ close }: { close: () => void }) {
 								<dd>{totals.messages}</dd>
 							</div>
 						</dl>
+						{report.reviewCosts && (report.reviewCosts.werewolf > 0 || report.reviewCosts.grail > 0) && (
+							<p className="subtle-note">
+								总费用中，狼人核验 {cost(report.reviewCosts.werewolf)} · 圣杯鉴定 {cost(report.reviewCosts.grail)}
+								{report.reviewCosts.legacy > 0 && `。其中 ${report.reviewCosts.legacy} 份历史报告仅记录了金额。`}
+							</p>
+						)}
+						{Boolean(report.reviewCosts?.skipped) && <p className="subtle-note">部分核验或鉴定记录无法读取，费用可能不完整。</p>}
 						{report.skipped > 0 && <p className="subtle-note">有 {report.skipped} 个会话文件无法读取，已跳过。</p>}
 						{report.days.length === 0 ? (
 							<p className="subtle-note">近 30 天没有用量记录。</p>

@@ -422,6 +422,8 @@ export interface UsageStatsReport {
 	days: UsageBucket[];
 	/** Highest cost first. */
 	models: UsageBucket[];
+	/** Saved independent reviews already included in totals. Older reports may contain only cost. */
+	reviewCosts?: { werewolf: number; grail: number; legacy: number; skipped: number };
 }
 export type DoctorStatus = "ok" | "warn" | "error";
 export interface DoctorCheck {
@@ -561,7 +563,10 @@ export interface GrailStepResults {
 	blind?: GrailBlindResult;
 	comparison?: GrailComparisonResult;
 }
+/** Aggregate of the billed assistant steps of one independent review. */
+export type ReviewUsage = Omit<UsageBucket, "key" | "tokens">;
 export interface GrailVerdict {
+	usage?: ReviewUsage;
 	id: string;
 	conversationId: string;
 	/** Index of the wish in this conversation (0 = first); unchanged by re-judging. */

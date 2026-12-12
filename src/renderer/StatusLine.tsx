@@ -114,6 +114,7 @@ export function StatusLine({
 	snapshot,
 	running,
 	gitBranch,
+	reviewCosts,
 	hideModel = false,
 	canCompact = false,
 	onCompact,
@@ -123,6 +124,7 @@ export function StatusLine({
 	snapshot: Snapshot;
 	running: boolean;
 	gitBranch?: string;
+	reviewCosts?: { grail: number; werewolf: number; pending: boolean };
 	hideModel?: boolean;
 	canCompact?: boolean;
 	onCompact?: () => void;
@@ -149,6 +151,7 @@ export function StatusLine({
 	}, [hudOpen]);
 
 	const stats = snapshot.stats;
+	const recordedCost = (stats?.cost ?? 0) + (reviewCosts?.grail ?? 0) + (reviewCosts?.werewolf ?? 0);
 	const contextUsage = stats?.contextUsage;
 	const contextPct = contextUsage?.percent ?? undefined;
 	const contextPending = contextUsage?.tokens === null;
@@ -196,9 +199,9 @@ export function StatusLine({
 						累计 {Math.round(tokens.total / 1000)}k tok
 					</span>
 				)}
-				{stats && stats.cost > 0 && (
-					<span className="cc-status-item">
-						${stats.cost.toFixed(3)}
+				{recordedCost > 0 && (
+					<span className="cc-status-item" title="本会话已记录费用，含独立核验和鉴定">
+						${recordedCost.toFixed(recordedCost < 0.001 ? 5 : 4)}
 					</span>
 				)}
 				{gitBranch && (
@@ -251,10 +254,16 @@ export function StatusLine({
 								<strong>{(tokens?.cacheRead ?? 0).toLocaleString()}</strong>
 							</div>
 							<div>
-								<span>本会话费用</span>
-								<strong>${(stats?.cost ?? 0).toFixed(4)}</strong>
+								<span>会话估算合计</span>
+								<strong>{stats || recordedCost > 0 ? `$${recordedCost.toFixed(4)}` : "暂无记录"}</strong>
 							</div>
 						</div>
+						{reviewCosts && (reviewCosts.werewolf > 0 || reviewCosts.grail > 0 || reviewCosts.pending) && (
+							<p className="cc-telemetry-balance">
+								主会话 {stats ? `$${stats.cost.toFixed(4)}` : "待更新"} · 核验 ${reviewCosts.werewolf.toFixed(4)} · 鉴定 ${reviewCosts.grail.toFixed(4)}
+								{reviewCosts.pending && " · 评审进行中，费用待更新"}
+							</p>
+						)}
 						{balance && <p className="cc-telemetry-balance">{balance.title.replace(/^账户余额（[^）]+）\n?/, "")}</p>}
 						{(onOpenContext || onOpenStats || (onCompact && canCompact)) && (
 							<div className="cc-telemetry-actions">

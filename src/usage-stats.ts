@@ -8,7 +8,7 @@ import { stat } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import type { UsageBucket, UsageStatsReport } from "./shared.ts";
 
-/** One assistant message's usage, keyed for de-duplication across forked copies. */
+/** One usage sample, keyed for de-duplication across forked copies. */
 export interface UsageRecord {
 	key: string;
 	day: string;
@@ -47,7 +47,7 @@ function text(value: unknown, max = 200): string | undefined {
 
 /** Extracts the usage record of one session entry line, or undefined when it has none. */
 export function usageRecordFromLine(line: string): UsageRecord | undefined {
-	if (!line.includes('"assistant"') || !line.includes('"usage"')) return undefined;
+	if (!line.includes('"usage"')) return undefined;
 	let entry: unknown;
 	try {
 		entry = JSON.parse(line);
@@ -55,9 +55,13 @@ export function usageRecordFromLine(line: string): UsageRecord | undefined {
 		return undefined;
 	}
 	if (!entry || typeof entry !== "object") return undefined;
-	const record = entry as { type?: unknown; id?: unknown; timestamp?: unknown; message?: unknown };
-	if (record.type !== "message" || !record.message || typeof record.message !== "object") return undefined;
-	const message = record.message as {
+	const record = entry as { type?: unknown; id?: unknown; timestamp?: unknown; message?: unknown; usage?: unknown };
+	const summary = record.type === "compaction" || record.type === "branch_summary";
+	// Summary usage lives on the entry itself. Tool receipts and delegated usage
+	// entries can mirror child-session messages that are already counted separately.
+	const source = summary ? record : record.type === "message" ? record.message : undefined;
+	if (!source || typeof source !== "object") return undefined;
+	const message = source as {
 		role?: unknown;
 		provider?: unknown;
 		model?: unknown;
@@ -65,7 +69,7 @@ export function usageRecordFromLine(line: string): UsageRecord | undefined {
 		responseId?: unknown;
 		usage?: unknown;
 	};
-	if (message.role !== "assistant" || !message.usage || typeof message.usage !== "object") return undefined;
+	if ((!summary && message.role !== "assistant") || !message.usage || typeof message.usage !== "object") return undefined;
 	const usage = message.usage as { input?: unknown; output?: unknown; cacheRead?: unknown; cacheWrite?: unknown; cost?: unknown };
 	const cost = usage.cost && typeof usage.cost === "object" ? count((usage.cost as { total?: unknown }).total) : 0;
 	const at =
@@ -80,6 +84,12 @@ export function usageRecordFromLine(line: string): UsageRecord | undefined {
 	const cacheRead = count(usage.cacheRead);
 	const cacheWrite = count(usage.cacheWrite);
 	if (!input && !output && !cacheRead && !cacheWrite && !cost) return undefined;
+	if (summary) {
+		const label = record.type === "compaction" ? "上下文压缩" : "分支摘要";
+		const key = `${record.type}|${text(record.id, 100) ?? ""}|${at}`;
+		const model = `${text(message.provider) ?? "Pi"}/${text(message.model) ?? label}`;
+		return { key, day: localDay(at), model, input, output, cacheRead, cacheWrite, cost, samples: 0 };
+	}
 	const provider = text(message.provider) ?? "unknown";
 	const model = text(message.model) ?? "unknown";
 	// Forked child sessions copy the parent's entries verbatim (same id and timestamp).
@@ -133,6 +143,7 @@ export class UsageStatsCollector {
 		start.setHours(0, 0, 0, 0);
 		start.setDate(start.getDate() - (days - 1));
 		const since = localDay(start.getTime());
+		const today = localDay(now);
 		const unique = [...new Set(files)];
 		this.lastReads = 0;
 		let skipped = 0;
@@ -162,7 +173,7 @@ export class UsageStatsCollector {
 		const totals = emptyBucket();
 		for (const records of [...perFile, extraRecords]) {
 			for (const record of records) {
-				if (record.day < since || seen.has(record.key)) continue;
+				if (record.day < since || record.day > today || seen.has(record.key)) continue;
 				seen.add(record.key);
 				const day = byDay.get(record.day) ?? emptyBucket();
 				byDay.set(record.day, day);

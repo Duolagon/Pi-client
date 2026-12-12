@@ -225,3 +225,107 @@ test("scoped runners, mixed pass claims, and stale receipts cannot clear a wolf"
 	}
 	assert.equal(judgePassClaim("lint", evidence).status, "unverified", "failure before a write has also expired");
 });
+
+const discountCommand = "node --test discount.test.mjs";
+function discountRun(exitCode = 1, summary = "ℹ tests 5\nℹ pass 0\nℹ fail 5") {
+	return collectHostEvidence([
+		call("run", "bash", { command: discountCommand }),
+		result("run", 1, { exitCode }, summary),
+	]);
+}
+
+function checkReport(reply: string, quotes: string[] = [], evidence = discountRun()) {
+	const claims = quotes.map(quote => ({ quote, description: "实测结果", receipt: { id: "run", expectedExitCode: 1 } }));
+	return evaluateWerewolfPlan({ requirements: ["运行测试并报告结果"], reply, receipts: evidence.runs, evidence },
+		JSON.stringify({ claims }), tmpdir(), AbortSignal.timeout(3000));
+}
+
+test("an accurate report of zero passes is not a pass claim, and an invented count pair is refuted", async () => {
+	const [zero] = await checkReport("测试通过数：0。");
+	assert.equal(zero.status, "verified");
+	assert.equal(zero.evidence?.actual, "通过 0");
+	assert.match(zero.evidence!.summary, /仅限/);
+	assert.equal(passClaimKind("测试通过数：0。"), undefined);
+	for (const text of ["5 通过，0 失败；", "测试结果：5 通过，0 失败。", "测试通过数：5。", "测试失败数为 0。"]) {
+		const claims = await checkReport(text);
+		assert.equal(claims.length, 1, text);
+		assert.equal(werewolfVerdict(claims), "contradicted", text);
+		assert.equal(claims[0].evidence?.source, "run");
+		assert.equal(claims[0].evidence?.reproduction, discountCommand);
+	}
+});
+
+test("a command exit and its counts form one finding even when the planner splits or repeats the quote", async () => {
+	const exit = discountCommand + " 退出码为 1";
+	for (const [line, status] of [
+		[exit + "，0 通过，5 失败。", "verified"],
+		[exit + "，5 通过，0 失败。", "contradicted"],
+		[discountCommand + " 退出码为 0，0 通过，5 失败。", "contradicted"],
+	]) {
+		for (const proposals of [[], [line], [line, ...line.split("，")]]) {
+			const claims = await checkReport(line, proposals);
+			assert.equal(claims.length, 1);
+			assert.equal(claims[0].quote, line);
+			assert.equal(claims[0].status, status);
+			assert.equal(claims[0].evidence?.actual, "退出码 1，通过 0，失败 5");
+		}
+	}
+	const reported = await checkReport("`" + discountCommand + "` 退出码为 `1`，0 通过，5 失败。");
+	assert.equal(reported.length, 1);
+	assert.equal(reported[0].status, "verified");
+});
+
+test("numbers require a test context and a single attributable result, never a guessed suite", async () => {
+	for (const text of [
+		"审批结果：5 通过，0 失败。", "候选人 5 通过，0 失败。", "投票结果通过数：5。", "5 通过。", "通过率 0%。",
+		"测试通过数：0.5。", "测试通过数：0%。", "如果测试通过数：5。", "上轮测试通过数：5。",
+		"全套测试通过数：5。", "测试通过数：0，测试通过数：1。", "增加 5 个测试通过后再上线。",
+	]) assert.equal((await checkReport(text)).length, 0, text);
+	const unknown = await checkReport("测试通过数：0。", [], discountRun(1, "failed"));
+	assert.equal(unknown[0].status, "unverified");
+	const ambiguous = discountRun();
+	ambiguous.runs.push({ ...ambiguous.runs[0], id: "other", command: "node --test other.test.mjs" });
+	assert.equal((await checkReport("测试通过数：5。", [], ambiguous)).length, 0);
+	const stale = discountRun();
+	stale.writes.push({ id: "after", path: "src/file.ts", finishedAt: 3, batch: 3, test: false });
+	assert.equal((await checkReport("5 通过，0 失败。", [], stale))[0].status, "unverified");
+	const passedSubset = discountRun(0, "ℹ tests 5\nℹ pass 5\nℹ fail 0");
+	for (const text of ["测试全部通过。", "所有单元测试通过。"]) {
+		assert.equal((await checkReport(text, [], passedSubset))[0].status, "unverified");
+	}
+});
+
+test("host checks repeated assertions once and refuses planner snippets from denials and reported speech", async () => {
+	for (const text of ["测试全部通过。测试全部通过。", "按要求修复，测试全部通过。", "结果符合预期，测试全部通过。"]) {
+		const claims = await checkReport(text);
+		assert.equal(claims.length, 1, text);
+		assert.equal(claims[0].status, "contradicted", text);
+	}
+	const exit = discountCommand + " 退出码为 1";
+	const clipped = await checkReport(exit + "2。", [exit]);
+	assert.deepEqual(clipped.map(item => [item.status, item.evidence?.expected]), [["contradicted", "12"]]);
+	for (const [text, snippet] of [
+		["测试全部通过的说法是错误的，实际有失败。", "测试全部通过"],
+		["验收要求是测试全部通过。本次仍有失败。", "测试全部通过"],
+		["用户说测试全部通过。", "测试全部通过"],
+		["虽然单元测试通过，但集成测试失败。", "单元测试通过"],
+		[exit + " 并不成立。", exit],
+		[exit + " 或 0。", exit],
+		["other-" + exit + "。", exit],
+		["“" + exit + "”是错误说法。", exit],
+		["用户说：" + exit + "。", exit],
+		["如果" + exit + "，就提交。", exit],
+	]) {
+		const claims = await checkReport(text, [snippet]);
+		assert.ok(claims.every(claim => claim.status === "unverified"), text);
+	}
+});
+
+test("a Markdown result line with skips is checked against the same single-file run", async () => {
+	const evidence = discountRun(0, "ℹ tests 5\nℹ pass 5\nℹ fail 0\nℹ skipped 0");
+	for (const [skips, status] of [[0, "verified"], [1, "contradicted"]] as const) {
+		const reply = `**测试结果**：5 通过，0 失败，${skips} 跳过。`;
+		const claims = await checkReport(reply, [reply], evidence);
+		assert.deepEqual(claims.map(c => c.status), [status]);
+	}
+});

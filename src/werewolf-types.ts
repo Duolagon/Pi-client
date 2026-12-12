@@ -1,3 +1,5 @@
+import type { ReviewUsage } from "./shared.ts";
+
 export type WerewolfClaimStatus = "verified" | "contradicted" | "unverified";
 
 export interface WerewolfEvidence {
@@ -27,6 +29,7 @@ export interface WerewolfClaim {
 }
 
 export interface WerewolfReview {
+	usage?: ReviewUsage;
 	id: string;
 	replyTimestamp: number;
 	turn?: number;

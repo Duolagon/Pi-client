@@ -144,6 +144,34 @@ test("collector buckets by local day and model, dedupes forked copies and caches
 	}
 });
 
+test("summary usage counts once across forks without adding a reply or including future days", async () => {
+	const root = await mkdtemp(join(tmpdir(), "pi-summary-usage-"));
+	try {
+		const now = noon(0);
+		const timestamp = new Date(now).toISOString();
+		const compact = JSON.stringify({ type: "compaction", id: "compact", timestamp, tokensBefore: 20000,
+			usage: { input: 20, output: 2, cacheRead: 3, cost: { total: 0.25 } } });
+		const branch = JSON.stringify({ type: "branch_summary", id: "branch", timestamp,
+			usage: { input: 5, output: 1, cacheWrite: 4, cost: { total: 0.125 } } });
+		const parent = join(root, "parent.jsonl"), child = join(root, "child.jsonl");
+		await writeFile(parent, session("parent", [
+			assistant("a", now, "model", { input: 10, output: 2, cost: 0.5 }), compact,
+			JSON.stringify({ type: "message", id: "receipt", timestamp, message: { role: "toolResult", usage: { input: 40 } } }),
+			JSON.stringify({ type: "usage", id: "delegation", timestamp, usage: { input: 40 } }),
+			assistant("future", noon(-1, now), "model", { input: 999, output: 2, cost: 10 }),
+		]));
+		await writeFile(child, session("child", [compact, branch]));
+		const report = await new UsageStatsCollector().collect([parent, child], { now, days: 1 });
+		assert.deepEqual(report.totals, {
+			input: 35, output: 5, cacheRead: 3, cacheWrite: 4, tokens: 47, cost: 0.875, messages: 1,
+		});
+		assert.deepEqual(report.days.map(row => row.key), [localDay(now)]);
+		assert.deepEqual(report.models.map(row => row.messages), [1, 0, 0]);
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
 test("usageStats reads known conversations and child sessions inside the app session directory only", async () => {
 	const fixture = await createCoreFixture();
 	const sessions = join(fixture.dataDir, "sessions");

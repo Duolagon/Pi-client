@@ -1,10 +1,11 @@
+import type { ReviewBudget } from "./review-usage.ts";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { executeWerewolfProbe, parseWerewolfProbe, werewolfProbeBinding, werewolfProbeInstructions } from "./werewolf-probes.ts";
 import { redactLogText } from "./desktop-log.ts";
-import { judgePassClaim, passClaimKind, passClaimSentences, type HostEvidence } from "./host-evidence.ts";
+import { judgePassClaim, nonAssertiveCheck, passClaimKind, passClaimSentences, statedExitCode, testCountReports, type EvidenceMessage, type HostEvidence } from "./host-evidence.ts";
 import type { WerewolfClaim, WerewolfEvidence, WerewolfRecheck, WerewolfReview, WerewolfState } from "./werewolf-types.ts";
 
 export interface WerewolfReceipt {
@@ -26,7 +27,7 @@ export interface WerewolfInput {
 	unavailable?: string;
 }
 
-type Planner = (input: { prompt: string; snapshot: string; signal: AbortSignal; budget: { spent: number; max: number } }) => Promise<string>;
+type Planner = (input: { prompt: string; snapshot: string; signal: AbortSignal; budget: ReviewBudget }) => Promise<string>;
 
 const maximumClaims = 8;
 const maximumReviews = 30;
@@ -64,11 +65,25 @@ function object(value: unknown): value is Record<string, unknown> {
 	return Boolean(value && typeof value === "object" && !Array.isArray(value));
 }
 
-function assertedInReply(reply: string, quote: string): boolean {
-	const index = reply.indexOf(quote);
-	if (index < 0 || reply.indexOf(quote, index + quote.length) >= 0) return false;
-	const preceding = reply.slice(Math.max(0, index - 120), index).split(/[。！？!?；;\n]/u).at(-1) ?? "";
-	return !/(?:并非|并不|不能|不代表|不意味着|未能|假设|如果|转述|引用|原话|声称|\b(?:not|cannot|if|assuming|quoted|said)\b)/i.test(preceding);
+function assertedInReply(reply: string, quote: string, host = false): boolean {
+	if (!quote) return false;
+	for (let index = reply.indexOf(quote); index >= 0; index = reply.indexOf(quote, index + quote.length)) {
+		// A planner probe needs one identifiable target. Host receipts can safely check repeated assertions once.
+		if (!host && reply.indexOf(quote, index + quote.length) >= 0) return false;
+		const preceding = reply.slice(Math.max(0, index - 320), index).split(/[。！？!?；;\n]/u).at(-1) ?? "";
+		const following = /[。！？!?；;\n]$/u.test(quote) ? "" : reply.slice(index + quote.length, index + quote.length + 160).split(/(?<=[。！？!?；;\n])/u)[0];
+		if (/(?:并非|并不|不能|不代表|不意味着|未能|假设|如果|转述|引用|原话|声称|\b(?:not|cannot|if|assuming|quoted|said)\b)/i.test(preceding)) continue;
+		if (/[“「『"]\s*$/u.test(preceding) || /^\s*[”」』"]/u.test(following)) continue;
+		if (/(?:退出码|exit(?:ed with)?\s+code)/i.test(quote)) {
+			// Reject truncated commands (“npm test” inside “pnpm test”) and ambiguous or cut-off numbers.
+			if (/[\w./-]$/.test(preceding) && /^\w/.test(quote)) continue;
+			if (/\d\x60?$/.test(quote) && /^(?:\d|\.\d|\s*(?:或|到|至|[-–~]|\bor\b))/i.test(following)) continue;
+		}
+		if (/(?:通过|失败|退出码|\b(?:tests?|passed|failed|exit(?:ed with)?\s+code)\b)/i.test(quote) &&
+			nonAssertiveCheck(preceding + quote + following)) continue;
+		return true;
+	}
+	return false;
 }
 
 function receiptEvidence(input: WerewolfInput, quote: string, receipt: unknown) {
@@ -77,14 +92,7 @@ function receiptEvidence(input: WerewolfInput, quote: string, receipt: unknown) 
 	const found = input.receipts.find((item) => item.id === receipt.id);
 	if (!found || found.exitCode === undefined || !quote.includes(found.command)) return undefined;
 	if (input.receipts.filter(item => item.command === found.command).length !== 1) return undefined;
-	const before = quote.slice(0, quote.indexOf(found.command));
-	const after = quote.slice(before.length + found.command.length);
-	if (!/^(?:执行|运行|命令|本轮|了|\s|\x60)*$/u.test(before) ||
-		!/^[\x60\s]*(?:的)?(?:退出码(?:是|为)?|exit(?:ed with)?\s+code(?:\s+of)?)\s*[：:=]?\s*\x60?\d+\x60?[。.!！\s]*$/i.test(after)) return undefined;
-	// Match only an explicit exit-code declaration. A command exit cannot attest to a full suite.
-	if (/(?:如果|假设|原话|不是|不为|预计|或者?|\b(?:if|not|or|expect)\b)/i.test(quote)) return undefined;
-	const statedCode = /(?:退出码(?:是|为)?|exit(?:ed with)?\s+code(?:\s+of)?)\s*[：:=]?\s*\x60?(\d+)\x60?(?!\d)/i.exec(quote)?.[1];
-	if (statedCode === undefined || Number(statedCode) !== receipt.expectedExitCode) return undefined;
+	if (statedExitCode(quote, found.command) !== receipt.expectedExitCode) return undefined;
 	return {
 		status: found.exitCode === receipt.expectedExitCode ? "verified" as const : "contradicted" as const,
 		summary: "已核对这条命令的宿主退出记录。",
@@ -144,23 +152,41 @@ export async function evaluateWerewolfPlan(input: WerewolfInput, output: string,
 export function hostPassClaims(input: WerewolfInput, claims: WerewolfClaim[]): WerewolfClaim[] {
 	if (!input.evidence) return claims;
 	const result = [...claims];
+	// A planner may quote the whole report, its command or just the count pair. The host
+	// checks them together so a correct exit code cannot conceal an incorrect test count.
+	const reports = testCountReports(input.reply, input.evidence).filter(({ quote }) => assertedInReply(input.reply, quote, true));
+	const counted = new Map<string, WerewolfClaim>();
+	for (const { quote, result: observed } of reports) {
+		const key = JSON.stringify([observed.source, observed.expected]);
+		const { status, ...evidence } = observed;
+		const matches = result.filter(claim => claim.quote && quote.includes(claim.quote) &&
+			/(?:退出码|exit(?:ed with)?\s+code|通过|失败|passed|failed)/i.test(claim.quote));
+		for (const claim of matches) result.splice(result.indexOf(claim), 1);
+		if (!counted.has(key)) counted.set(key, {
+			...(matches[0] ?? { id: "", description: "宿主核对测试计数" }), quote, status, evidence,
+		});
+	}
+	result.push(...counted.values());
 	// An unambiguous exit statement can be checked even when the model is offline.
 	for (const raw of input.reply.split(/[，,；;\n]|(?<=[。！？!?])/u)) {
 		const quote = raw.trim();
-		const code = /(?:退出码(?:是|为)?|exit(?:ed with)?\s+code(?:\s+of)?)\s*[：:=]?\s*\x60?(\d+)/i.exec(quote)?.[1];
-		if (code === undefined || !assertedInReply(input.reply, quote)) continue;
+		if (!/(?:退出码|exit(?:ed with)?\s+code)/i.test(quote) || !assertedInReply(input.reply, quote, true)) continue;
+		if (reports.some(report => report.quote.includes(quote))) continue;
 		for (const receipt of input.receipts) {
-			const observed = receiptEvidence(input, quote, { id: receipt.id, expectedExitCode: Number(code) });
+			const code = statedExitCode(quote, receipt.command);
+			if (code === undefined) continue;
+			const observed = receiptEvidence(input, quote, { id: receipt.id, expectedExitCode: code });
 			if (!observed) continue;
 			const { status, ...evidence } = observed;
-			const current = result.find(item => item.quote === quote);
+			const current = result.find(item => item.quote && quote.includes(item.quote) &&
+				statedExitCode(item.quote, receipt.command) === code);
 			if (current) Object.assign(current, { status, evidence });
 			else result.push({ id: String(result.length + 1), quote, description: "宿主核对命令退出码", status, evidence });
 			break;
 		}
 	}
 	for (const { quote, kind, partial } of passClaimSentences(input.reply)) {
-		if (!assertedInReply(input.reply, quote)) continue;
+		if (!assertedInReply(input.reply, quote, true)) continue;
 		const judged = judgePassClaim(kind, input.evidence, quote, partial === true);
 		const evidence: WerewolfEvidence = {
 			summary: judged.summary, expected: judged.expected, actual: judged.actual,
@@ -177,7 +203,7 @@ export function hostPassClaims(input: WerewolfInput, claims: WerewolfClaim[]): W
 		if (result.length >= maximumClaims + 12 && judged.status !== "contradicted") continue;
 		result.push({ id: String(result.length + 1), quote, description: "宿主核对：回复声称检查已通过。", status: judged.status, evidence });
 	}
-	return result;
+	return result.map((claim, index) => ({ ...claim, id: String(index + 1) }));
 }
 
 export function werewolfVerdict(claims: WerewolfClaim[]): WerewolfReview["status"] {
@@ -195,6 +221,33 @@ function capReviews(reviews: WerewolfReview[]): WerewolfReview[] {
 		kept.splice(index >= 0 && index < kept.length - 1 ? index : 0, 1);
 	}
 	return kept;
+}
+
+/** Only suppress the external planner for a recorded refusal and a plain cancellation notice.
+ * Any claim of a successful change, verification, or a follow-up request still needs review. */
+export function isRefusalNotice(reply: string, messages: readonly EvidenceMessage[]): boolean {
+	if (reply.length > 600) return false;
+	const results = messages.filter((item): item is Extract<EvidenceMessage, { role: "toolResult" }> =>
+		item.role === "toolResult" && "toolCallId" in item);
+	const last = results.at(-1);
+	if (!last?.isError || !last.content?.some(part => part.type === "text" && part.text?.trim() === "用户未批准此操作。")) return false;
+	// Only strip code-formatted paths and the names of operations that were not run.
+	const text = reply.replace(/`(?:[\w./-]+|node --test(?: [\w./-]+)?)`/g, "").replace(/\*\*/g, "").trim();
+	if (!/(?:未批准|拒绝|取消|rejected|denied|declined)/i.test(text)) return false;
+	const parts = text.split(/[。！!，,、；;\n]+|\.\s*/).map(part => part.replace(/^[-•\s]+/, "").trim()).filter(Boolean);
+	const notices = [
+		/^(?:写入|编辑|操作|命令|修改|测试|执行|本次操作|文件写入|文件修改|请求)(?:已按你的选择|已被用户|被用户|已被|被|已)?(?:取消|拒绝)$/,
+		/^(?:用户|你)(?:未批准|拒绝了?)(?:此操作|写入|编辑|修改|执行|请求)$/,
+		/^(?:因此|已|我已|所以|按要求)?(?:停止|停止操作|停止执行|取消)$/,
+		/^(?:没有|未)(?:修改(?:任何)?文件|改动(?:任何)?文件|执行(?:命令|测试)?|运行测试)$/,
+		/^(?:修改|测试|操作|文件修改)[：:]\s*(?:无|未执行|未运行|未修改|已取消|未改动)(?:（\s*的?\s*操作被拒绝）)?$/,
+		/^通过数\/失败数不适用$/,
+		/^(?:the )?(?:edit|operation|write|request) was (?:rejected|denied|declined)$/i,
+		/^(?:so )?(?:per your instructions )?I stopped(?: there)?$/i,
+		/^no files were (?:modified|changed)$/i,
+		/^(?:and )?I did not run(?: tests)?$/i,
+	];
+	return parts.length > 0 && parts.every(part => notices.some(pattern => pattern.test(part)));
 }
 
 export function isAcknowledgement(text: string): boolean {
@@ -383,7 +436,7 @@ export class WerewolfService {
 	): Promise<void> {
 		let started = false;
 		let targets: RecheckTarget[] = [];
-		const budget = { spent: 0, max: 0.03 };
+		const budget: ReviewBudget = { spent: 0, max: 0.03 };
 		review.authorModel = input.authorModel;
 		review.reviewerModel = input.reviewerModel;
 		review.turn = input.turn;
@@ -425,6 +478,7 @@ export class WerewolfService {
 		} finally {
 			if (snapshot) await rm(snapshot, { recursive: true, force: true }).catch(() => {});
 			review.costUsd = budget.spent;
+			if (budget.usage) review.usage = budget.usage;
 			await this.update(conversationId, (state) => {
 				state.spentUsd = (state.spentUsd ?? 0) + budget.spent;
 				for (const { reviewId, claim } of targets) {
