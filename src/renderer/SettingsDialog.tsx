@@ -22,6 +22,7 @@ import { SlidingTabList } from "./SegmentedTabs.tsx";
 import { SelectPopover } from "./SelectPopover.tsx";
 import { SmoothCollapse } from "./SmoothCollapse.tsx";
 import { validateEndpoint } from "../model-connections.ts";
+import { publishBalance } from "./status-line-state.ts";
 import { parseForegroundMinutes } from "./settings-input.ts";
 import { MODEL_ROUTING_ROLES, type ModelRoutingRole } from "../agent-types.ts";
 import { reviewRoutes } from "../model-routing.ts";
@@ -512,6 +513,7 @@ export function SettingsDialog({
 				setTesting(false);
 				setSaving(true);
 				const next = await window.pi.saveSettings({ permission: settings.permission, theme: settings.theme, ...connectionInput });
+				publishBalance(provider);
 				apply(next);
 				if (next.engineError || !next.models.length) {
 					setError(next.engineError || "模型暂不可用，请检查连接后重试。");
@@ -605,6 +607,7 @@ export function SettingsDialog({
 			if (allowProxyFakeIp !== (settings.allowProxyFakeIp === true)) update.allowProxyFakeIp = allowProxyFakeIp;
 			if (connectionChanged) Object.assign(update, connectionInput, { useAsDefault });
 			const next = await window.pi.saveSettings(update);
+			if (connectionChanged) publishBalance(provider);
 			apply(next);
 			setApiKey("");
 			setMakeDefault(false);
@@ -629,7 +632,9 @@ export function SettingsDialog({
 		if (!validateConnection(true)) return;
 		setCheckingBalance(true);
 		try {
-			setBalance(await window.pi.providerBalance(connectionInput));
+			const result = await window.pi.providerBalance(connectionInput);
+			setBalance(result);
+			if (!connectionChanged && storedKey && result.success) publishBalance(provider, result);
 		} catch (error) {
 			setError(settingsErrorMessage(error));
 		} finally {

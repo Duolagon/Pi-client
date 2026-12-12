@@ -1,17 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Archive, BarChart3, Layers } from "lucide-react";
 import type { Provider, ProviderBalanceResult, Snapshot } from "../shared.ts";
 import { sessionDollars, type SessionUsage } from "../session-usage.ts";
 import { cacheHitPercent, type ProviderMetrics } from "../provider-metrics.ts";
 import { SurfacePresence } from "./Presence.tsx";
-import { desktopProvider } from "./status-line-state.ts";
+import { cachedBalance, desktopProvider, requestBalance, subscribeBalances } from "./status-line-state.ts";
 
 /** Balance lookups run at most once per this interval per provider. */
 export const BALANCE_REFRESH_MS = 60_000;
-
-type BalanceEntry = { at: number; result?: ProviderBalanceResult; pending?: Promise<void> };
-/** Module-level so remounting the composer per conversation does not trigger extra lookups. */
-const balanceCache = new Map<Provider, BalanceEntry>();
 
 function money(currency: string, amount: number): string {
 	return `${currency === "CNY" ? "¥" : currency === "USD" ? "$" : `${currency} `}${amount.toFixed(2)}`;
@@ -26,13 +22,11 @@ function balanceLabel(result: ProviderBalanceResult | undefined): { text: string
 	if (result.usage !== undefined) details.push(`该 Key 累计用量 $${result.usage.toFixed(2)}`);
 	if (result.available === false) details.push("服务商表示余额已不足以调用");
 	if (result.checkedAt) details.push(`查询于 ${new Date(result.checkedAt).toLocaleTimeString()}`);
-	return { text, title: `账户余额（每分钟最多查询一次）\n${details.join("\n")}` };
+	return { text, title: `账户余额（自动查询间隔至少一分钟）\n${details.join("\n")}` };
 }
 
 function useProviderBalance(provider: Provider | undefined, enabled: boolean, running: boolean) {
-	const [result, setResult] = useState<ProviderBalanceResult | undefined>(() =>
-		provider ? balanceCache.get(provider)?.result : undefined,
-	);
+	const result = useSyncExternalStore(subscribeBalances, () => provider && enabled ? cachedBalance(provider)?.result : undefined);
 	const wasRunning = useRef(running);
 	// Set when a settled turn asked for a refresh that has not run yet.
 	const refreshWanted = useRef(false);
@@ -46,44 +40,16 @@ function useProviderBalance(provider: Provider | undefined, enabled: boolean, ru
 		wasRunning.current = running;
 	}, [running]);
 	useEffect(() => {
-		if (!provider || !enabled) {
-			setResult(undefined);
-			return;
+		if (!provider || !enabled) return;
+		const entry = cachedBalance(provider);
+		if (entry && Date.now() - entry.at < BALANCE_REFRESH_MS) {
+			if (!refreshWanted.current) return;
+			const timer = setTimeout(() => setTick(value => value + 1), entry.at + BALANCE_REFRESH_MS - Date.now());
+			return () => clearTimeout(timer);
 		}
-		let mounted = true;
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		const entry = balanceCache.get(provider);
-		setResult(entry?.result);
-		if (entry?.pending) {
-			void entry.pending.then(() => mounted && setResult(balanceCache.get(provider)?.result));
-		} else if (entry && Date.now() - entry.at < BALANCE_REFRESH_MS) {
-			// Throttled: run the refresh a settled turn asked for once the window opens.
-			if (refreshWanted.current)
-				timer = setTimeout(() => setTick((value) => value + 1), entry.at + BALANCE_REFRESH_MS - Date.now());
-		} else {
-			refreshWanted.current = false;
-			const next: BalanceEntry = { at: Date.now(), result: entry?.result };
-			next.pending = window.pi
-				.providerBalance({ provider })
-				.then(
-					(value) => {
-						next.result = value;
-					},
-					() => {
-						next.result = undefined;
-					},
-				)
-				.finally(() => {
-					next.pending = undefined;
-					if (mounted) setResult(next.result);
-				});
-			balanceCache.set(provider, next);
-		}
-		return () => {
-			mounted = false;
-			if (timer) clearTimeout(timer);
-		};
-	}, [provider, enabled, tick]);
+		refreshWanted.current = false;
+		void requestBalance(provider, () => window.pi.providerBalance({ provider }));
+	}, [provider, enabled, tick, result]);
 	return enabled ? result : undefined;
 }
 

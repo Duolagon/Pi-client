@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { DesktopService } from "../src/backend.ts";
 import { localDay, UsageStatsCollector, usageRecordFromLine } from "../src/usage-stats.ts";
-import { desktopProvider } from "../src/renderer/status-line-state.ts";
+import { cachedBalance, desktopProvider, publishBalance, requestBalance, subscribeBalances } from "../src/renderer/status-line-state.ts";
 import { createCoreFixture } from "./fixtures/core-fixture.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -270,4 +270,20 @@ test("desktopProvider maps runtime providers to desktop connections", () => {
 	assert.equal(desktopProvider("desktop-unknown"), undefined);
 	assert.equal(desktopProvider("deepseek"), undefined);
 	assert.equal(desktopProvider(undefined), undefined);
+});
+
+test("manual balance wins over an older status lookup and resets on a connection change", async () => {
+	const stale = Promise.withResolvers<{ supported: boolean; success: boolean; usage: number }>();
+	let revisions = 0;
+	const off = subscribeBalances(() => revisions++);
+	try {
+		const loading = requestBalance("deepseek", () => stale.promise);
+		publishBalance("deepseek", { supported: true, success: true, usage: 2 });
+		stale.resolve({ supported: true, success: true, usage: 1 });
+		await loading;
+		assert.equal(cachedBalance("deepseek")?.result?.usage, 2);
+		assert.equal(revisions, 1);
+		publishBalance("deepseek");
+		assert.equal(cachedBalance("deepseek"), undefined);
+	} finally { off(); }
 });
