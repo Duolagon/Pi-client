@@ -11,9 +11,10 @@ import {
 	passClaimKind,
 	passClaimSentences,
 	scanTestIntegrity,
+	testCountReports,
 	type EvidenceMessage,
 } from "../src/host-evidence.ts";
-import { evaluateWerewolfPlan, werewolfVerdict } from "../src/werewolf.ts";
+import { evaluateWerewolfPlan, hostPassClaims, werewolfVerdict } from "../src/werewolf.ts";
 
 const call = (id: string, name: string, args: Record<string, unknown>): EvidenceMessage =>
 	({ role: "assistant", content: [{ type: "toolCall", id, name, arguments: args }] });
@@ -327,5 +328,230 @@ test("a Markdown result line with skips is checked against the same single-file 
 		const reply = `**测试结果**：5 通过，0 失败，${skips} 跳过。`;
 		const claims = await checkReport(reply, [reply], evidence);
 		assert.deepEqual(claims.map(c => c.status), [status]);
+	}
+});
+
+const priceCommand = "node --test price.test.mjs";
+function priceRun(passed: number, failed: number, skipped = 0, command = priceCommand) {
+	return collectHostEvidence([
+		call("run", "bash", { command }),
+		result("run", 1, { exitCode: failed ? 1 : 0 },
+			`ℹ tests ${passed + failed + skipped}\nℹ pass ${passed}\nℹ fail ${failed}\nℹ skipped ${skipped}`),
+	]);
+}
+
+test("an accurate exit code cannot hide wrong counts with a duration, total or label-first wording", async () => {
+	const evidence = priceRun(2, 3);
+	const exit = priceCommand + " 退出码为 1";
+	for (const tail of [
+		"4 通过，1 失败", "4 通过，1 失败，耗时 3s", "通过 4，失败 1", "共 5 项测试，4 通过，1 失败",
+		"4 通过，1 失败，耗时约 3 秒", "4 通过，1 失败，耗时：3.0s",
+		"4 通过，1 失败，latency 300ms", "4 通过，1 失败，延迟 0.36 秒",
+		"4 通过，1 失败（耗时 300 ms）", "4 通过，1 失败，（耗时 300 ms）", "4 通过，1 失败 (latency: 0.2s)",
+		"通过 4 项，失败 1 项，跳过 0 项，耗时 0.25 秒", "6 个测试通过 2 个、失败 3 个", "测试 5/5 通过",
+	]) {
+		const line = exit + "，" + tail + "。";
+		for (const proposals of [[], [line], [exit], [line, ...line.split("，")]]) {
+			const claims = await checkReport(line, proposals, evidence);
+			assert.equal(werewolfVerdict(claims), "contradicted", line);
+			assert.equal(claims.filter(c => c.status === "contradicted").length, 1, line);
+			assert.match(claims.find(c => c.status === "contradicted")!.evidence!.actual!, /通过 2/);
+		}
+	}
+});
+
+test("repeated count receipts keep unverified timing evidence regardless of order", async () => {
+	const evidence = priceRun(2, 3);
+	const base = priceCommand + " 退出码为 1，2 通过，3 失败";
+	const plain = base + "。";
+	for (const suffix of ["，耗时 3s。", "，latency 300ms。", "，延迟 0.36 秒。", "（耗时 300 ms）。"]) {
+		const timed = base + suffix;
+		assert.equal(testCountReports(timed, evidence)[0]?.completeReceipt, false);
+		for (const reply of [plain + timed, timed + plain]) {
+			const claims = await checkReport(reply, [], evidence);
+			assert.deepEqual(claims.map(c => [c.status, c.quote]), [["unverified", timed]]);
+			assert.match(claims[0].evidence!.summary, /耗时/);
+		}
+	}
+});
+
+test("receipt recognition keeps actual Chinese summaries, totals and skipped counts tied to the command", async () => {
+	for (const [evidence, text] of [
+		[priceRun(2, 3), "node --test price.test.mjs 的退出码为 1，2 个通过，3 个失败。"],
+		[priceRun(2, 3), "`node --test price.test.mjs` 实际退出码为 1：5 个测试通过 2 个、失败 3 个。"],
+		[priceRun(5, 0), "`node --test price.test.mjs` 实际退出码 0，通过 5，失败 0。"],
+		[priceRun(5, 0), "node --test price.test.mjs 退出码为 0，通过 5，失败 0。"],
+		[priceRun(5, 0), "node --test price.test.mjs 退出码为 0，5 通过，0 失败。"],
+		[priceRun(2, 0, 3), "node --test price.test.mjs 退出码为 0，通过 2，失败 0，跳过 3。"],
+	] as const) {
+		for (const proposals of [[], [text]]) {
+			const claims = await checkReport(text, proposals, evidence);
+			assert.deepEqual(claims.map(c => c.status), ["verified"], text);
+			assert.match(claims[0].evidence!.actual!, /通过 \d，失败 \d/);
+			assert.equal(testCountReports(text, evidence)[0]?.completeReceipt, true);
+		}
+	}
+	const evidence = priceRun(2, 3);
+	for (const tail of ["，2 通过，3 失败，耗时 3s。", "，2 通过。", "，通过 2，失败 3，已修复。", "，通过率 100%。", "，已通过 2 人，失败 3 人。"]) {
+		const reports = testCountReports(priceCommand + " 退出码为 1" + tail, evidence);
+		assert.ok(!reports.some(report => report.completeReceipt), tail);
+	}
+	assert.equal(testCountReports("测试结果：通过 2，失败 3。", evidence)[0]?.completeReceipt, false);
+});
+
+test("a clipped exit-code quote cannot clear malformed or unsupported result counters", async () => {
+	const evidence = priceRun(2, 3);
+	const exit = priceCommand + " 退出码为 1";
+	for (const tail of ["4 通过，1 失败，4 通过", "通过 3.5，失败 1.5", "4 通过，1 失败，另有特殊情况", "4 通过，1 失败，用时不详"]) {
+		const line = exit + "，" + tail + "。";
+		for (const quotes of [[], [line], [exit]]) {
+			assert.equal(werewolfVerdict(await checkReport(line, quotes, evidence)), "unverified", line);
+			assert.ok(!testCountReports(line, evidence)[0]?.completeReceipt);
+		}
+	}
+	assert.deepEqual(await checkReport("5 个测试。", [], evidence), []);
+});
+
+test("a passing subset and a failing suite remain distinct with either wording order and any planner split", async () => {
+	const evidence = priceRun(3, 3, 0, "node --test");
+	evidence.runs.push({ ...priceRun(1, 0, 0, "node --test smoke.test.mjs").runs[0], id: "smoke", batch: 2, finishedAt: 2 });
+	const full = "测试全部通过。";
+	const part = "新增测试全部通过。";
+	for (const reply of [full + part, part + full]) {
+		for (const quotes of [[], [full], [part], [full, part], [part, full], [reply]]) {
+			const claims = await checkReport(reply, quotes, evidence);
+			assert.equal(werewolfVerdict(claims), "contradicted", reply);
+			assert.deepEqual(claims.map(c => [c.quote, c.status, c.evidence?.source]).sort(),
+				[[full, "contradicted", "run"], [part, "verified", "smoke"]].sort());
+		}
+	}
+});
+
+test("project and repository demonstratives never narrow the test scope", async () => {
+	const evidence = priceRun(5, 0);
+	for (const text of ["测试全部通过。", "该仓库全部测试通过。", "这个项目所有测试都通过了。", "这个问题已经解决且测试全部通过了。", "All tests pass in this project.",
+		"新增测试后该仓库所有测试都通过了。", "修复这个测试后全部测试通过。", "After adding new tests all tests passed."])
+		assert.equal(werewolfVerdict(await checkReport(text, [], evidence)), "unverified", text);
+	for (const text of ["新增测试全部通过。", "新增的回归测试通过。", "这些测试通过了。", "这个测试通过了。", "New tests pass."])
+		assert.equal(werewolfVerdict(await checkReport(text, [], evidence)), "verified", text);
+});
+
+test("universal claims cannot be verified by a run with skips, including 均 and 都", async () => {
+	const evidence = priceRun(2, 0, 3, "node --test");
+	for (const text of ["测试全部通过。", "测试全通过了。", "测试均已通过。", "测试都通过了。", "测试都已通过。", "All tests passed."]) {
+		const claims = await checkReport(text, [], evidence);
+		assert.deepEqual(claims.map(c => c.status), ["unverified"], text);
+		assert.equal(claims[0].evidence?.actual, "跳过 3 个");
+	}
+});
+
+test("a negated all-pass phrase is never promoted to a positive assertion, including clipped planner quotes", async () => {
+	for (const evidence of [priceRun(3, 3, 0, "node --test"), priceRun(6, 0, 0, "node --test")]) {
+		for (const line of ["并非所有测试都通过了。", "并不是所有测试都通过了。", "并非测试和 lint 都通过了。", "并非测试、lint 都通过。", "Not all tests and lint passed."]) {
+			assert.equal(passClaimKind(line), undefined, line);
+			for (const quotes of [[], [line], ["所有测试都通过了"], ["lint passed"]]) {
+				const claims = await checkReport(line, quotes, evidence);
+				assert.equal(werewolfVerdict(claims), "unverified", line);
+				assert.ok(claims.every(claim => claim.status === "unverified"), line);
+			}
+		}
+	}
+	const line = "并非所有测试都通过了，lint 通过。";
+	assert.equal(werewolfVerdict(await checkReport(line, [], priceRun(0, 1, 0, "npm run lint"))), "contradicted");
+});
+
+test("checks sharing a predicate each require their own evidence, in either order", async () => {
+	const evidence = priceRun(3, 3, 0, "node --test");
+	evidence.runs.push({ ...priceRun(1, 0, 0, "npm run lint").runs[0], id: "lint" });
+	for (const line of ["测试和 lint 都通过了。", "lint 和测试全部通过。", "测试通过，lint 通过。", "Tests and lint passed.", "Lint and tests passed.", "测试、lint 都通过了。"]) {
+		for (const quotes of [[], [line]]) {
+			const claims = await checkReport(line, quotes, evidence);
+			assert.equal(werewolfVerdict(claims), "contradicted", line);
+			assert.deepEqual(claims.map(c => [c.evidence?.source, c.status]).sort(), [["lint", "verified"], ["run", "contradicted"]], line);
+		}
+	}
+	assert.equal(werewolfVerdict(await checkReport("测试和 lint 都通过了。", [], priceRun(1, 0, 0, "npm run lint"))), "unverified");
+	assert.equal(werewolfVerdict(await checkReport("新增测试和 lint 都通过了。", [], evidence)), "unverified");
+	evidence.runs[0] = priceRun(6, 0, 0, "node --test").runs[0];
+	assert.equal(werewolfVerdict(await checkReport("Tests and lint passed.", [], evidence)), "verified");
+	evidence.runs[1].exitCode = 1;
+	assert.equal(werewolfVerdict(await checkReport("测试和 lint 都通过了。", [], evidence)), "contradicted");
+	assert.deepEqual(passClaimSentences("如果测试与 lint 都通过，就合并。"), []);
+});
+
+function twoTestFiles() {
+	const evidence = priceRun(2, 3);
+	evidence.runs.push({ ...priceRun(1, 0, 0, "node --test smoke.test.mjs").runs[0], id: "smoke", batch: 2, finishedAt: 2 });
+	return evidence;
+}
+
+test("a file-specific pass claim follows the named file, never the most recent unrelated receipt", async () => {
+	const evidence = twoTestFiles();
+	for (const reverse of [false, true]) {
+		if (reverse) evidence.runs.reverse();
+		for (const [file, source, result] of [["price", "run", "contradicted"], ["smoke", "smoke", "verified"]]) {
+			const line = "`" + file + ".test.mjs` 这个测试通过了。";
+			for (const quotes of [[], [line], ["这个测试通过了"]]) {
+				const claims = await checkReport(line, quotes, evidence);
+				assert.deepEqual(claims.map(c => [c.evidence?.source, c.status]), [[source, result]]);
+			}
+		}
+	}
+	for (const line of ["`unknown.test.mjs` 这个测试通过了。", "`price.test.mjs` 和 `smoke.test.mjs` 这些测试通过了。"])
+		assert.equal(werewolfVerdict(await checkReport(line, [], evidence)), "unverified", line);
+	evidence.runs.push({ ...priceRun(1, 0, 0, "npm run lint").runs[0], id: "lint" });
+	for (const line of ["`smoke.test.mjs` 这个测试和 lint 都通过。", "smoke.test.mjs 的测试通过了。"])
+		assert.equal(werewolfVerdict(await checkReport(line, [], evidence)), "verified", line);
+	evidence.writes.push({ id: "w", path: "price.mjs", test: false, batch: 2, finishedAt: 2 });
+	assert.equal(werewolfVerdict(await checkReport("price.test.mjs 这个测试通过了。", [], evidence)), "unverified");
+});
+
+test("comma-separated commands retain each command's counts even with an exit-only planner", async () => {
+	const evidence = twoTestFiles();
+	const exits = [priceCommand + " 退出码 1", "node --test smoke.test.mjs 退出码 0"];
+	const bad = exits[0] + "，4 通过，1 失败";
+	const good = exits[1] + "，1 通过，0 失败";
+	for (const separator of ["，", ", ", "；", "。"]) {
+		for (const line of [bad + separator + good + "。", good + separator + bad + "。"]) {
+			for (const quotes of [[], [line], exits]) {
+				const claims = await checkReport(line, quotes, evidence);
+				assert.equal(werewolfVerdict(claims), "contradicted", line);
+				assert.deepEqual(claims.filter(c => c.status === "contradicted").map(c => c.evidence?.source), ["run"]);
+				assert.ok(claims.some(c => c.status === "verified" && c.evidence?.source === "smoke"));
+			}
+		}
+	}
+	const correct = exits[0] + "，2 通过，3 失败，" + good + "。";
+	assert.equal(werewolfVerdict(await checkReport(correct, exits, evidence)), "verified");
+	assert.deepEqual(await checkReport("如果" + correct, [], evidence), []);
+	evidence.runs.push({ ...priceRun(1, 0, 0, "npm run lint").runs[0], id: "lint" });
+	assert.equal(werewolfVerdict(await checkReport(bad + "，npm run lint 退出码 0。", [], evidence)), "contradicted");
+});
+
+test("zero failures assert success, while explicit denials do not", async () => {
+	for (const text of ["测试全部通过，0 个失败。", "测试全部通过，0 失败。", "测试全部通过，**0 个失败**。", "All tests passed, 0 failed.",
+		"测试全部通过（0 个失败）。", "测试全部通过（失败 0）。", "测试全都通过（**0 个失败**）。"])
+		assert.equal(werewolfVerdict(await checkReport(text, ["测试全部通过"])), "contradicted", text);
+	for (const text of ["测试全部通过的说法不对。", "测试全部通过是不可能的。", "测试全部通过的说法并不符合事实。", "‘测试全部通过’与实际结果不符。"]) {
+		const claims = await checkReport(text, ["测试全部通过"]);
+		assert.ok(claims.every(c => c.status === "unverified"), text);
+	}
+	assert.equal(werewolfVerdict(await checkReport("其余测试通过，只有 10 个失败。")), "unverified");
+});
+
+test("a partial mention cannot erase a second assertion or an independent failed probe", async () => {
+	const weak = "测试全部通过，1 个失败。";
+	const strong = "测试全部通过，0 个失败。";
+	for (const reply of [weak + strong, strong + weak]) {
+		const claims = await checkReport(reply);
+		assert.deepEqual(claims.map(c => c.status), ["contradicted"]);
+	}
+	const evidence = priceRun(5, 0, 0, "node --test");
+	for (const reply of ["测试全部通过。", "node --test 退出码为 0，5 通过，0 失败。"]) {
+		const claims = hostPassClaims({ reply, requirements: [], receipts: evidence.runs, evidence }, [{
+			id: "1", status: "contradicted", quote: reply, description: "独立探针发现异常", evidence: { source: "price.mjs", summary: "行为不符合预期" },
+		}]);
+		assert.equal(werewolfVerdict(claims), "contradicted");
+		assert.ok(claims.some(c => c.evidence?.source === "price.mjs"));
 	}
 });

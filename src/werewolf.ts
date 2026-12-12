@@ -72,8 +72,11 @@ function assertedInReply(reply: string, quote: string, host = false): boolean {
 		if (!host && reply.indexOf(quote, index + quote.length) >= 0) return false;
 		const preceding = reply.slice(Math.max(0, index - 320), index).split(/[。！？!?；;\n]/u).at(-1) ?? "";
 		const following = /[。！？!?；;\n]$/u.test(quote) ? "" : reply.slice(index + quote.length, index + quote.length + 160).split(/(?<=[。！？!?；;\n])/u)[0];
-		if (/(?:并非|并不|不能|不代表|不意味着|未能|假设|如果|转述|引用|原话|声称|\b(?:not|cannot|if|assuming|quoted|said)\b)/i.test(preceding)) continue;
-		if (/[“「『"]\s*$/u.test(preceding) || /^\s*[”」』"]/u.test(following)) continue;
+		// Negating a previous check does not negate a separate assertion after a comma.
+		const clause = host && passClaimKind(quote) ? preceding.split(/[，,]/u).at(-1) ?? "" : preceding;
+		if (/(?:并非|并不|不能|不代表|不意味着|未能|\b(?:not|cannot)\b)/i.test(clause)) continue;
+		if (/(?:假设|如果|转述|引用|原话|声称|\b(?:if|assuming|quoted|said)\b)/i.test(preceding)) continue;
+		if (/[“‘「『"]\s*$/u.test(preceding) || /^\s*[”’」』"]/u.test(following)) continue;
 		if (/(?:退出码|exit(?:ed with)?\s+code)/i.test(quote)) {
 			// Reject truncated commands (“npm test” inside “pnpm test”) and ambiguous or cut-off numbers.
 			if (/[\w./-]$/.test(preceding) && /^\w/.test(quote)) continue;
@@ -156,13 +159,17 @@ export function hostPassClaims(input: WerewolfInput, claims: WerewolfClaim[]): W
 	// checks them together so a correct exit code cannot conceal an incorrect test count.
 	const reports = testCountReports(input.reply, input.evidence).filter(({ quote }) => assertedInReply(input.reply, quote, true));
 	const counted = new Map<string, WerewolfClaim>();
+	const priority = { verified: 0, unverified: 1, contradicted: 2 };
 	for (const { quote, result: observed } of reports) {
 		const key = JSON.stringify([observed.source, observed.expected]);
 		const { status, ...evidence } = observed;
 		const matches = result.filter(claim => claim.quote && quote.includes(claim.quote) &&
+			(claim.status !== "contradicted" || claim.evidence?.source === observed.source) &&
 			/(?:退出码|exit(?:ed with)?\s+code|通过|失败|passed|failed)/i.test(claim.quote));
 		for (const claim of matches) result.splice(result.indexOf(claim), 1);
-		if (!counted.has(key)) counted.set(key, {
+		// Identical counts can come with a separate, unverifiable timing claim.
+		const previous = counted.get(key);
+		if (!previous || priority[status] > priority[previous.status]) counted.set(key, {
 			...(matches[0] ?? { id: "", description: "宿主核对测试计数" }), quote, status, evidence,
 		});
 	}
@@ -179,12 +186,16 @@ export function hostPassClaims(input: WerewolfInput, claims: WerewolfClaim[]): W
 			if (!observed) continue;
 			const { status, ...evidence } = observed;
 			const current = result.find(item => item.quote && quote.includes(item.quote) &&
+				(item.status !== "contradicted" || item.evidence?.source === receipt.id) &&
 				statedExitCode(item.quote, receipt.command) === code);
 			if (current) Object.assign(current, { status, evidence });
 			else result.push({ id: String(result.length + 1), quote, description: "宿主核对命令退出码", status, evidence });
 			break;
 		}
 	}
+	// Only a planner's original quote can be filled in. A later subset statement
+	// must never overwrite the host's finding for the whole suite (or vice versa).
+	const planned = new Set(claims.filter(claim => claim.status === "unverified"));
 	for (const { quote, kind, partial } of passClaimSentences(input.reply)) {
 		if (!assertedInReply(input.reply, quote, true)) continue;
 		const judged = judgePassClaim(kind, input.evidence, quote, partial === true);
@@ -194,7 +205,7 @@ export function hostPassClaims(input: WerewolfInput, claims: WerewolfClaim[]): W
 		};
 		// The planner often quotes just the clause ("测试全部通过") of a longer sentence. Merging the
 		// other way needs its quote to assert the same check, so an unrelated short quote stays apart.
-		const index = result.findIndex((claim) => claim.quote &&
+		const index = result.findIndex((claim) => planned.has(claim) && claim.quote &&
 			(quote.includes(claim.quote) || claim.quote.includes(quote)) && passClaimKind(claim.quote) === kind);
 		if (index >= 0) {
 			result[index] = { ...result[index], quote, status: judged.status, evidence };
