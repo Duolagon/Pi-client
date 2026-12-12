@@ -69,3 +69,7 @@ test("tones and latest verdict", () => {
 	const last = verdict({ id: "v2" });
 	assert.equal(latestVerdict({ conversationId: "c1", wish: 0, verdicts: [verdict(), last], hasDiff: true })?.id, "v2");
 });
+
+test("sealing a wish removes its grade from the active wish", () => {
+	assert.equal(latestVerdict({ conversationId: "c1", wish: 1, verdicts: [verdict({ grade: "grail" })], hasDiff: false, readiness: "no-checkpoint" }), undefined);
+});

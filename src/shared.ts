@@ -589,7 +589,8 @@ export interface GrailState {
 	verdicts: GrailVerdict[];
 	/** Whether the current worktree differs from the wish's baseline. */
 	hasDiff: boolean;
-	readiness: "ready" | "not-git" | "no-checkpoint" | "clean" | "snapshot-error";
+	stale?: boolean;
+	readiness: "ready" | "needs-trust" | "not-git" | "no-checkpoint" | "clean" | "snapshot-error";
 	readinessReason?: string;
 }
 export type GrailEvent =

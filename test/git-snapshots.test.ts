@@ -537,3 +537,27 @@ test("a legacy task missing its first turn refuses incomplete cumulative review"
 		await cleanup();
 	}
 });
+
+test("an open wish retains its original checkpoint across conversations until sealed", async () => {
+	const { project, data, service, cleanup } = await fixture();
+	try {
+		const first = await service.begin(project, "wish");
+		await writeFile(join(project, "tracked.txt"), "first edit\n");
+		await service.finish(project, first.id, { userEntryId: "original" });
+		let active = true;
+		const reloaded = new GitSnapshots(data, undefined, async id => active && id === "wish" ? { since: 0, baselineId: first.id } : undefined);
+		for (let i = 0; i < 31; i++) {
+			const id = i % 2 ? "wish" : "other";
+			const cp = await reloaded.begin(project, id);
+			await reloaded.finish(project, cp.id, { userEntryId: String(i) });
+		}
+		assert.equal((await reloaded.list(project, "wish")).at(-1)?.id, first.id);
+		const hash = await reloaded.worktreeFingerprint(project, first.id, "wish");
+		await writeFile(join(project, "tracked.txt"), "new edit\n");
+		assert.notEqual(await reloaded.worktreeFingerprint(project, first.id, "wish"), hash);
+		active = false;
+		const next = await reloaded.begin(project, "other");
+		await reloaded.finish(project, next.id);
+		assert.equal((await reloaded.list(project)).some(item => item.id === first.id), false);
+	} finally { await cleanup(); }
+});

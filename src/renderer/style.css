@@ -4682,7 +4682,7 @@ button:disabled,
 		padding-inline: 0;
 	}
 	.cl-top-tools .cc-top-btn > span,
-	.cl-top-tools .cc-theme-pill > span {
+	.cl-top-tools .cc-theme-pill > span:not(.cc-theme-icon-spin) {
 		display: none;
 	}
 }
@@ -5642,3 +5642,7 @@ body.cc-resizing iframe {
 	margin-bottom: 8px;
 	width: fit-content;
 }
+
+.cc-grail-bar, .cc-grail-badges { flex-wrap: wrap; align-items: center; }
+.cc-grail-history { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cc-grail-history select { max-width: 100%; min-width: 0; color: inherit; background: var(--cl-surface); }

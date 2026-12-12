@@ -34,6 +34,7 @@ import {
 	annotateDiff,
 	buildBlindPrompt,
 	buildComparisonPrompt,
+	detectScripts,
 	gradeVerdict,
 	parseBlindSolution,
 	parseComparison,
@@ -293,6 +294,7 @@ interface GrailRecord {
 	version: 1;
 	/** Seal times; wish N starts after sealedAt[N - 1]. */
 	sealedAt: number[];
+	baselineId?: string;
 	verdicts: GrailVerdict[];
 }
 interface GrailRun {
@@ -733,7 +735,11 @@ export class DesktopService {
 			isUserBackgrounded: (id) => this.userBackgroundedTasks.has(id),
 			flushNotifications: (owner) => this.flushNotifications(owner, "auto"),
 		});
-		this.git = new GitSnapshots(join(options.dataDir, "checkpoints"), id => this.external.hasTask(id));
+		this.git = new GitSnapshots(join(options.dataDir, "checkpoints"), id => this.external.hasTask(id), async id => {
+			if (!this.store.conversations.some(item => item.id === id)) return;
+			const record = await this.readGrail(id);
+			return { since: record.sealedAt.at(-1) ?? 0, baselineId: this.grailBaseline(record) };
+		});
 		const runtimeDir =
 			options.runtimeDir ?? (options.entry ? dirname(dirname(dirname(options.entry))) : options.dataDir);
 		this.workflows = new WorkflowService({
@@ -5167,6 +5173,7 @@ export class DesktopService {
 			if (record?.version === 1 && Array.isArray(record.sealedAt) && Array.isArray(record.verdicts))
 				return {
 					version: 1,
+					baselineId: typeof record.baselineId === "string" ? record.baselineId : undefined,
 					sealedAt: record.sealedAt.filter((item): item is number => Number.isFinite(item)),
 					verdicts: record.verdicts.filter((item) => item && typeof item === "object" && typeof item.grade === "string"),
 				};
@@ -5194,6 +5201,21 @@ export class DesktopService {
 		return run;
 	}
 
+	private grailBaseline(record: GrailRecord): string | undefined {
+		return record.baselineId ?? record.verdicts.find(item => item.wish === record.sealedAt.length && item.evidence?.source?.checkpointId)?.evidence?.source.checkpointId;
+	}
+
+	private async rememberGrailBaseline(conversation: Conversation, checkpoint: GitCheckpoint): Promise<void> {
+		const record = await this.readGrail(conversation.id);
+		const since = record.sealedAt.at(-1) ?? 0;
+		if (this.grailBaseline(record) || checkpoint.createdAt < since) return;
+		const first = (await this.git.list(conversation.project, conversation.id))
+			.findLast(item => item.userEntryId && item.createdAt >= since);
+		if (first) await this.updateGrail(conversation.id, current => {
+			if (current.sealedAt.length === record.sealedAt.length && !this.grailBaseline(current)) current.baselineId = first.id;
+		});
+	}
+
 	/** The wish starts at the conversation start or the last seal; its diff starts at its first checkpoint. */
 	private async grailWish(conversation: Conversation, record: GrailRecord) {
 		const since = record.sealedAt.at(-1) ?? 0;
@@ -5202,12 +5224,27 @@ export class DesktopService {
 			const workspace = await this.workspace(conversation.id);
 			if (!workspace.isGit) return { wish, since, readiness: "not-git" as const, reason: "当前项目不在 Git 仓库中，无法比较需求开始前后的改动。" };
 			const checkpoints = await this.git.list(conversation.project, conversation.id);
-			const checkpoint = checkpoints.filter((item) => item.kind !== "discard-undo" && item.createdAt >= since).at(-1);
+			const baselineId = this.grailBaseline(record);
+			const checkpoint = checkpoints.findLast(item => item.userEntryId && item.createdAt >= since && (!baselineId || item.id === baselineId));
+			if (!checkpoint && baselineId) return { wish, since, readiness: "snapshot-error" as const, reason: "愿望基线已失效，无法完整鉴定。请封存并重新开始。" };
 			if (!checkpoint) return { wish, since, readiness: "no-checkpoint" as const, reason: "当前需求还没有 Git 检查点。请先在 Git 项目中运行一轮编码任务。" };
 			return { wish, since, readiness: "ready" as const, checkpoint };
 		} catch {
 			return { wish, since, readiness: "snapshot-error" as const, reason: "无法读取 Git 状态或检查点。请确认工作目录和检查点可访问。" };
 		}
+	}
+
+	private async grailTrustReason(project: string): Promise<string> {
+		const path = join(project, "package.json");
+		try {
+			const info = await lstat(path);
+			if (info.isFile() && info.size <= 1024 * 1024) {
+				const scripts = detectScripts(JSON.parse(await readFile(path, "utf8")));
+				if (scripts.some(item => item.name === "test"))
+					return `请先确认项目信任。拟在沙箱运行项目脚本 ${scripts.map(item => item.script).join("、")}，以鉴定快照为准。`;
+			}
+		} catch { /* A missing or unreadable manifest cannot be previewed. */ }
+		return "鉴定可能执行项目测试、类型检查和 lint，请先确认项目信任。";
 	}
 
 	async grailState(conversationId: string): Promise<GrailState> {
@@ -5218,11 +5255,18 @@ export class DesktopService {
 		const running = this.grailRuns.get(conversation.id);
 		let readiness: GrailState["readiness"] = scope.readiness;
 		let readinessReason = scope.reason;
+		let stale = false;
+		const last = record.verdicts.findLast(item => item.wish === scope.wish)?.evidence?.source;
 		if (scope.checkpoint && !running) {
 			try {
-				if (!await this.git.hasWorktreeChanges(conversation.project, scope.checkpoint.id, conversation.id)) {
+				const fingerprint = last ? await this.git.worktreeFingerprint(conversation.project, scope.checkpoint.id, conversation.id) : undefined;
+				stale = Boolean(last && last.selectedTree !== fingerprint);
+				if (last ? fingerprint === last.baselineTree : !await this.git.hasWorktreeChanges(conversation.project, scope.checkpoint.id, conversation.id)) {
 					readiness = "clean";
 					readinessReason = "当前代码与需求开始时的快照一致。";
+				} else if (!this.isProjectTrusted(conversation.project)) {
+					readiness = "needs-trust";
+					readinessReason = await this.grailTrustReason(conversation.project);
 				}
 			} catch {
 				readiness = "snapshot-error";
@@ -5235,13 +5279,14 @@ export class DesktopService {
 			running: running && { id: running.id, step: running.step, startedAt: running.startedAt },
 			verdicts: record.verdicts,
 			hasDiff: readiness === "ready",
+			stale,
 			readiness,
 			readinessReason,
 		};
 	}
 
 	/** Read the selected raw session branch. Compaction only affects the model's context. */
-	private async grailRequirements(conversation: Conversation, since: number, until: number, signal: AbortSignal): Promise<string[]> {
+	private async grailRequirements(conversation: Conversation, since: number, until: number, signal: AbortSignal, anchor?: string): Promise<string[]> {
 		const agent = this.runtimes.get(conversation.id)?.agent;
 		const history = agent
 			? await agent.request<SessionEntriesResult>({ type: "get_entries" }, signal)
@@ -5250,6 +5295,7 @@ export class DesktopService {
 		if (!history?.leafId) return [];
 		const entries = new Map(history.entries.map((entry) => [entry.id, entry]));
 		const requirements: string[] = [];
+		let firstId: string | undefined;
 		let id: string | null = history.leafId;
 		while (id) {
 			const entry = entries.get(id);
@@ -5259,10 +5305,12 @@ export class DesktopService {
 			if (entry.type !== "message" || entry.message.role !== "user") continue;
 			const { content, timestamp } = entry.message;
 			if (timestamp < since || timestamp > until) continue;
+			firstId = entry.id;
 			const text = typeof content === "string" ? visiblePromptText(content) : content
 				.flatMap((block) => block.type === "text" && !isDesktopWorkspaceContext(block.text) ? [block.text] : []).join("\n");
 			if (text.trim()) requirements.push(text);
 		}
+		if (!anchor || firstId !== anchor) throw new Error("当前分支与愿望起点不匹配，无法完整鉴定。请切回原分支或封存后重新开始。");
 		return requirements.reverse();
 	}
 
@@ -5278,8 +5326,12 @@ export class DesktopService {
 	sealGrailWish(conversationId: string): Promise<GrailState> {
 		return this.serialize(async () => {
 			const conversation = this.conversation(conversationId);
+			const runtime = this.runtimes.get(conversation.id);
+			if (runtime) this.assertRuntimeIdle(runtime);
+			if (runtime?.checkpointId || runtime?.checkpointStarting) throw new Error("请等待当前任务结束后再封存。");
 			await this.cancelGrail(conversation.id);
 			const wish = await this.updateGrail(conversation.id, (record) => {
+				delete record.baselineId;
 				record.sealedAt.push(Math.max(Date.now(), (record.sealedAt.at(-1) ?? 0) + 1));
 				return record.sealedAt.length;
 			});
@@ -5374,7 +5426,7 @@ export class DesktopService {
 		const { wish, since, checkpoint, reason } = await this.grailWish(conversation, record);
 		const runtime = this.runtimes.get(conversation.id);
 		const model = settings.grailModel ?? runtime?.state?.model ?? settings.defaultModel;
-		const requirement = checkpoint ? await this.grailRequirements(conversation, since, run.startedAt, signal) : [];
+		let requirement: string[] = [];
 		const steps: GrailStepResults = {};
 		let files: GrailVerdict["files"] = [];
 		let evidence: GrailVerdict["evidence"];
@@ -5398,11 +5450,17 @@ export class DesktopService {
 			return { ...finish(), grade: "unjudgeable", reasons: [reason] };
 		};
 		if (!checkpoint) return unjudgeable(reason ?? "当前需求没有 Git 检查点。");
+		try {
+			requirement = await this.grailRequirements(conversation, since, run.startedAt, signal, checkpoint.userEntryId);
+		} catch (error) {
+			signal.throwIfAborted();
+			return unjudgeable(error instanceof Error ? error.message : "无法确认愿望范围。");
+		}
 		if (!requirement.length) return unjudgeable("这个愿望里没有用户需求消息。");
 		if (requirement.reduce((size, message) => size + message.length, 0) > 200_000) return unjudgeable("需求原文过长，无法完整鉴定。请封存并用更小的需求范围重新鉴定。");
 		const workspace = join(scratch, "selected");
 		const objectiveRoot = join(scratch, "objective");
-		const trusted = this.store.projectTrust?.[this.trustProjectFor(conversation.project)] !== "untrusted";
+		const trusted = this.isProjectTrusted(conversation.project);
 		const diff = await this.git.diffToWorktree(conversation.project, checkpoint.id, {
 			selected: workspace, objective: trusted ? objectiveRoot : undefined,
 		}, signal);
@@ -5425,8 +5483,8 @@ export class DesktopService {
 		if (nonTextFile) return unjudgeable(`存在无法完整引用的非文本改动：${nonTextFile.path}。`);
 
 		step("objective");
-		if (!trusted)
-			steps.objective = skipObjectiveChecks("项目被标记为不信任，不执行项目脚本。");
+		if (!trusted || !this.isProjectTrusted(conversation.project))
+			steps.objective = skipObjectiveChecks("请先确认项目信任，未执行项目脚本。");
 		else if (diff.objective && "project" in diff.objective)
 			steps.objective = await this.grailObjective(diff.objective, objectiveRoot, scratch, deadline, signal);
 		else steps.objective = skipObjectiveChecks(diff.objective?.reason ?? "客观检查工作区不可用。");
@@ -5526,11 +5584,10 @@ export class DesktopService {
 				if (directory === objectiveRoot) break;
 			}
 			signal.throwIfAborted();
-			let sandboxProfile: string | undefined;
-			if (this.store.settings.sandbox && (await probeSeatbeltSupport()).supported) {
-				sandboxProfile = join(scratch, "grail.sb");
-				await writeFile(sandboxProfile, buildSeatbeltProfile(objectiveRoot, [], true), { mode: 0o600 });
-			}
+			if (!(await probeSeatbeltSupport()).supported)
+				return skipObjectiveChecks("系统沙箱不可用，未执行项目脚本。");
+			const sandboxProfile = join(scratch, "grail.sb");
+			await writeFile(sandboxProfile, buildSeatbeltProfile(objectiveRoot, [], true), { mode: 0o600 });
 			return await runObjectiveChecks({
 				project,
 				manifest,
@@ -7739,6 +7796,8 @@ export class DesktopService {
 				}
 				const conversation = this.conversation(runtime.conversationId);
 				sealedCheckpoint = await this.git.finish(conversation.project, checkpointId, { conversationId: conversation.id, userEntryId });
+				if (userEntryId) await this.rememberGrailBaseline(conversation, sealedCheckpoint).catch(error =>
+					this.diagnostic("warn", "grail.baseline.failed", conversation.id, String(error)));
 			}
 			await this.syncState(runtime).catch(() => {});
 			await this.saveSessionLeaf(runtime).catch(() => {});

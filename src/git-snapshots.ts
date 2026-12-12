@@ -84,7 +84,10 @@ export class GitSnapshots {
 
 	private readonly retainTask?: (id: string) => boolean;
 
-	constructor(dataDir: string, retainTask?: (id: string) => boolean) {
+	private readonly retainWish?: (id: string) => Promise<{ since: number; baselineId?: string } | undefined>;
+
+	constructor(dataDir: string, retainTask?: (id: string) => boolean, retainWish?: GitSnapshots["retainWish"]) {
+		this.retainWish = retainWish;
 		this.retainTask = retainTask;
 		this.dataDir = resolve(dataDir, "git-snapshots");
 	}
@@ -186,7 +189,21 @@ export class GitSnapshots {
 			if (!pair) endpoints.set(conversationId, { first: item, last: item });
 			else pair.first = item;
 		}
+		// One active baseline may outlive the rolling window. During migration keep the
+		// earliest anchored turn until the conversation has recorded its durable ID.
+		const retained = new Set<string>();
+		if (this.retainWish) {
+			const overflow = new Set(sealed.slice(maxManifestsPerProject).map(item => item.checkpoint.conversationId));
+			for (const id of overflow) {
+				const scope = await this.retainWish(id).catch(() => ({ since: 0, baselineId: undefined }));
+				if (!scope) continue;
+				const first = scope.baselineId ?? sealed.findLast(({ checkpoint: cp }) =>
+					cp.conversationId === id && cp.userEntryId && cp.createdAt >= scope.since)?.checkpoint.id;
+				if (first) retained.add(first);
+			}
+		}
 		const removable = sealed.slice(maxManifestsPerProject).filter(item => {
+			if (retained.has(item.checkpoint.id)) return false;
 			const pair = endpoints.get(item.checkpoint.conversationId);
 			return item !== pair?.first && item !== pair?.last;
 		});
@@ -276,6 +293,15 @@ export class GitSnapshots {
 			...(checkpoint.excludedFiles ? { excludedFiles: checkpoint.excludedFiles } : {}),
 			...(files.length < selected.length ? { truncated: true } : {}),
 		};
+	}
+
+	async worktreeFingerprint(project: string, id: string, conversationId: string): Promise<string> {
+		const root = await this.queryRoot(project);
+		return this.serialize(root, async () => {
+			const manifest = await this.load(root, id, conversationId);
+			const paths = await this.snapshotPaths(root, Object.keys(manifest.before));
+			return sourceFingerprint(await this.capturePaths(root, paths, undefined, false));
+		});
 	}
 
 	/** Check for an observable worktree change without saving blobs or computing a textual diff. */
@@ -670,13 +696,13 @@ export class GitSnapshots {
 		return paths;
 	}
 
-	private async capturePaths(project: string, paths: Set<string>, signal?: AbortSignal): Promise<Record<string, Entry>> {
+	private async capturePaths(project: string, paths: Set<string>, signal?: AbortSignal, persist = true): Promise<Record<string, Entry>> {
 		if (paths.size > maxEntries) throw new Error("快照路径超过 50000 项，请先配置 Git 忽略规则。");
 		const result: Record<string, Entry> = Object.create(null);
 		let size = 0;
 		for (const path of [...paths].sort()) {
 			signal?.throwIfAborted();
-			const entry = await this.inspect(project, path, true, maxSnapshotBytes - size, signal);
+			const entry = await this.inspect(project, path, persist, maxSnapshotBytes - size, signal);
 			if (entry.kind === "file" || entry.kind === "symlink") size += entry.size;
 			result[path] = entry;
 		}

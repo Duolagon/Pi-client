@@ -1710,10 +1710,15 @@ async function verifyClient() {
 	await review.waitFor({ state: "hidden" });
 	const externalEdit = join(project, "src/grail-review-readiness-fixture.txt");
 	await writeFile(externalEdit, "External editor change\n");
-	await until(() => review.isEnabled(), "quality review becomes available after an external edit");
+	await review.waitFor({ state: "visible" });
+	assert.equal(await review.isEnabled(), false, "an undecided project cannot execute review scripts");
+	assert.equal((await page.evaluate(id => window.pi.grail.state(id), (await snapshot()).active.id)).readiness, "needs-trust");
+	await page.locator(".cc-grail-bar").getByRole("button", { name: "项目信任" }).click();
+	await page.getByRole("dialog", { name: "项目配置与信任" }).getByRole("button", { name: "信任并加载" }).click();
+	await until(() => review.isEnabled(), "quality review becomes available after trust and an external edit");
 	await rm(externalEdit);
 	await review.waitFor({ state: "hidden" });
-	checks.push("quality review updates when external edits appear and return to the baseline");
+	checks.push("quality review requires explicit trust and updates when external edits appear and return to the baseline");
 
 	await newChat();
 	await submit("持久草稿会话");

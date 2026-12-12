@@ -64,6 +64,8 @@ export function GrailBadge({ verdict, wording, onOpen }: { verdict: GrailVerdict
 
 export function GrailReportDialog({
 	verdict,
+	history,
+	onSelect,
 	wording,
 	busy,
 	canRejudge,
@@ -73,6 +75,8 @@ export function GrailReportDialog({
 	close,
 }: {
 	verdict: GrailVerdict;
+	history: GrailVerdict[];
+	onSelect: (id: string) => void;
 	wording: GrailWording;
 	busy: boolean;
 	canRejudge: boolean;
@@ -88,6 +92,16 @@ export function GrailReportDialog({
 	return (
 		<Modal title={wording.report} close={close} wide>
 			<div className="simple-dialog cc-grail-report">
+				<label className="cc-grail-history">鉴定历史
+					<select value={verdict.id} onChange={event => onSelect(event.target.value)}>
+						{[...history].reverse().map(item => <option value={item.id} key={item.id}>
+							#{item.wish + 1} · {new Date(item.finishedAt).toLocaleString()} · {wording.grades[item.grade]} · {item.evidence?.source.selectedTree.slice(0, 8) ?? "无快照"}
+						</option>)}
+					</select>
+				</label>
+				{verdict.requirement.length > 0 && <AnimatedDetails summary="查看需求原文">
+					{verdict.requirement.map((text, index) => <pre key={index}>{text}</pre>)}
+				</AnimatedDetails>}
 				<div className="cc-grail-report-head">
 					<span className={`cc-grail-grade tone-${gradeTone(verdict.grade)}`}>{wording.grades[verdict.grade]}</span>
 					<small className="subtle-note">

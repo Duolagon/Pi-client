@@ -48,7 +48,7 @@ export function gradeTone(grade: GrailGrade): "gold" | "green" | "amber" | "red"
 }
 
 export function latestVerdict(state: GrailState | null | undefined): GrailVerdict | undefined {
-	return state?.verdicts.at(-1);
+	return state?.verdicts.findLast(item => item.wish === state.wish);
 }
 
 /** "上次：愿望达成；这次：圣杯显灵", or undefined for the first verdict of a wish. */

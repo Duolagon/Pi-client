@@ -627,7 +627,7 @@ function installHandlers() {
 		const project = service.grailWatchProject(conversationId);
 		if (project && window) {
 			grailWatchConversationId = conversationId;
-			watchGrailWorkspace(state.readiness === "ready" || state.readiness === "clean" ? project : undefined);
+			watchGrailWorkspace(state.readiness === "ready" || state.readiness === "clean" || state.readiness === "needs-trust" ? project : undefined);
 		}
 		return state;
 	});

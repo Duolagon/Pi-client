@@ -1360,7 +1360,7 @@ export function SettingsDialog({
 							</div>
 							<div className="cc-settings-grid-2">
 								<label className="field-label">
-									单次鉴定费用上限（美元）
+									单次鉴定预算（美元），按返回用量结算，最后一次请求可能超出预算
 									<input
 										type="number"
 										aria-label="单次鉴定费用上限"

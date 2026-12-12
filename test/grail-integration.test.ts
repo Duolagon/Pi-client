@@ -87,6 +87,7 @@ test("Grail judgement: grail, 愿望达成, failing test, cancel and seal, never
 	try {
 		const snapshot = await service.initialize();
 		assert.equal(snapshot.engineStatus, "ready", snapshot.engineError);
+		await service.setProjectTrust({ project: snapshot.active!.project, decision: "trusted" });
 		await service.saveSettings({ permission: "auto", theme: "light", grailModel: { provider: "grail-test", id: "grail-judge-1" }, grailMaxCost: 1, grailTimeoutSec: 120 });
 		const conversationId = snapshot.active!.id;
 		assert.equal((await service.grailState(conversationId)).hasDiff, false);
@@ -154,6 +155,7 @@ test("Grail judgement: grail, 愿望达成, failing test, cancel and seal, never
 		assert.ok(second.reasons.some((reason) => reason.includes("少写两行")));
 
 		await writeFile(join(fixture.project, "src", "add.mjs"), "export function add(a, b) {\n\treturn a - b;\n}\n");
+		assert.equal((await service.grailState(conversationId)).stale, true);
 		const third = await judge();
 		assert.equal(third.grade, "unfulfilled");
 		assert.equal(third.steps.objective?.status, "fail");
@@ -187,10 +189,15 @@ test("Grail judgement: grail, 愿望达成, failing test, cancel and seal, never
 		for (const name of await readdir(join(fixture.dataDir, "sessions"), { recursive: true }))
 			if (name.endsWith(".jsonl")) assert.doesNotMatch(await readFile(join(fixture.dataDir, "sessions", name), "utf8"), /圣杯|愿望/);
 
+		await service.setProjectTrust({ project: snapshot.active!.project, decision: "untrusted" });
+		const blocked = await judge();
+		assert.equal(blocked.grade, "unjudgeable");
+		assert.deepEqual(blocked.steps.objective?.runs, []);
+		assert.equal((await service.grailState(conversationId)).readiness, "needs-trust");
 		const sealed = await service.sealGrailWish(conversationId);
 		assert.equal(sealed.wish, 1);
 		assert.equal(sealed.hasDiff, false);
-		assert.equal(sealed.verdicts.length, before);
+		assert.equal(sealed.verdicts.length, before + 1);
 	} finally {
 		await service.close();
 		await fixture.cleanup();
@@ -202,6 +209,7 @@ test("nested Git project tests selected changes against frozen siblings and reje
 	try {
 		const snapshot = await service.initialize();
 		assert.equal(snapshot.engineStatus, "ready", snapshot.engineError);
+		await service.setProjectTrust({ project: snapshot.active!.project, decision: "trusted" });
 		await service.saveSettings({ permission: "auto", grailModel: { provider: "grail-test", id: "grail-judge-1" } });
 		const conversationId = snapshot.active!.id;
 		const started = Date.now();
@@ -210,6 +218,8 @@ test("nested Git project tests selected changes against frozen siblings and reje
 		const runtime = (service as unknown as { runtimes: Map<string, { agent: AgentProcess; checkpointId?: string }> }).runtimes.get(conversationId)!;
 		await waitFor(() => runtime.checkpointId === undefined || undefined, "checkpoint finished");
 		assert.equal((await service.grailState(conversationId)).readiness, "clean");
+		const git = (service as unknown as { git: GitSnapshots }).git;
+		const root = (await git.list(project, conversationId))[0].userEntryId!;
 		const command = runtime.agent.request.bind(runtime.agent);
 		// This is the native get_entries response after compaction plus a discarded sibling branch.
 		const message = (id: string, parentId: string | null, content: string) => ({
@@ -218,15 +228,14 @@ test("nested Git project tests selected changes against frozen siblings and reje
 		});
 		runtime.agent.request = <T>(input: Record<string, unknown>) => input.type === "get_entries"
 			? Promise.resolve({ leafId: "compact", entries: [
-				message("root", null, "Define add using both operands."),
-				message("other", "root", "Discarded: subtract both operands."),
-				message("selected", "root", "Preserve the sum for negative operands."),
+				message(root, null, "Define add using both operands."),
+				message("other", root, "Discarded: subtract both operands."),
+				message("selected", root, "Preserve the sum for negative operands."),
 				{ id: "compact", parentId: "selected", type: "compaction", firstKeptEntryId: "selected" },
 			] } as T)
 			: command<T>(input);
 		await writeFile(join(project, "src", "add.mjs"), "export function add(a, b) {\n\treturn a + b;\n}\n");
 		assert.equal((await service.grailState(conversationId)).readiness, "ready");
-		const git = (service as unknown as { git: GitSnapshots }).git;
 		const diff = git.diffToWorktree.bind(git);
 		git.diffToWorktree = async (...args) => {
 			const result = await diff(...args);
@@ -251,6 +260,15 @@ test("nested Git project tests selected changes against frozen siblings and reje
 		await access(blob("export function add(a, b) {\n\treturn a + b;\n}\n"));
 		await assert.rejects(access(blob("export const expected = 3;\n")), { code: "ENOENT" });
 		const calls = await readFile(log, "utf8");
+		const selected = runtime.agent.request;
+		runtime.agent.request = <T>(input: Record<string, unknown>) => input.type === "get_entries"
+			? Promise.resolve({ leafId: "sibling", entries: [message("sibling", null, "Different requirement")] } as T)
+			: command<T>(input);
+		const mismatch = await judge();
+		assert.equal(mismatch.grade, "unjudgeable");
+		assert.match(mismatch.reasons.join(), /分支/);
+		assert.deepEqual(mismatch.steps.objective?.runs, []);
+		runtime.agent.request = selected;
 		await writeFile(join(project, "z-data.txt"), "y".repeat(210_000));
 		const incomplete = await judge();
 		assert.equal(incomplete.grade, "unjudgeable");

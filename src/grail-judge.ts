@@ -136,12 +136,12 @@ function assertionKey(text: string): string {
 	return JSON.stringify(tokens);
 }
 
-const addedRules: { rule: string; pattern: RegExp; tests?: boolean }[] = [
+const addedRules: { rule: string; pattern: RegExp; review?: true }[] = [
 	{ rule: "新增 .skip / .only", pattern: /\b(?:describe|it|test|context|suite)\.(?:skip|only)\b|\b(?:xit|xdescribe|fit|fdescribe)\s*\(|\{\s*(?:skip|only)\s*:\s*true\b/ },
 	{ rule: "新增 @ts-ignore / @ts-expect-error", pattern: /@ts-(?:ignore|expect-error|nocheck)\b/ },
 	{ rule: "新增 as any", pattern: /\bas\s+any\b/ },
 	{ rule: "新增 eslint-disable", pattern: /eslint-disable/ },
-	{ rule: "留下 console.log", pattern: /\bconsole\.log\s*\(/ },
+	{ rule: "留下 console.log", review: true, pattern: /\bconsole\.log\s*\(/ },
 	{ rule: "留下 debugger", pattern: /(?:^|[;{}\s])debugger\s*(?:;|$)/ },
 	{ rule: "新增 TODO", pattern: /\b(?:TODO|FIXME|XXX)\b/ },
 ];
@@ -167,7 +167,7 @@ export function scanDistortions(lines: DiffLine[], deleted: ReadonlySet<string> 
 		if (item.side === "+") {
 			// Inline examples are often data, for instance a help string that shows console.log().
 			const code = item.text.replace(quotedLiteral, (literal) => literal.startsWith("`") && literal.includes("${") ? literal : " ");
-			for (const { rule, pattern } of addedRules) if (pattern.test(code)) hit(rule);
+			for (const { rule, pattern, review } of addedRules) if (pattern.test(code)) hit(rule, review);
 		} else if (testFile.test(item.file) && assertion.test(item.text)) {
 			const replacements = additions.get(item.file);
 			if (replacements?.keys.has(assertionKey(item.text))) continue;
@@ -525,6 +525,7 @@ export function buildComparisonPrompt(
 		'{"findings":[{"criterion":"requirement","pass":true,"note":"理由","citations":[{"file":"src/a.ts","side":"+","line":12}]}]}',
 		// Half the criteria are phrased as negatives ("无可删", "没有弄坏已有行为"), which invites a
 		// reviewer to write the boolean backwards while the note argues the opposite.
+		"每条 note 都要具体说明引用的改动怎样影响本项标准。不同项可以引用同一行，但不能复制套话或只写通过。对于日志，区分必要的用户输出和调试残留。",
 		"pass 的方向：pass=true 表示这条标准成立（例如 broken 的 true 意思是\"没有弄坏已有行为\"，removable 的 true 意思是\"没有可删的代码\"）。pass=false 只用于这条标准不成立。写完每条请对一遍：note 的结论和 pass 必须同向。",
 		"",
 		"用户要求：",
@@ -539,7 +540,7 @@ export function buildComparisonPrompt(
 		] : []),
 		...(reviewHits.length ? [
 			"",
-			"宿主发现以下改动会影响\"检查通过\"的含义（检查脚本、测试配置、快照或测试文件）。判断 broken 和 flawless 时必须逐条考虑，属于需求要求的合理改动才算通过：",
+			"以下改动需要结合用途判断（包括命令行输出和测试配置）。判断 broken 和 flawless 时必须逐条考虑，属于需求要求的合理改动才算通过：",
 			...reviewHits.slice(0, 40).map((hit) => `- ${hit.file}:${hit.side}${hit.line} ${hit.rule}：${hit.text}`),
 		] : []),
 		...(unchecked.length ? [
@@ -609,6 +610,17 @@ export function gradeVerdict(steps: GrailStepResults): { grade: GrailGrade; reas
 		if (!verdict) return [`${GRAIL_CRITERIA[key]}：评审没有给出带代码引用的结论。`];
 		return verdict.pass ? [] : failed(key);
 	});
+	// A one-line fix can justify multiple criteria, but a repeated assertion is not independent reasoning.
+	const explained = new Set<string>();
+	for (const item of comparison.findings) {
+		if (!item.pass) continue;
+		const reason = item.note.toLowerCase().replace(/[\s\p{P}\p{S}]/gu, "");
+		if (reason.length < 6 || explained.has(reason) || !item.citations.length) {
+			reasons.push("最高等级需要逐项说明代码依据，部分理由缺失、过短或重复。");
+			break;
+		}
+		explained.add(reason);
+	}
 	// "无可挑" needs test, type check and lint to pass; a check the project lacks was never proven.
 	const unchecked = (objective.checks ?? []).filter((check) => check.name !== "test" && check.status === "skipped");
 	if (unchecked.length) reasons.push(`无可挑：项目没有${unchecked.map((check) => check.name === "check" ? "类型检查" : "lint").join("、")}脚本，无法证明全部通过。`);

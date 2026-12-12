@@ -14,6 +14,18 @@ const options = {
 	tokensPerSecond: 4000,
 };
 const faux = fauxProvider(options);
+const rationale = {
+	requirement: "修改的返回值符合需求中指定的输出。",
+	broken: "函数签名和原有导出保持不变。",
+	cut: "直接修改产生错误结果的表达式。",
+	hardSpots: "结果只依赖输入，没有引入共享状态。",
+	edge: "保留原有的输入类型和边界处理路径。",
+	removable: "新增行只含必要的结果表达式。",
+	missing: "需求中的目标结果已覆盖且测试已执行。",
+	flawless: "没有临时分支，静态检查与测试均通过。",
+	beyond: "未扩大模块对外暴露的接口。",
+	lessCode: "单行表达式已经与盲解一样简洁。",
+};
 const criteria = ["requirement", "broken", "cut", "hardSpots", "edge", "removable", "missing", "flawless", "beyond", "lessCode"];
 
 function promptText(context) {
@@ -64,7 +76,7 @@ export default function grailProvider(pi) {
 					findings: criteria.map((criterion) => ({
 						criterion,
 						pass: !(mode === "granted" && criterion === "lessCode"),
-						note: criterion === "lessCode" && mode === "granted" ? "可以直接返回表达式，少写两行。" : "符合",
+						note: criterion === "lessCode" && mode === "granted" ? "可以直接返回表达式，少写两行。" : rationale[criterion],
 						citations,
 					})).concat([{ criterion: "edge", pass: false, note: "没有引用，应被丢弃", citations: [] }]),
 				}) + "\n```";

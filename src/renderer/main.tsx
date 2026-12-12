@@ -609,7 +609,11 @@ function Desktop({ api }: { api: DesktopAPI }) {
 				if (decision === "play") setGrailReveal(true);
 				else if (decision === "defer") pendingReveal.current = event.conversationId;
 				loadGrail(event.conversationId);
-			} else if (event.type === "grail_sealed" || event.type === "grail_workspace_changed") loadGrail(event.conversationId);
+			} else if (event.type === "grail_sealed" || event.type === "grail_workspace_changed") {
+				pendingReveal.current = undefined;
+				setGrailReveal(false);
+				loadGrail(event.conversationId);
+			}
 		});
 		const resume = () => {
 			if (!visible()) return;
@@ -953,6 +957,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		setTrustBusy(true);
 		try {
 			app.apply(await api.setProjectTrust({ project: snapshot.trust.project, decision }));
+			loadGrail(activeConversationRef.current);
 			setFlash(decision === "trusted" ? "项目配置已加载" : "项目配置保持禁用");
 			setTrustOpen(false);
 		} catch (error) {
@@ -1317,6 +1322,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 				app.setNotice("重新开始鉴定。");
 				startGrail();
 			}
+			else if (grail?.readiness === "needs-trust") setTrustOpen(true);
 			else if (grail?.readiness === "not-git" || grail?.readiness === "no-checkpoint") app.setNotice(grail.readinessReason ?? "当前需求暂时无法鉴定。");
 			else startGrail();
 		}
@@ -1749,7 +1755,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const showGrailStatus = Boolean(
 		snapshot.active &&
 			grail?.conversationId === snapshot.active.id &&
-			(grail.hasDiff || grail.running || grail.verdicts.length > 0),
+			(grail.hasDiff || grail.running || grail.verdicts.length > 0 || grail.readiness === "needs-trust" || grail.readiness === "snapshot-error"),
 	);
 	const showPlanApproval = inPlanMode && !running && !changing;
 	const planReady = Boolean(planState && planDraft.trim() &&
@@ -1960,8 +1966,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		snapshot.active?.goal?.active && `目标 ${snapshot.active.goal.turnsUsed}/${snapshot.active.goal.maxTurns} 轮`,
 	].filter(Boolean).join(" · ");
 	const latestGrailVerdict = latestVerdict(grail);
-	// The latest 圣杯显灵 keeps a persistent gold badge even after later verdicts.
-	const grailBest = grail?.verdicts.filter((verdict) => verdict.grade === "grail").at(-1);
+	const historicalGrail = grail?.verdicts.at(-1);
 	const grailReportVerdict = grailReportId ? grail?.verdicts.find((verdict) => verdict.id === grailReportId) : undefined;
 	const servant = isGrail ? getServantInfo(snapshot.state?.model?.id) : null;
 	const inspectorOpen = Boolean(pane || previewUrl);
@@ -3563,6 +3568,10 @@ function Desktop({ api }: { api: DesktopAPI }) {
 										{grailText.start}
 									</button>
 								)}
+								{!grail?.running && grail?.readiness === "needs-trust" && snapshot.trust &&
+									<button type="button" className="cc-mini-btn" onClick={() => setTrustOpen(true)}>项目信任</button>}
+								{!grail?.running && grail?.readiness === "snapshot-error" && !blocked &&
+									<button type="button" className="cc-mini-btn" onClick={sealGrail}>{grailText.seal}</button>}
 								{!grail?.running && !blocked && grail?.hasDiff && !grail.readinessReason && <small className="subtle-note">可选 · 可能产生模型费用</small>}
 								{!grail?.running && !blocked && grail?.readinessReason && <small className="subtle-note">{grail.readinessReason}</small>}
 								{grail?.running && (
@@ -3571,12 +3580,14 @@ function Desktop({ api }: { api: DesktopAPI }) {
 									</button>
 								)}
 								<span className="cc-grail-badges">
-									{latestGrailVerdict && latestGrailVerdict.grade === "grail" ? null : grailBest && (
-										<GrailBadge verdict={grailBest} wording={grailText} onOpen={() => setGrailReportId(grailBest.id)} />
-									)}
-									{latestGrailVerdict && (
+									{latestGrailVerdict && !grail?.stale && <>
+										<small>上次鉴定</small>
 										<GrailBadge verdict={latestGrailVerdict} wording={grailText} onOpen={() => setGrailReportId(latestGrailVerdict.id)} />
-									)}
+									</>}
+									{grail?.stale && <small>代码已更新，建议复评</small>}
+									{historicalGrail && <button type="button" className="cc-mini-btn" onClick={() => setGrailReportId(historicalGrail.id)}>
+										{isGrail ? "愿望簿" : "鉴定历史"} · {grail?.verdicts.length}
+									</button>}
 								</span>
 							</div>
 						)}
@@ -4282,10 +4293,12 @@ function Desktop({ api }: { api: DesktopAPI }) {
 			{grailReportVerdict && grail && (
 				<GrailReportDialog
 					verdict={grailReportVerdict}
+					history={grail.verdicts}
+					onSelect={setGrailReportId}
 					wording={grailText}
 					busy={Boolean(grail.running)}
 					canRejudge={grailReportVerdict.wish === grail.wish && grail.hasDiff && !blocked}
-					canSeal={grailReportVerdict.wish === grail.wish}
+					canSeal={grailReportVerdict.wish === grail.wish && !blocked}
 					onRejudge={startGrail}
 					onSeal={sealGrail}
 					close={() => setGrailReportId(null)}

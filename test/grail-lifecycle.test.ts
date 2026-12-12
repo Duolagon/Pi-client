@@ -168,10 +168,13 @@ for await (const line of createInterface({ input: process.stdin })) {
 	entered = Promise.withResolvers<void>();
 	internals.store.settings.grailTimeoutSec = 0.5;
 	const terminal = Promise.withResolvers<GrailEvent>();
-	const unsubscribe = service.subscribeGrail((event) => terminal.resolve(event));
+	const unsubscribe = service.subscribeGrail((event) => {
+		if (event.type !== "grail_progress") terminal.resolve(event);
+	});
 	t.after(unsubscribe);
 	const second = await service.startGrail(id);
 	await entered.promise;
+	assert.ok(events.some(event => event.type === "grail_progress" && event.id === second.id && event.step === "diff"));
 	assert.deepEqual(await terminal.promise, { type: "grail_failed", conversationId: id, id: second.id, error: "鉴定超时。", cancelled: false });
 	assert.equal(await transport.request({ type: "get_state" }), "alive");
 	assert.ok(await interactive.request({ type: "get_state" }));

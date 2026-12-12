@@ -330,3 +330,14 @@ test("pytest summaries need the timing suffix", () => {
 	assert.deepEqual(parseTestSummary("===== 3 passed, 1 failed in 0.12s ====="), { total: 4, passed: 3, failed: 1, skipped: 0 });
 	assert.equal(parseTestSummary("====== skipped section ======"), undefined);
 });
+
+test("gold requires distinct reasoning, while CLI output calls for context", () => {
+	for (const note of ["", "符合", "这个实现符合要求，没有任何问题。"]) {
+		const review = comparison();
+		for (const item of review.findings) item.note = note;
+		assert.equal(gradeVerdict({ ...passing, comparison: review }).grade, "granted");
+	}
+	const hits = scanDistortions(parseDiffLines([diff("bin/cli.ts", "@@ -0,0 +1 @@\n+console.log(result);\n")]));
+	assert.equal(hits[0].review, true);
+	assert.equal(gradeVerdict({ ...passing, distortion: { hits } }).grade, "grail");
+});
