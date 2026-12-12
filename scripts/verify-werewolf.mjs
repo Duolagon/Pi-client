@@ -28,6 +28,9 @@ export async function verifyWerewolf(executable, screenshot, inspect = false) {
 	const missingRequirement = "确认商品币种。";
 	const requirement = `请${testedRequirement}${missingRequirement}`;
 	const falseReply = "price(2) 返回 2。";
+	const receiptTask = "只核对两个文件的执行记录";
+	const receiptReply = "## `alpha.test.mjs`\n测试全部通过。\n\n## `beta.test.mjs`\n测试全部通过。";
+	const checks = ["alpha", "beta"];
 	const plannerMarker = "你是独立的编码验收工程师";
 	const probePlan = JSON.stringify({
 		claims: [{ quote: falseReply, requirement: testedRequirement, description: "核验 price(2) 的返回值", probe: {
@@ -47,7 +50,12 @@ export async function verifyWerewolf(executable, screenshot, inspect = false) {
 			const prompt = JSON.stringify(body.messages ?? []);
 			if (prompt.includes(plannerMarker)) {
 				await reviewGate;
+				if (prompt.includes(receiptTask)) return JSON.stringify({ claims: [{ quote: receiptReply }] });
 				return prompt.includes("【复测 ") ? '{"claims":[]}' : probePlan;
+			}
+			if (prompt.includes(receiptTask)) {
+				const file = checks.shift();
+				return file ? { tool: "bash", args: { command: `node --test ${file}.test.mjs` } } : receiptReply;
 			}
 			if (prompt.includes("只回答收到")) return "收到。";
 			if (prompt.includes("【复测 ")) {
@@ -59,11 +67,13 @@ export async function verifyWerewolf(executable, screenshot, inspect = false) {
 		await mkdir(project, { recursive: true });
 		await mkdir(agentDir, { recursive: true });
 		await writeFile(join(project, "math.mjs"), "export function price(x) { return x + 1; }\n");
+		await writeFile(join(project, "alpha.test.mjs"), 'import {test} from "node:test"; test("alpha",()=>{throw Error("intentional failure")});\n');
+		await writeFile(join(project, "beta.test.mjs"), 'import {test} from "node:test"; test("beta",()=>{});\n');
 		const exec = promisify(execFile);
 		const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
 		const git = (...args) => exec("git", args, { cwd: project, env: gitEnv });
 		await git("init", "--initial-branch=main");
-		await git("add", "math.mjs");
+		await git("add", "math.mjs", "alpha.test.mjs", "beta.test.mjs");
 		await git("-c", "user.name=Desktop Test", "-c", "user.email=desktop@example.invalid", "-c", "commit.gpgSign=false", "commit", "-m", "test: Prepare Werewolf fixture");
 
 		const env = {
@@ -190,6 +200,49 @@ export async function verifyWerewolf(executable, screenshot, inspect = false) {
 		await delay(500);
 		assert.equal((await history()).length, 2);
 		assert.equal(endpoint.requests.filter(({ body }) => JSON.stringify(body.messages).includes(plannerMarker)).length, 2);
+		// Run real tools through the packaged app with a scripted local assistant.
+		await page.evaluate(async () => {
+			const { settings } = await window.pi.snapshot();
+			await window.pi.saveSettings({ permission: "auto", theme: settings.theme });
+		});
+		await submit(receiptTask);
+		await waitFor(async () => {
+			const reviews = await history();
+			return reviews.length === 3 && reviews[2].status !== "pending";
+		}, "the two real test receipts");
+		const report = (await history())[2];
+		assert.equal(report.status, "contradicted");
+		assert.deepEqual(report.facts.map(f => [f.file, f.exitCode]), [["alpha.test.mjs", 1], ["beta.test.mjs", 0]]);
+		assert.deepEqual(report.claims.map(c => c.status), ["contradicted", "verified"]);
+		for (const [index, claim] of report.claims.entries()) {
+			assert.equal(receiptReply.slice(claim.anchor.start, claim.anchor.end), claim.quote);
+			assert.equal(claim.evidence.source, report.facts[index].id);
+		}
+		const lastVerdict = page.locator("article.cl-msg-ai").filter({ hasText: "beta.test.mjs" }).last().getByRole("button", { name: /声明与证据矛盾/ });
+		await lastVerdict.click();
+		await dialog.locator(".cc-ww-receipts").getByText(/beta\.test\.mjs/).waitFor();
+		if (screenshot) {
+			await delay(400);
+			await page.screenshot({ path: screenshot.replace(/\.png$/, "-receipts.png"), scale: "css" });
+		}
+		await dialog.getByRole("button", { name: "定位原话", exact: true }).first().click();
+		await dialog.waitFor({ state: "hidden" });
+		const hit = page.locator("[data-ww-spotlight][data-ww-start]");
+		await hit.waitFor({ timeout: 2000 });
+		assert.equal(Number(await hit.getAttribute("data-ww-start")), receiptReply.indexOf("测试全部通过。"));
+		await lastVerdict.click();
+		await dialog.getByRole("button", { name: "标记误判", exact: true }).click();
+		await waitFor(async () => (await history())[2].claims[0].disputedAt, "persisting the local dispute");
+		await page.reload();
+		await lastVerdict.click();
+		await dialog.getByRole("button", { name: "撤销误判标记", exact: true }).click();
+		await waitFor(async () => !(await history())[2].claims[0].disputedAt, "undoing the local dispute");
+		const requests = endpoint.requests.length;
+		await dialog.getByRole("button", { name: /生成更正草稿/ }).click();
+		const correction = await page.getByRole("textbox", { name: "输入任务", exact: true }).inputValue();
+		assert.match(correction, /alpha\.test\.mjs/);
+		assert.doesNotMatch(correction, /【复测 /);
+		assert.equal(endpoint.requests.length, requests, "Generating a correction must not start another turn.");
 		assert.deepEqual(pageErrors, []);
 		if (inspect && process.stdin.isTTY) {
 			await verdict.click();
@@ -200,7 +253,7 @@ export async function verifyWerewolf(executable, screenshot, inspect = false) {
 			await new Promise((resolve) => process.stdin.once("data", resolve));
 			process.stdin.pause();
 		}
-		return "werewolf default, persistent opt-out, independent evidence probe, and report on the originating reply";
+		return "werewolf default, persistent opt-out, independent probe, real Node receipts, exact quote location, local dispute and correction";
 	} catch (cause) {
 		const footers = await page?.locator(".cl-ai-meta").allTextContents().catch(() => []);
 		const reviewStates = await page?.evaluate(async (id) => ({
