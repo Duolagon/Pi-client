@@ -255,6 +255,43 @@ test("comparison parsing drops conclusions without a citation of a changed line"
 	assert.equal(parseComparison("nonsense", lines).status, "unavailable");
 });
 
+test("review parsing selects one complete stage document without trusting examples or nested JSON", () => {
+	const lines = parseDiffLines([diff("a.ts", "@@ -1 +1 @@\n-old\n+new\n")]);
+	const note = '转义的引号 " 和括号 } [ 不会切断回复';
+	const finding = { criterion: "broken", pass: false, note, citations: [{ file: "a.ts", side: "+", line: 1 }] };
+	const payload = JSON.stringify({ findings: [finding] });
+	const fenced = (text: string) => "\x60\x60\x60json\n" + text + "\n\x60\x60\x60";
+	assert.deepEqual(parseComparison(fenced('{"meta":"progress"}') + "\n" + fenced(payload), lines).findings, [finding]);
+	assert.deepEqual(parseComparison("说明 " + payload + "\n结束", lines).findings, [finding]);
+	assert.match(parseComparison(payload + "\n" + payload, lines).reason!, /多个/);
+	for (const invalid of ["[" + payload + "]", '{"example":' + payload + "}", '{"outer":' + payload, '{"findings":' + payload])
+		assert.equal(parseComparison(invalid, lines).status, "unavailable");
+	const solution = { rootCause: "r", cutPoint: "c", files: ["a.ts"], sizeEstimate: "1", hardSpots: [], tests: ["verify"] };
+	assert.deepEqual(parseBlindSolution('{}\n' + fenced(JSON.stringify(solution))), { status: "ok", solution });
+	assert.equal(parseBlindSolution(JSON.stringify({ ...solution, tests: [false] })).status, "unavailable");
+});
+
+test("invalid reviewer replies report the failure stage without quoting the response or fabricating findings", () => {
+	const malformed = '{"findings":[{"secret":"PRIVATE_GRAIL_PAYLOAD"}';
+	for (const [reply, expected] of [
+		["   ", /正文/],
+		[malformed, /JSON/],
+		['{"metadata":1}', /缺少.*findings/],
+		['{"findings":"oops"}', /数组/],
+		['{"findings":[]}', /为空/],
+		['{"findings":[{"criterion":"broken","pass":true,"citations":[]}]}', /引用/],
+	] as const) {
+		const result = parseComparison(reply, []);
+		assert.equal(result.status, "unavailable");
+		assert.match(result.reason!, expected);
+		assert.doesNotMatch(result.reason!, /PRIVATE_GRAIL_PAYLOAD/);
+		assert.deepEqual(result.findings, []);
+	}
+	assert.match(parseBlindSolution(" ").reason!, /正文/);
+	assert.match(parseBlindSolution("not json").reason!, /JSON/);
+	assert.match(parseBlindSolution('{"rootCause":"why"}').reason!, /切入点|cutPoint/);
+});
+
 function comparison(overrides: Partial<Record<GrailCriterion, boolean>> = {}, omit: GrailCriterion[] = []): GrailComparisonResult {
 	const findings = (Object.keys(GRAIL_CRITERIA) as GrailCriterion[])
 		.filter((criterion) => !omit.includes(criterion))

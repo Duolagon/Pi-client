@@ -5405,6 +5405,9 @@ export class DesktopService {
 		return { version: 1, sealedAt: [], verdicts: [] };
 	}
 
+	// Only track outstanding polls. Git checks can outlive a report publication or a seal.
+	private grailReads?: Set<{ conversationId: string; invalidated: boolean }>;
+
 	private updateGrail<T>(conversationId: string, change: (record: GrailRecord, ledger: ReviewLedger) => T, beforePublish?: () => void): Promise<T> {
 		const run = (this.grailWrites.get(conversationId) ?? Promise.resolve()).then(async () => {
 			const record = await this.readGrail(conversationId);
@@ -5416,6 +5419,9 @@ export class DesktopService {
 			record.archivedUsage = ledger.archive(record.verdicts);
 			await mkdir(join(this.options.dataDir, "grail"), { recursive: true, mode: 0o700 });
 			await this.atomicJson(this.grailFile(conversationId), record, beforePublish);
+			for (const poll of this.grailReads ?? []) {
+				if (poll.conversationId === conversationId) poll.invalidated = true;
+			}
 			return result;
 		});
 		const done = run.then(() => {}, () => {});
@@ -5473,11 +5479,31 @@ export class DesktopService {
 	}
 
 	async grailState(conversationId: string): Promise<GrailState> {
-		await this.operation;
-		const conversation = this.conversation(conversationId);
+		const poll = { conversationId, invalidated: false };
+		const reads = this.grailReads ??= new Set();
+		reads.add(poll);
+		try {
+			for (;;) {
+				await this.operation;
+				const running = this.grailRuns.get(conversationId);
+				if (running?.committing) {
+					await running.finished;
+					continue;
+				}
+				poll.invalidated = false;
+				const state = await this.readGrailState(this.conversation(conversationId), running);
+				// A terminal state must describe the same run and disk revision as the report.
+				// Only retry the local read. Never restart a judge or hold up publication.
+				if (!poll.invalidated && this.grailRuns.get(conversationId) === running && !running?.committing) return state;
+			}
+		} finally {
+			reads.delete(poll);
+		}
+	}
+
+	private async readGrailState(conversation: Conversation, running: GrailRun | undefined): Promise<GrailState> {
 		const record = await this.readGrail(conversation.id);
 		const scope = await this.grailWish(conversation, record);
-		const running = this.grailRuns.get(conversation.id);
 		let readiness: GrailState["readiness"] = scope.readiness;
 		let readinessReason = scope.reason;
 		let stale = false;
@@ -5748,8 +5774,7 @@ export class DesktopService {
 			await this.git.materializeBefore(conversation.project, checkpoint.id, before, signal);
 			signal.throwIfAborted();
 			run.releaseCost = await this.reserveReviewCost(conversation.id, budget);
-			const output = await this.grailModelRun(before, model, buildBlindPrompt(requirement), budget, deadline, signal, conversation.id);
-			steps.blind = parseBlindSolution(output);
+			steps.blind = await this.grailStage(conversation.id, run, before, model, buildBlindPrompt(requirement), parseBlindSolution);
 		} catch (error) {
 			if (signal.aborted) throw error;
 			steps.blind = { status: "unavailable", reason: error instanceof Error ? error.message : String(error) };
@@ -5763,7 +5788,7 @@ export class DesktopService {
 			await budget.refresh?.();
 			const prompt = buildComparisonPrompt(requirement, steps.blind.solution!, annotated.text, steps.objective,
 				steps.distortion.hits.filter((hit) => hit.review));
-			steps.comparison = parseComparison(await this.grailModelRun(workspace, model, prompt, budget, deadline, signal, conversation.id), lines);
+			steps.comparison = await this.grailStage(conversation.id, run, workspace, model, prompt, output => parseComparison(output, lines));
 		} catch (error) {
 			if (signal.aborted) throw error;
 			steps.comparison = { status: "unavailable", reason: error instanceof Error ? error.message : String(error), findings: [], dropped: 0 };
@@ -5846,6 +5871,25 @@ export class DesktopService {
 		}
 	}
 
+	/** Validate one billed stage locally. A normal provider stop alone is not a successful judgement. */
+	private async grailStage<T extends { status: "ok" | "unavailable" }>(
+		conversationId: string, run: GrailRun, cwd: string, model: { provider: string; id: string },
+		prompt: string, parse: (output: string) => T,
+	): Promise<T> {
+		const signal = run.controller.signal;
+		const traceId = this.options.tracing ? randomUUID() : "";
+		let outcome: "success" | "error" = "error";
+		try {
+			const output = await this.grailModelRun(cwd, model, prompt, run.budget, run.deadline, signal, conversationId, "grail", traceId);
+			signal.throwIfAborted();
+			const result = parse(output);
+			if (result.status === "ok") outcome = "success";
+			return result;
+		} finally {
+			if (traceId) this.options.tracing?.finishRun(traceId, signal.reason?.name === "AbortError" ? "aborted" : signal.aborted ? "error" : outcome);
+		}
+	}
+
 	/** One reviewer run outside the conversation, like /btw; the blind solve may only read the repository. */
 	private async grailModelRun(
 		cwd: string,
@@ -5856,6 +5900,7 @@ export class DesktopService {
 		signal: AbortSignal,
 		conversationId: string,
 		purpose: "grail" | "werewolf" = "grail",
+		traceId = "",
 	): Promise<string> {
 		const assertCanReview = () => {
 			signal.throwIfAborted();
@@ -5863,7 +5908,6 @@ export class DesktopService {
 			if (budget.spent >= budget.max) throw new Error(`鉴定费用额度已用完（上限 $${budget.max}）。`);
 		};
 		assertCanReview();
-		const traceId = purpose === "grail" && this.options.tracing ? randomUUID() : "";
 		const env: NodeJS.ProcessEnv = {
 			...process.env,
 			...this.options.env,
@@ -5885,7 +5929,6 @@ export class DesktopService {
 		const runtimeDir = this.options.runtimeDir ?? dirname(dirname(dirname(this.options.entry!)));
 		let agent: AgentProcess | undefined;
 		let onAbort: (() => void) | undefined;
-		let outcome: "success" | "error" = "error";
 		const controls = await mkdtemp(join(tmpdir(), "pi-grail-controls-"));
 		try {
 			env.PI_DESKTOP_CONNECTIONS = JSON.stringify(await this.connectionEnvironment(false, join(controls, "keys")));
@@ -5979,12 +6022,11 @@ export class DesktopService {
 			if (last?.stopReason === "length") throw new Error("评审回复达到输出上限，无法使用不完整的结果。");
 			if (!last || last.stopReason !== "stop")
 				throw new Error(last?.errorMessage ?? preflightNotice ?? "评审模型没有返回有效回复。");
-			outcome = "success";
-			return last.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
+			// A provider may split a JSON string into several visible text blocks.
+			return last.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join(purpose === "grail" ? "" : "\n");
 		} finally {
 			if (onAbort) signal.removeEventListener("abort", onAbort);
 			await agent?.stop();
-			if (traceId) this.options.tracing?.finishRun(traceId, signal.reason?.name === "AbortError" ? "aborted" : signal.aborted ? "error" : outcome);
 			await rm(controls, { recursive: true, force: true });
 		}
 	}

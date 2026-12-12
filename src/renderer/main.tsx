@@ -67,6 +67,7 @@ import type {
 import type { CodingTier, GrailState } from "../shared.ts";
 import { GrailBadge, GrailReportDialog, GrailReveal } from "./GrailReport.tsx";
 import { grailWording, latestVerdict, revealDecision } from "./grail-view.ts";
+import { applyGrailEvent } from "./grail-state.ts";
 import { IconButton, Modal, PiMark, menuKeyNav } from "../prototype/ui.tsx";
 import { useDesktop } from "./useDesktop.ts";
 import { TranscriptView, type TodoItem } from "./TranscriptView.tsx";
@@ -580,14 +581,17 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		});
 	};
 	const grailRefresh = useRef(0);
+	const grailActions = useRef(new Set<string>());
+	const loadedGrail = useRef(grail?.conversationId);
+	loadedGrail.current = grail?.conversationId;
 	const loadGrail = useCallback(
 		(id: string | undefined) => {
 			const refresh = ++grailRefresh.current;
 			if (!id) return setGrail(null);
-			void api.grail
+			return api.grail
 				.state(id)
 				.then((state) => {
-					if (activeConversationRef.current === id && grailRefresh.current === refresh) setGrail(state);
+					if (state.conversationId === id && activeConversationRef.current === id && grailRefresh.current === refresh) setGrail(state);
 				})
 				.catch(() => {});
 		},
@@ -610,14 +614,19 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 		const off = api.grail.onEvent((event) => {
 			if (event.conversationId !== activeConversationRef.current) return;
-			if (event.type === "grail_progress")
-				setGrail((prev) => prev && { ...prev, running: { id: event.id, step: event.step, startedAt: prev.running?.id === event.id ? prev.running.startedAt : Date.now() } });
-			else if (event.type === "grail_failed") {
-				setGrail((prev) => (prev && prev.running?.id === event.id ? { ...prev, running: undefined } : prev));
-					if (!event.cancelled) app.fail(new Error(`鉴定失败：${event.error}`));
-					loadGrail(event.conversationId);
+			// A poll started before this event cannot overwrite it, even if IPC finishes later.
+			grailRefresh.current++;
+			const now = Date.now();
+			setGrail(prev => applyGrailEvent(prev, event, now));
+			pendingReveal.current = undefined;
+			if (event.type === "grail_progress") {
+				if (event.step === "diff") setGrailReveal(false);
+				if (loadedGrail.current !== event.conversationId) loadGrail(event.conversationId);
+				return;
+			}
+			if (event.type === "grail_failed") {
+				if (!event.cancelled) app.fail(new Error(`鉴定失败：${event.error}`));
 			} else if (event.type === "grail_verdict") {
-				setGrail((prev) => prev && { ...prev, running: undefined, verdicts: [...prev.verdicts, event.verdict] });
 				const decision = revealDecision({
 					grade: event.verdict.grade,
 					verdictConversation: event.conversationId,
@@ -627,12 +636,10 @@ function Desktop({ api }: { api: DesktopAPI }) {
 				});
 				if (decision === "play") setGrailReveal(true);
 				else if (decision === "defer") pendingReveal.current = event.conversationId;
-				loadGrail(event.conversationId);
 			} else if (event.type === "grail_sealed" || event.type === "grail_workspace_changed") {
-				pendingReveal.current = undefined;
 				setGrailReveal(false);
-				loadGrail(event.conversationId);
 			}
+			loadGrail(event.conversationId);
 		});
 		const resume = () => {
 			if (!visible()) return;
@@ -655,14 +662,16 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	}, [grailReveal]);
 	const startGrail = () => {
 		const id = activeConversationRef.current;
-		if (!id) return;
+		if (!id || grailActions.current.has(id)) return;
+		grailActions.current.add(id);
 		setGrailReportId(null);
 		void api.grail
 			.start(id)
 			.then(() => {
-				if (activeConversationRef.current === id) loadGrail(id);
+				if (activeConversationRef.current === id) return loadGrail(id);
 			})
-			.catch(app.fail);
+			.catch(app.fail)
+			.finally(() => grailActions.current.delete(id));
 	};
 	const cancelGrail = () => {
 		const id = activeConversationRef.current;
@@ -670,15 +679,19 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	};
 	const sealGrail = () => {
 		const id = activeConversationRef.current;
-		if (!id) return;
+		if (!id || grailActions.current.has(id)) return;
+		grailActions.current.add(id);
+		const refresh = ++grailRefresh.current;
 		void api.grail
 			.seal(id)
 			.then((state) => {
-				setGrail(state);
+				if (state.conversationId !== id || activeConversationRef.current !== id) return;
+				if (refresh === grailRefresh.current) setGrail(state);
 				setGrailReportId(null);
 				app.setNotice("已封存，之后的改动算作下一个需求。");
 			})
-			.catch(app.fail);
+			.catch(app.fail)
+			.finally(() => grailActions.current.delete(id));
 	};
 	useEffect(() => {
 		let active = true;
@@ -1997,9 +2010,9 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		werewolf: activeReview?.spentUsd ?? 0,
 		pending: Boolean(activeGrail?.running || activeReview?.reviews.some(item => item.status === "pending")),
 	};
-	const latestGrailVerdict = latestVerdict(grail);
-	const historicalGrail = grail?.verdicts.at(-1);
-	const grailReportVerdict = grailReportId ? grail?.verdicts.find((verdict) => verdict.id === grailReportId) : undefined;
+	const latestGrailVerdict = latestVerdict(activeGrail);
+	const historicalGrail = activeGrail?.verdicts.at(-1);
+	const grailReportVerdict = grailReportId ? activeGrail?.verdicts.find((verdict) => verdict.id === grailReportId) : undefined;
 	const servant = isGrail ? getServantInfo(snapshot.state?.model?.id) : null;
 	const inspectorOpen = Boolean(pane || previewUrl);
 	const reviewing = pane === "changes";
@@ -3546,7 +3559,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 									</button>
 								)}
 								<span className="cc-grail-badges">
-									{latestGrailVerdict && !grail?.stale && <>
+									{latestGrailVerdict && !grail?.stale && !grail?.running && <>
 										<small>上次鉴定</small>
 										<GrailBadge verdict={latestGrailVerdict} wording={grailText} onOpen={() => setGrailReportId(latestGrailVerdict.id)} />
 									</>}
@@ -4278,7 +4291,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 					close={() => setGrailReportId(null)}
 				/>
 			)}
-			{grailReveal && <GrailReveal label={grailText.grades.grail} />}
+			{grailReveal && latestGrailVerdict?.grade === "grail" && <GrailReveal label={grailText.grades.grail} />}
 			{doctorOpen && <DoctorDialog close={() => setDoctorOpen(false)} onNotice={(msg) => app.setNotice(msg)} />}
 			{kaggleBrowserConversation && (
 				<KaggleBrowserDialog

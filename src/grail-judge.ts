@@ -444,20 +444,55 @@ export async function runObjectiveChecks(options: {
 	return finish("pass");
 }
 
-/** First JSON object in model text, from a fenced block or the outermost braces. */
-export function extractJson(text: string): unknown {
-	const fenced = /```(?:json)?\s*([\s\S]*?)```/.exec(text);
-	const candidates = [fenced?.[1], text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)];
-	for (const candidate of candidates) {
-		if (!candidate?.trim()) continue;
-		try {
-			const value: unknown = JSON.parse(candidate);
-			if (value && typeof value === "object" && !Array.isArray(value)) return value;
-		} catch {
-			// try the next candidate
+type ReviewDocument = { value: Record<string, unknown>; reason?: never } | { value?: never; reason: string };
+
+/** Read complete top-level documents once. A nested example or a partial response cannot stand in for a verdict. */
+function reviewDocument(source: string, stage: string, fields: readonly string[]): ReviewDocument {
+	if (!source.trim()) return { reason: `${stage}没有返回正文。` };
+	let candidate: Record<string, unknown> | undefined;
+	let hasObject = false;
+	let start = 0;
+	let depth = 0;
+	let quoted = false;
+	for (let i = 0; i < source.length; i++) {
+		const ch = source[i];
+		if (!depth) {
+			if (ch !== "{" && ch !== "[") continue;
+			start = i;
+		}
+		if (quoted) {
+			if (ch === "\\") i++;
+			else if (ch === '"') quoted = false;
+		} else if (ch === '"') quoted = true;
+		else if (ch === "{" || ch === "[") depth++;
+		else if ((ch === "}" || ch === "]") && --depth === 0) {
+			// Consume whole arrays so their children are never treated as top-level objects.
+			if (source[start] !== "{") continue;
+			const document = source.slice(start, i + 1);
+			let object: Record<string, unknown>;
+			try {
+				object = JSON.parse(document);
+			} catch {
+				// Do not silently pick an example when a second, broken answer follows it.
+				if (fields.some(key => document.includes(`"${key}"`))) return { reason: `${stage}的 JSON 格式错误。` };
+				continue;
+			}
+			hasObject = true;
+			if (fields.length && !fields.some(key => Object.hasOwn(object, key))) continue;
+			if (candidate) return { reason: `${stage}返回了多个候选 JSON 对象，无法确定最终结论。` };
+			candidate = object;
 		}
 	}
-	return undefined;
+	if (depth) return { reason: `${stage}的 JSON 不完整。` };
+	if (candidate) return { value: candidate };
+	if (hasObject) return { reason: fields.length === 1
+		? `${stage}的 JSON 缺少 ${fields[0]} 字段。`
+		: `${stage}的 JSON 未包含解法或无法作答的原因。` };
+	return { reason: `${stage}未返回有效的 JSON 对象。` };
+}
+
+export function extractJson(text: string): unknown {
+	return reviewDocument(text, "评审", []).value;
 }
 
 function requirementBlock(requirement: string[]): string {
@@ -469,7 +504,7 @@ export function buildBlindPrompt(requirement: string[]): string {
 	return [
 		"【圣杯盲解】你是独立的资深评审。下面是用户对一个代码任务的全部要求（含中途补充和纠正，以最终要求为准）。",
 		"你只能用只读工具查看当前目录下的仓库，不能修改任何文件。仓库可能已经包含别人对这个任务的改动，请自己判断问题的根因，给出你认为最好的解法要点。",
-		"只输出一个 JSON 对象，不要输出其他内容：",
+		"最终回复只输出一个 JSON 对象。不要输出分析过程、示例或代码围栏。files、hardSpots、tests 都是字符串数组。",
 		'{"rootCause":"根因在哪里","cutPoint":"该在哪一处下刀","files":["大致要改的文件"],"sizeEstimate":"大致代码量","hardSpots":["难点：并发、边界、失败路径等"],"tests":["需要的测试"]}',
 		'如果给不出像样的解法，输出 {"unable":"原因"}。',
 		"",
@@ -482,13 +517,13 @@ function text(value: unknown, max = 4000): string | undefined {
 	return typeof value === "string" && value.trim() ? value.trim().slice(0, max) : undefined;
 }
 function texts(value: unknown): string[] | undefined {
-	if (!Array.isArray(value)) return undefined;
-	return value.map((item) => text(item, 1000)).filter((item): item is string => Boolean(item)).slice(0, 40);
+	if (!Array.isArray(value) || !value.every(item => typeof item === "string" && item.trim())) return undefined;
+	return value.slice(0, 40).map(item => item.trim().slice(0, 1000));
 }
 
 export function parseBlindSolution(output: string): GrailBlindResult {
-	const value = extractJson(output) as Record<string, unknown> | undefined;
-	if (!value) return { status: "unavailable", reason: "评审没有返回有效的 JSON 盲解。" };
+	const { value, reason } = reviewDocument(output, "盲解", ["rootCause", "cutPoint", "files", "sizeEstimate", "hardSpots", "tests", "unable"]);
+	if (!value) return { status: "unavailable", reason };
 	if (text(value.unable)) return { status: "unavailable", reason: `评审给不出盲解：${text(value.unable)}` };
 	const solution: Partial<GrailBlindSolution> = {
 		rootCause: text(value.rootCause),
@@ -498,8 +533,9 @@ export function parseBlindSolution(output: string): GrailBlindResult {
 		hardSpots: texts(value.hardSpots),
 		tests: texts(value.tests),
 	};
-	if (!solution.rootCause || !solution.cutPoint || !solution.files?.length || !solution.sizeEstimate || !solution.hardSpots || !solution.tests)
-		return { status: "unavailable", reason: "评审的盲解缺少根因、下刀点、文件、代码量、难点或测试。" };
+	const invalid = Object.entries(solution).filter(([key, value]) => !value || (key === "files" && !value.length));
+	if (invalid.length)
+		return { status: "unavailable", reason: `盲解缺少必要字段或字段格式错误（${invalid.map(([key]) => key).join("、")}）。` };
 	return { status: "ok", solution: solution as GrailBlindSolution };
 }
 
@@ -521,7 +557,7 @@ export function buildComparisonPrompt(
 		// wish list. Test coverage and undefined behaviour belong to hardSpots and flawless.
 		"missing 只判需求范围内的功能缺口：用户明确要求的行为有没有漏掉。需求没有要求补测试时，不要因为\"没有新增测试\"或\"没有锁住边界用例\"判 missing 失败；测试覆盖算在 hardSpots，需求未定义的行为算在 flawless。",
 		"每条结论都必须引用 diff 中具体的改动行：file 为文件路径，side 为 \"+\"（新增行，用新行号）或 \"-\"（删除行，用旧行号），line 为 diff 中标注的行号。没有引用的结论会被丢弃。",
-		"只输出一个 JSON 对象，不要输出其他内容：",
+		`最终回复只输出一个 JSON 对象，不附加示例或代码围栏。findings 必须是数组，覆盖全部 ${criteria.length} 项，每项只写一条简明结论。`,
 		'{"findings":[{"criterion":"requirement","pass":true,"note":"理由","citations":[{"file":"src/a.ts","side":"+","line":12}]}]}',
 		// Half the criteria are phrased as negatives ("无可删", "没有弄坏已有行为"), which invites a
 		// reviewer to write the boolean backwards while the note argues the opposite.
@@ -554,12 +590,16 @@ export function buildComparisonPrompt(
 
 /** Validate the comparison; findings without a citation of a real changed line are dropped. */
 export function parseComparison(output: string, lines: DiffLine[]): GrailComparisonResult {
-	const value = extractJson(output) as Record<string, unknown> | undefined;
-	if (!value || !Array.isArray(value.findings)) return { status: "unavailable", reason: "评审没有返回有效的 JSON 对照结论。", findings: [], dropped: 0 };
+	const unavailable = (reason: string, dropped = 0): GrailComparisonResult => ({ status: "unavailable", reason, findings: [], dropped });
+	const { value, reason } = reviewDocument(output, "对照评审", ["findings"]);
+	if (!value) return unavailable(reason);
+	if (!Array.isArray(value.findings)) return unavailable("对照评审的 findings 字段应为数组。");
+	if (!value.findings.length) return unavailable("对照评审的 findings 为空，没有可核验的结论。");
+	if (value.findings.length > 100) return unavailable("对照评审结论超过 100 条，无法完整核验。");
 	const changed = new Set(lines.map((item) => `${item.side}${item.line}:${item.file}`));
 	const findings: GrailFinding[] = [];
 	let dropped = 0;
-	for (const entry of value.findings.slice(0, 100)) {
+	for (const entry of value.findings) {
 		const record = entry && typeof entry === "object" ? (entry as Record<string, unknown>) : {};
 		const criterion = record.criterion as GrailCriterion;
 		const citations: GrailCitation[] = (Array.isArray(record.citations) ? record.citations : [])
@@ -576,6 +616,7 @@ export function parseComparison(output: string, lines: DiffLine[]): GrailCompari
 		}
 		findings.push({ criterion, pass: record.pass, note: text(record.note) ?? "", citations });
 	}
+	if (!findings.length) return unavailable("对照评审没有包含有效改动行引用的结论。", dropped);
 	return { status: "ok", findings, dropped };
 }
 

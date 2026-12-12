@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { DesktopService } from "../src/backend.ts";
+import { parseComparison } from "../src/grail-judge.ts";
+import { addReviewUsage, type ReviewBudget } from "../src/review-usage.ts";
 import { AgentProcess } from "../src/rpc.ts";
 import type { GrailEvent, GrailVerdict } from "../src/shared.ts";
 import { createCoreFixture } from "./fixtures/core-fixture.ts";
@@ -111,6 +113,50 @@ test("Grail cancellation before the report rename emits one final event and stor
 	}
 });
 
+test("a state read spanning rejudgement settlement returns the new report and its cost together", { timeout: 10000 }, async t => {
+	const { service, internals, id, events } = await setup(t);
+	const finish = Promise.withResolvers<void>();
+	const checking = Promise.withResolvers<void>();
+	const resume = Promise.withResolvers<void>();
+	let review = 0;
+	internals.runGrail = async (conversation, run) => {
+		const current = ++review;
+		if (current === 2) await finish.promise;
+		return { ...verdict(conversation.id, run), grade: current === 1 ? "unjudgeable" : "granted", costUsd: 0.125 };
+	};
+	const waitForReport = async (runId: string) => {
+		while (!events.some(event => event.type === "grail_verdict" && event.verdict.id === runId))
+			await new Promise(resolve => setImmediate(resolve));
+	};
+	try {
+		const first = await service.startGrail(id);
+		await waitForReport(first.id);
+		const next = await service.startGrail(id);
+		// Hold the Git check after the old report has been read. The new one is
+		// published before the poll can inspect the running flag.
+		const check = internals.grailWish.bind(internals);
+		internals.grailWish = async (...args) => {
+			checking.resolve();
+			await resume.promise;
+			return check(...args);
+		};
+		const poll = service.grailState(id);
+		await checking.promise;
+		finish.resolve();
+		await waitForReport(next.id);
+		resume.resolve();
+		const state = await poll;
+		assert.equal(state.running, undefined);
+		assert.deepEqual(state.verdicts.map(v => v.id), [first.id, next.id]);
+		assert.equal(state.verdicts.at(-1)?.grade, "granted");
+		assert.equal(state.spentUsd, 0.25);
+		assert.equal(review, 2, "refreshing state must never dispatch another review");
+	} finally {
+		finish.resolve();
+		resume.resolve();
+	}
+});
+
 test("Grail timeout also covers snapshot preparation and is distinct from user cancellation", { timeout: 10000 }, async (t) => {
 	const { service, internals, id } = await setup(t);
 	internals.store.settings.grailTimeoutSec = 0.01;
@@ -135,6 +181,29 @@ test("Grail does not launch a new model stage at an exhausted budget", { timeout
 			{ spent: 0.01, max: 0.01 }, Date.now() + 10000, new AbortController().signal, id),
 		/鉴定费用额度已用完/,
 	);
+});
+
+test("a normal stop with malformed comparison JSON keeps its charge, fails the trace and never retries", async t => {
+	const { internals, fixture, id } = await setup(t);
+	const judge = internals as GrailInternals & {
+		options: { tracing?: { finishRun(traceId: string, status: string): void } };
+		grailStage(id: string, run: { controller: AbortController; deadline: number; budget: ReviewBudget },
+			cwd: string, model: { provider: string; id: string }, prompt: string,
+			parse: (text: string) => ReturnType<typeof parseComparison>): Promise<ReturnType<typeof parseComparison>>;
+	};
+	const outcomes: string[] = [];
+	const run = { controller: new AbortController(), deadline: Date.now() + 10000, budget: { spent: 0, max: 1 } as ReviewBudget };
+	judge.options.tracing = { finishRun: (_traceId, status) => outcomes.push(status) };
+	judge.grailModelRun = async (_cwd, _model, _prompt, budget) => {
+		addReviewUsage(budget, { input: 10, output: 2, cacheRead: 0, cacheWrite: 0 }, 0.001);
+		return '{"findings":';
+	};
+	const result = await judge.grailStage(id, run, fixture.project, { provider: "local", id: "test" }, "local", raw => parseComparison(raw, []));
+	assert.equal(result.status, "unavailable");
+	assert.deepEqual(outcomes, ["error"]);
+	assert.equal(run.budget.spent, 0.001);
+	assert.equal(run.budget.usage?.messages, 1);
+	judge.options.tracing = undefined;
 });
 
 test("Grail cancels and times out during live history RPC without closing the agent", { timeout: 10000 }, async (t) => {

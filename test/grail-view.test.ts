@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { betterApproach, citationText, comparisonText, gradeTone, grailWording, latestVerdict, revealDecision } from "../src/renderer/grail-view.ts";
-import type { GrailVerdict } from "../src/shared.ts";
+import { applyGrailEvent } from "../src/renderer/grail-state.ts";
+import type { GrailEvent, GrailState, GrailVerdict } from "../src/shared.ts";
 
 function verdict(partial: Partial<GrailVerdict> = {}): GrailVerdict {
 	return {
@@ -72,4 +73,28 @@ test("tones and latest verdict", () => {
 
 test("sealing a wish removes its grade from the active wish", () => {
 	assert.equal(latestVerdict({ conversationId: "c1", wish: 1, verdicts: [verdict({ grade: "grail" })], hasDiff: false, readiness: "no-checkpoint" }), undefined);
+});
+
+test("Grail live updates never duplicate a report, regress a step, or settle another run", () => {
+	const base: GrailState = {
+		conversationId: "c1", wish: 0, readiness: "ready", hasDiff: true, verdicts: [], spentUsd: 0.125,
+		running: { id: "v1", startedAt: 1, step: "comparison" },
+	};
+	const done: GrailEvent = { type: "grail_verdict", conversationId: "c1", verdict: verdict() };
+	const early: GrailEvent = { type: "grail_progress", conversationId: "c1", id: "v1", step: "blind" };
+	assert.equal(applyGrailEvent(base, early, 2), base);
+	assert.equal(applyGrailEvent(base, { ...done, conversationId: "other" }, 2), base);
+	assert.equal(applyGrailEvent(base, { ...done, verdict: verdict({ id: "old" }) }, 2), base);
+	const settled = applyGrailEvent(base, done, 2)!;
+	assert.equal(settled.running, undefined);
+	assert.equal(settled.spentUsd, 0.225);
+	assert.equal(settled.verdicts.length, 1);
+	assert.equal(applyGrailEvent(settled, done, 3), settled);
+	assert.equal(applyGrailEvent(settled, early, 4), settled);
+	const next = applyGrailEvent(settled, { ...early, id: "v2", step: "diff" }, 5)!;
+	assert.equal(next.running?.startedAt, 5);
+	assert.equal(applyGrailEvent(next, { type: "grail_failed", conversationId: "c1", id: "v1", cancelled: true, error: "" }, 6), next);
+	const sealed = applyGrailEvent(next, { type: "grail_sealed", conversationId: "c1", wish: 1 }, 7)!;
+	assert.equal(latestVerdict(sealed), undefined);
+	assert.equal(applyGrailEvent(sealed, { ...done, verdict: verdict({ id: "v2" }) }, 8), sealed);
 });
