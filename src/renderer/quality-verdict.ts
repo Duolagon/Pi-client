@@ -186,6 +186,7 @@ export function scoreTurn(
 	let editVersion = 0;
 	const toolErrors = new Set<string>();
 	const attempts = new Map<string, string>();
+	const pipelines = new Set<string>();
 	const outcomes = resultIndex(turnMessages);
 	let modelError = false;
 	let aborted = false;
@@ -206,6 +207,8 @@ export function scoreTurn(
 					if (call.type !== "toolCall") continue;
 					attempts.set(call.id, toolAttemptKey(call));
 					const command = bashCommandOf(call);
+					if (command && /\|(?!\|)/.test(command) && command.split(/&&|\|/).some(segment =>
+						isVerifyCommand(segment.replace(/\s+2>&1\s*$/, "").trim()))) pipelines.add(toolAttemptKey(call));
 					if (command && isVerifyCommand(command)) {
 						if (possibleWrite(call, outcomes.get(call.id))) writingChecks.push(call.id);
 						runningChecks.set(call.id, {
@@ -293,8 +296,15 @@ export function scoreTurn(
 	const result = (omen: QualityOmen, label: string, reason: string): QualityVerdict => ({ omen, label, reason, signals, checks });
 	if (aborted) return result("none", "", "本次回复已停止");
 	if (modelError) return result("problem", "有报错", "模型返回错误");
-	if (unresolvedErrors || checks.some((check) => ["failed", "stopped", "timed_out"].includes(check.status)))
+	if (checks.some((check) => ["failed", "stopped", "timed_out"].includes(check.status)))
 		return result("problem", "有检查未通过", "展开查看失败命令和工具记录");
+	if (unresolvedErrors) {
+		if (edited && [...toolErrors].every(key => pipelines.has(key)))
+			return verifyPassed
+				? result("unverified", "检查通过，另有管道报错", "历史管道命令曾失败，请展开查看记录")
+				: result("unverified", "有步骤报错，测试待核实", "管道退出码不能证明测试结果，请单独运行测试命令");
+		return result("problem", "有工具执行失败", "展开查看未解决的工具错误");
+	}
 	// A dedicated notice offers continuation. Keep the check list, but do not badge an incomplete reply as verified.
 	if (truncated) return result("none", "", "回复已达到输出上限");
 	if (!signals.edited) return result("none", "", "本轮无代码改动");

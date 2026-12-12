@@ -324,3 +324,16 @@ test("an edit still running when a check starts invalidates the result", () => {
 	]);
 	assert.equal(result.checks[0].status, "stale");
 });
+
+test("a filtered reporter error remains visible without claiming that the test failed", () => {
+	const result = scoreTurn([
+		assistant(null, { tools: [bash("filtered", "cd project && node --test price.test.mjs 2>&1 | grep '^# pass'")] }),
+		toolResult("filtered", true),
+		assistant(null, { tools: [edit()] }), toolResult("e1", false),
+		assistant(null, { tools: [bash("retry", "node --test price.test.mjs | tail -20")] }), toolResult("retry", false),
+	]);
+	assert.equal(result.omen, "unverified");
+	assert.match(result.label, /测试待核实/);
+	assert.equal(result.signals.toolErrors, 1);
+	assert.equal(result.signals.verifyPassed, false);
+});
