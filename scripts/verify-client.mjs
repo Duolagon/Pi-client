@@ -196,6 +196,60 @@ async function verifyClient() {
 		await page.locator(".pi-workspace-context code").waitFor();
 		await captureClient("welcome");
 	}
+	// Exercise only new fixture conversations. Include the active chat and a collapsed archive.
+	{
+		const original = (await snapshot()).active.id;
+		const [saved, first, last] = await page.evaluate(async () => {
+			const ids = [];
+			for (const title of ["整理部署文档", "修复登录后返回首页的问题", "核对订单列表的空状态和分页交互"]) {
+				const id = (await window.pi.newConversation()).active.id;
+				await window.pi.renameConversation(id, title);
+				ids.push(id);
+			}
+			await window.pi.updateConversationMeta(ids[0], { archived: true });
+			return ids;
+		});
+		await openMore("刷新会话");
+		const list = page.getByRole("region", { name: "会话历史", exact: true });
+		const item = id => list.locator('[data-conv-id="' + id + '"]');
+		const multi = list.getByRole("button", { name: "多选", exact: true });
+		await item(last).waitFor();
+		await multi.click();
+		const remove = list.getByRole("button", { name: "删除", exact: true });
+		assert.ok(await remove.isDisabled());
+		await list.getByRole("button", { name: /^全选/ }).click();
+		assert.equal(await list.getByRole("checkbox", { checked: true }).count(), 3);
+		await list.getByRole("button", { name: /^已归档/ }).click();
+		assert.equal(await item(saved).getAttribute("aria-checked"), "false");
+		await item(saved).click();
+		await list.getByRole("button", { name: /^已归档/ }).click();
+		await list.getByRole("button", { name: /^取消全选/ }).click();
+		await item(first).click();
+		await item(last).click({ modifiers: ["Shift"] });
+		assert.equal((await snapshot()).active.id, last, "selecting a row must not switch sessions");
+		assert.equal(await item(original).getAttribute("aria-checked"), "false");
+		await remove.click();
+		const dialog = page.getByRole("dialog", { name: "删除 2 个会话？" });
+		await dialog.waitFor();
+		assert.equal(await dialog.locator("li").count(), 2);
+		assert.match(await dialog.innerText(), /当前会话/);
+		const cancel = dialog.getByRole("button", { name: "取消", exact: true });
+		assert.ok(await cancel.evaluate(el => el === document.activeElement));
+		await cancel.click();
+		assert.equal((await snapshot()).conversations.length, 4);
+		await remove.click();
+		await dialog.getByRole("button", { name: "移到废纸篓", exact: true }).click();
+		await multi.waitFor();
+		await until(async () => (await snapshot()).active?.id === original, "restore remaining non-archived conversation");
+		assert.deepEqual((await snapshot()).conversations.map(c => c.id).sort(), [saved, original].sort());
+		await multi.click();
+		await page.keyboard.press("Escape");
+		await multi.waitFor();
+		await page.evaluate(id => window.pi.removeConversation(id), saved);
+		await openMore("刷新会话");
+		await list.getByRole("button", { name: /^已归档/ }).waitFor({ state: "hidden" });
+		checks.push("sidebar selection, collapsed archives, Shift range, safe cancellation and batch deletion");
+	}
 	assert.ok((await snapshot()).models.length >= 2);
 	const installCodexFixture = async () => {
 		const binary = join(root, "codex-fixture");
@@ -1607,6 +1661,13 @@ async function verifyClient() {
 	const secondSession = (await page.evaluate((dir) => window.pi.selectProject(dir), secondProject)).active;
 	await openMore("刷新会话");
 	await until(async () => (await page.locator(".cl-conv.selected").innerText()).includes("parallel-project"), "the other project");
+	await page.locator(".cl-workspace-row.active").click();
+	assert.equal(await page.locator(".history-scope").getByText("本项目", { exact: true }).getAttribute("aria-pressed"), "true");
+	await page.locator(".cl-side-history").getByRole("button", { name: "多选", exact: true }).click();
+	await page.locator(".cl-side-history").getByRole("button", { name: /^全选/ }).click();
+	assert.equal(await page.locator(".cl-side-history").getByRole("checkbox", { checked: true }).count(), 1);
+	await page.locator(".cl-side-history").getByRole("button", { name: "取消", exact: true }).click();
+	await page.locator(".history-scope").getByText("全部", { exact: true }).click();
 	// Verify Claude Code topbar workspace picker can switch between opened projects
 	await page.getByRole("button", { name: "切换工作目录", exact: true }).click();
 	await page.getByRole("menu", { name: "工作目录列表", exact: true }).waitFor();
@@ -1765,6 +1826,9 @@ async function verifyClient() {
 	await idle();
 	await page.evaluate(() => window.pi.permissions.remove("e2e-allow-agent"));
 	const parentRow = page.locator(`[data-conv-id=${JSON.stringify(sidebarParentId)}]`);
+	await page.locator(".cl-side-history").getByRole("button", { name: "多选", exact: true }).click();
+	assert.ok(await parentRow.isDisabled(), "keep parents with subagents out of bulk deletion");
+	await page.locator(".cl-side-history").getByRole("button", { name: "取消", exact: true }).click();
 	const childFold = parentRow.locator("..").getByRole("button", { name: /子 Agent 会话/ });
 	if (await childFold.getAttribute("aria-expanded") !== "true") await childFold.click();
 	const childListId = await childFold.getAttribute("aria-controls");

@@ -44,7 +44,7 @@
 .cl-side-new kbd, .cl-side-action kbd { font: 12px var(--font-ui); }
 .cl-side-actions .cl-side-action-row { grid-template-columns: 1fr; gap: 1px; }
 .cl-side-action { height: 33px; font-size: 13px; gap: 9px; }
-.cl-side-action svg, .cl-workspace-row svg, .cl-conv-icon { width: 16px; height: 16px; }
+.cl-side-action svg, .cl-workspace-row svg { width: 16px; height: 16px; }
 .cl-side :is(.cl-side-section-label, .cl-section-toggle) { font-size: 12px; color: var(--cl-2); font-weight: 600; }
 .cl-group-label { font-weight: 500; font-size: 12px; padding-block: 7px; }
 .cl-side-workspaces { border-block: 1px solid var(--cl-line); padding-block: 10px; margin-bottom: 9px; }
@@ -60,7 +60,7 @@
 	flex: none;
 }
 .cl-conv-row { border-radius: 10px; margin-bottom: 3px; }
-.cl-conv { grid-template-columns: 16px minmax(0, 1fr); gap: 9px; min-height: 54px; padding-block: 7px; }
+.cl-conv { grid-template-columns: minmax(0, 1fr); gap: 8px; min-height: 36px; padding-block: 7px; }
 .cl-conv-title { font-size: 13px; line-height: 19px; }
 .cl-conv-sub { font-size: 12px; line-height: 17px; }
 .cl-conv.selected .cl-conv-title { color: color-mix(in srgb, var(--cl-clay) 70%, var(--cl-1)); font-weight: 600; }

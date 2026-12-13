@@ -46,7 +46,6 @@ import {
 	WifiOff,
 	Pin,
 	MessageSquare,
-	CornerDownRight,
 	BarChart3,
 	Copy,
 } from "lucide-react";
@@ -128,25 +127,11 @@ import { useWerewolf } from "./useWerewolf.ts";
 import { WerewolfRadarControl, type JumpToWerewolf } from "./WerewolfReport.tsx";
 import { PiLogo, WelcomeArt } from "./Welcome.tsx";
 import "./desktop-surface.css";
+import { ConversationHistory } from "./ConversationHistory.tsx";
 import { MoonWatchIcon } from "./WerewolfIcons.tsx";
 import type { GitCheckpoint } from "../git-types.ts";
 import type { SessionEntriesResult } from "../session-types.ts";
 
-function formatTime(timestamp: number): string {
-	const date = new Date(timestamp);
-	const now = new Date();
-	if (
-		date.getFullYear() === now.getFullYear() &&
-		date.getMonth() === now.getMonth() &&
-		date.getDate() === now.getDate()
-	) {
-		return date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
-	}
-	if (date.getFullYear() === now.getFullYear()) {
-		return `${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-	}
-	return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-}
 function projectName(snapshot: Snapshot, path: string): string {
 	const found = snapshot.projects.find((item) => item.path === path);
 	return found?.name ?? path.split("/").filter(Boolean).pop() ?? path;
@@ -184,51 +169,6 @@ function JumpLatestButton({ running, onClick }: { running: boolean; onClick: () 
 			<ArrowDown size={14} aria-hidden="true" />
 			{running ? "有新输出 · 跳到最新" : "跳到最新"}
 		</button>
-	);
-}
-
-function SidebarConversationRow({
-	conversation, subtitle, current, disabled, child = false, status, actions, onSelect, onMenu,
-}: {
-	conversation: Conversation;
-	subtitle: string;
-	current: boolean;
-	disabled: boolean;
-	child?: boolean;
-	status?: ReactNode;
-	actions?: ReactNode;
-	onSelect: () => void;
-	onMenu?: (anchor: HTMLButtonElement, point?: { x: number; y: number }) => void;
-}) {
-	const Icon = child ? CornerDownRight : conversation.pinned ? Pin : MessageSquare;
-	return (
-		<div className={`cl-conv-row ${current ? "selected" : ""}`.trim()}>
-			<button
-				type="button"
-				data-conv-id={conversation.id}
-				className={`cl-conv${child ? " cl-conv-child" : ""}${current ? " selected" : ""}`}
-				aria-current={current ? "page" : undefined}
-				title={conversation.title}
-				disabled={disabled}
-				onClick={onSelect}
-				onContextMenu={onMenu && ((event) => {
-					event.preventDefault();
-					onMenu(event.currentTarget, event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : undefined);
-				})}
-			>
-				<Icon size={14} className="cl-conv-icon" aria-hidden="true" />
-				<span className="cl-conv-copy">
-					<span className="cl-conv-line">
-						<span className="cl-conv-title">{conversation.title}</span>
-						{status}
-					</span>
-					<span className="cl-conv-sub">
-						<span>{subtitle}</span><i aria-hidden="true">·</i><span>{formatTime(conversation.updatedAt)}</span>
-					</span>
-				</span>
-			</button>
-			{actions && <div className="cl-conv-actions">{actions}</div>}
-		</div>
 	);
 }
 
@@ -343,7 +283,6 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const [tasksMap, setTasksMap] = useState<Record<string, DesktopTask>>({});
 	const [taskProgressMap, setTaskProgressMap] = useState<Record<string, TaskProgress>>({});
 	const [focusedSubagentTaskId, setFocusedSubagentTaskId] = useState<string | null>(null);
-	const [expandedParents, setExpandedParents] = useState<Record<string, boolean>>({});
 	const subagentPanelRef = useRef<SubagentPanelHandle>(null);
 	const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
 	/** Held background results per parent conversation ("N 条子 Agent 结果待交付"). */
@@ -356,7 +295,6 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const [rename, setRename] = useState<string | null>(null);
 	const [renameId, setRenameId] = useState<string | undefined>();
 	const [groupEdit, setGroupEdit] = useState<{ id: string; value: string } | null>(null);
-	const [archivedOpen, setArchivedOpen] = useState(false);
 	const [convMenu, setConvMenu] = useState<{ id: string; x: number; y: number } | null>(null);
 	const conversationMenuRef = useRef<HTMLDivElement>(null);
 	const conversationMenuOpener = useRef<HTMLButtonElement | null>(null);
@@ -1794,7 +1732,6 @@ function Desktop({ api }: { api: DesktopAPI }) {
 			</div>
 		);
 	const ready = snapshot.engineStatus === "ready";
-	const groups = sidebarGroups.groups;
 	const focusedSubagentTask = focusedSubagentTaskId ? tasksMap[focusedSubagentTaskId] : undefined;
 	const knownChildTasks = tasksList.some((task) => task.parentConversationId === snapshot.active?.id);
 	const childApprovals = liveChildApprovals.length > 0 || knownChildTasks ? liveChildApprovals : (snapshot.childApprovals ?? []);
@@ -2220,7 +2157,14 @@ function Desktop({ api }: { api: DesktopAPI }) {
 														aria-current={isCurrent ? "true" : undefined}
 														title={item.path}
 														disabled={changing}
-														onClick={() => isCurrent ? composerInputRef.current?.focus() : selectWorkspace(item.path)}
+														onClick={() => {
+															if (isCurrent) {
+																if (snapshot.projects.length > 1) setHistoryScope("project");
+																composerInputRef.current?.focus();
+															} else if (!planApplyingRef.current) {
+																void app.switchTo(() => api.selectProject(item.path), () => setHistoryScope("project"));
+															}
+														}}
 													>
 														<Icon size={14} aria-hidden="true" />
 														<span>{item.name}</span>
@@ -2232,140 +2176,33 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								</div>
 							</section>
 						)}
-						{(groups.length > 0 || sidebarGroups.archived.length > 0 || (historyScope === "project" && snapshot.conversations.length > 0)) && (
-							<section className="cl-side-history" aria-labelledby="sidebar-history-title">
-								<div className="cl-side-section-head">
-									<h2 className="cl-side-section-label" id="sidebar-history-title">会话历史</h2>
-									{snapshot.projects.length > 1 && project && (
-										<button
-											type="button"
-											className={`cc-history-scope-btn ${historyScope === "project" ? "active" : ""}`}
-											title={historyScope === "project" ? "当前仅显示本项目会话，点击显示全部项目" : "点击仅显示当前项目会话"}
-											onClick={() => setHistoryScope((s) => (s === "project" ? "all" : "project"))}
-										>
-											{historyScope === "project" ? "仅当前项目" : "全部项目"}
-										</button>
-									)}
-								</div>
-								{groups.length === 0 && historyScope === "project" && (
-									<p className="cl-side-empty">当前项目暂无历史会话。</p>
-								)}
-								{groups.map((group) => (
-									<section className="cl-group" key={group.label}>
-										<h3 className="cl-group-label">{group.label}</h3>
-										{group.items.map((session) => {
-											const children = sidebarGroups.childrenByParent.get(session.id) ?? [];
-											const childActive = children.some((child) => child.id === snapshot.active?.id);
-											const childWaiting = children.filter((child) => app.activity[child.id] === "approval").length;
-											const expanded = expandedParents[session.id] ?? childActive;
-											const childrenId = `sidebar-children-${session.id}`;
-											const foldLabel = expanded ? "收起子 Agent 会话" : `展开 ${children.length} 个子 Agent 会话`;
-											return (
-												<div key={session.id} className="cl-conv-wrap">
-													<SidebarConversationRow
-														conversation={session}
-														subtitle={projectName(snapshot, session.project)}
-														current={session.id === snapshot.active?.id}
-														disabled={changing}
-														onSelect={() => switchTo(() => api.selectConversation(session.id))}
-														onMenu={(anchor, point) => openConversationMenu(session.id, anchor, point)}
-														status={app.activity[session.id] === "approval" ? (
-															<span className="cl-conv-status warn">待确认</span>
-														) : childWaiting > 0 ? (
-															<span className="cl-conv-status warn" title={`${childWaiting} 个子 Agent 待确认`}>
-																待确认 {childWaiting}
-															</span>
-														) : app.activity[session.id] === "running" ? (
-															<span className="cl-conv-status run">{runLabels[app.runPhases[session.id] ?? "running"]}</span>
-														) : app.reading.unread(session.id) ? (
-															<span className="cl-conv-status cc-unread">未读</span>
-														) : !expanded && children.some(child => app.reading.unread(child.id)) ? (
-															<span className="cl-conv-status cc-unread">子任务未读</span>
-														) : null}
-														actions={
-															<>
-																{children.length > 0 && (
-																	<button
-																		type="button"
-																		className="cl-conv-fold"
-																		title={foldLabel}
-																		aria-label={foldLabel}
-																		aria-expanded={expanded}
-																		aria-controls={childrenId}
-																		onClick={() => setExpandedParents((prev) => ({ ...prev, [session.id]: !expanded }))}
-																	>
-																		<ChevronRight size={12} className={`cl-conv-fold-icon ${expanded ? "open" : ""}`} aria-hidden="true" />
-																		{children.length}
-																	</button>
-																)}
-																{conversationMenuButton(session)}
-															</>
-														}
-													/>
-													{children.length > 0 && (
-														<div id={childrenId}>
-															<SmoothCollapse open={expanded}>
-																<div className="cl-conv-children">
-																	{children.map((child) => (
-																		<SidebarConversationRow
-																			key={child.id}
-																			conversation={child}
-																			subtitle="子 Agent"
-																			current={child.id === snapshot.active?.id}
-																			disabled={changing}
-																			child
-																			onSelect={() => switchTo(() => api.selectConversation(child.id))}
-																			status={app.activity[child.id] === "approval" ? (
-																				<span className="cl-conv-status warn">待确认</span>
-																			) : app.activity[child.id] === "running" ? (
-																				<span className="cl-conv-status run">运行中</span>
-																			) : app.reading.unread(child.id) ? (
-																				<span className="cl-conv-status cc-unread">未读</span>
-																			) : null}
-																		/>
-																	))}
-																</div>
-															</SmoothCollapse>
-														</div>
-													)}
-												</div>
-											);
-										})}
-									</section>
-								))}
-								{sidebarGroups.archived.length > 0 && (
-									<section className="cl-group cl-group-archived">
-										<button
-											type="button"
-											className="cl-section-toggle cl-archived-toggle"
-											aria-expanded={archivedOpen}
-											aria-controls="sidebar-archived-conversations"
-											onClick={() => setArchivedOpen((value) => !value)}
-										>
-											<span>已归档 ({sidebarGroups.archived.length})</span>
-											<ChevronRight size={13} className={`cl-conv-fold-icon ${archivedOpen ? "open" : ""}`} aria-hidden="true" />
-										</button>
-										<div id="sidebar-archived-conversations">
-											<SmoothCollapse open={archivedOpen}>
-												<div className="cl-archived-list">
-													{sidebarGroups.archived.map((session) => (
-														<SidebarConversationRow
-															key={session.id}
-															conversation={session}
-															subtitle={projectName(snapshot, session.project)}
-															current={session.id === snapshot.active?.id}
-															disabled={changing}
-															onSelect={() => switchTo(() => api.selectConversation(session.id))}
-															onMenu={(anchor, point) => openConversationMenu(session.id, anchor, point)}
-															actions={conversationMenuButton(session)}
-														/>
-													))}
-												</div>
-											</SmoothCollapse>
-										</div>
-									</section>
-								)}
-							</section>
+						{snapshot.conversations.length > 0 && (
+							<ConversationHistory
+								history={sidebarGroups}
+								scope={historyScope}
+								switchScope={setHistoryScope}
+								multipleProjects={Boolean(project && snapshot.projects.length > 1)}
+								projectName={path => projectName(snapshot, path)}
+								activeId={snapshot.active?.id}
+								changing={changing}
+								activity={app.activity}
+								runPhases={app.runPhases}
+								tasks={tasksList}
+								unread={id => Boolean(app.reading.unread(id))}
+								onSelect={id => switchTo(() => api.selectConversation(id))}
+								onMenu={openConversationMenu}
+								menuButton={conversationMenuButton}
+								onRemove={async ids => {
+									let result: Awaited<ReturnType<DesktopAPI["removeConversations"]>> | undefined;
+									await app.switchTo(async () => {
+										result = await api.removeConversations(ids);
+										for (const id of result.removed) app.forgetDraft(id);
+										if (!result.skipped.length) setFlash("已删除 " + result.removed.length + " 个会话");
+										return result.snapshot;
+									});
+									return result;
+								}}
+							/>
 						)}
 						{!snapshot.conversations.length && <p className="cl-side-empty">打开项目后即可新建会话。</p>}
 					</div>

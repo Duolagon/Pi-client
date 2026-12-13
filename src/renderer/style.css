@@ -392,12 +392,6 @@
 	border-radius: var(--r-md);
 	text-align: start;
 }
-.cl-conv-icon {
-	color: var(--cl-3);
-}
-.cl-conv.selected .cl-conv-icon {
-	color: var(--cl-clay);
-}
 .cl-conv-copy {
 	display: grid;
 	gap: 2px;
@@ -458,11 +452,6 @@
 	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
-}
-.cl-conv-sub > i {
-	flex-shrink: 0;
-	font-style: normal;
-	opacity: 0.7;
 }
 .cl-conv-sub > :last-child {
 	flex-shrink: 0;
@@ -5533,34 +5522,6 @@ body.cc-resizing iframe {
 }
 .cc-attention-more:hover {
 	background: var(--cl-hover);
-}
-.cl-side-section-head {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 6px;
-	padding-right: 8px;
-}
-.cc-history-scope-btn {
-	padding: 1px 7px;
-	border-radius: var(--r-pill);
-	border: 1px solid var(--cl-line);
-	background: var(--cl-surface);
-	color: var(--cl-3);
-	font-size: 11px;
-	line-height: 1.5;
-	cursor: pointer;
-	transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
-}
-.cc-history-scope-btn:hover {
-	border-color: var(--cl-clay);
-	color: var(--cl-text);
-}
-.cc-history-scope-btn.active {
-	border-color: color-mix(in srgb, var(--cl-clay) 45%, var(--cl-line));
-	background: var(--cl-clay-soft);
-	color: var(--cl-clay);
-	font-weight: 550;
 }
 .cc-surface-exit-layer {
 	position: fixed;
