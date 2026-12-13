@@ -13,6 +13,10 @@
 - `Snapshot.retryWait` 和重试开始事件携带等待 ID、截止时间、尝试次数及原因。`pi.command({ type: "abort_retry", waitId }, id)` 仅能取消匹配的 Pi 重试等待，过期点击会被拒绝。提供商内部重试没有独立的取消入口。
 - 文件引用使用会话对应的 `searchFiles` 查找文件和目录。`checkFileReferences` 只返回文件是否可读取的状态，客户端据此在草稿显示文件引用。引用保留在草稿正文里，发送时按项目的授权和上下文预算读取。
 
+## 会话删除
+
+侧栏单个会话的菜单调用 `pi.removeConversation(id)`。多选确认后调用 `pi.removeConversations(ids)`，返回 `{ snapshot, removed, skipped }`。ID 去重后逐个处理，`removed` 为成功的 ID，`skipped` 逐项提供 `id` 和 `reason`。只清除删除成功的会话草稿。运行、审批、关联任务、子会话或占用终端等情况会阻止删除。批量操作还跳过关联定时或远程任务、后台命令及进行中鉴定等会话。仅最后一份引用移除时才将共享的会话文件移到废纸篓。删除当前会话后打开同项目最近的未归档主会话，没有则创建新会话。
+
 ## 接口总览
 
 | 命名空间 | 方法 | 用途 |
