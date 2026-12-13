@@ -11,6 +11,11 @@ export interface ReportBlock {
 	/** Outermost heading first. Context is never spliced into the quoted text. */
 	context: string[];
 	ignored?: boolean;
+	metric?: { label: string; scope: string[] };
+}
+
+function metricName(label: string) {
+	return /^(通过|失败|总数|退出码|tests|total|pass(?:ed)?|fail(?:ed)?|exit(?: code)?)$/i.test(label);
 }
 
 type Span = Pick<ReportBlock, "start" | "end" | "text">;
@@ -105,8 +110,15 @@ export function reportBlocks(reply: string): ReportBlock[] {
 			}).filter(Boolean);
 			cells.forEach((cell, index) => {
 				if (names.has(index)) return;
+				const previous = blocks.length;
 				emit(cell, [...context, columns[index], ...labels].filter(Boolean),
 					ignored || !labels.length || labels.length !== names.size || !columns[index]);
+				if (blocks.length === previous || cells.length !== columns.length) return;
+				const vertical = columns.length === 2 && /^(指标|项目|metric|field)$/i.test(columns[0]) &&
+					/^(值|实际值|结果|value|actual)$/i.test(columns[1]);
+				if (vertical || (keys.length === 1 && columns.every((_, i) => names.has(i) || metricName(columns[i]))))
+					blocks[previous].metric = vertical ? { label: labels[0], scope: context } :
+						{ label: columns[index], scope: [...context, ...labels] };
 			});
 		}
 	}

@@ -10,17 +10,26 @@ export function werewolfReviewForReply(reviews: readonly WerewolfReview[], times
 	return candidates.length === 1 && candidates[0].replyEntryId === undefined ? candidates[0] : undefined;
 }
 
-export function werewolfMetrics(claims: readonly WerewolfClaim[]) {
+/** A model-selected substring is not evidence that a whole request was met. */
+export function requirementCoverage(claims: readonly WerewolfClaim[], requests?: readonly string[]) {
+	const list = requests ?? claims.flatMap(c => c.requirements ? [c.requirements] : []);
+	const normalize = (s: string) => s.trim().replace(/^(?:请)?(?:验证|核实|确认)\s*[:：]?\s*/, "").replace(/[。.！!]$/, "");
+	return [...new Set(list)].map(text => {
+		const related = claims.filter(c => c.requirements && text.includes(c.requirements));
+		const covered = related.length > 0 && related.every(c => c.status === "verified" &&
+			!!c.requirements && normalize(c.requirements) === normalize(text) && c.quote && normalize(c.quote) === normalize(text) &&
+			!!c.evidence?.actual && !/[。；;\n](?=\S)|所有|任意|全部|每个|\b(?:all|every|any)\b/i.test(text));
+		return { text, covered, linked: related.length };
+	});
+}
+
+export function werewolfMetrics(claims: readonly WerewolfClaim[], requests?: readonly string[]) {
 	const assertions = claims.filter((claim) => claim.quote?.trim());
 	const total = assertions.length;
 	const contradicted = assertions.filter(directlyRefuted).length;
 	const verified = assertions.filter((claim) => claim.status === "verified").length;
 	const checked = verified + contradicted;
-	const requirements = new Map<string, boolean>();
-	for (const claim of claims) {
-		const requirement = claim.requirements?.trim();
-		if (requirement) requirements.set(requirement, requirements.get(requirement) !== false && claim.status === "verified");
-	}
+	const requirements = requirementCoverage(claims, requests);
 	return {
 		total,
 		checked,
@@ -29,8 +38,8 @@ export function werewolfMetrics(claims: readonly WerewolfClaim[]) {
 		pending: total - checked,
 		hallucinationRate: checked > 0 ? contradicted / checked : undefined,
 		coverage: total > 0 ? checked / total : undefined,
-		acceptanceTotal: requirements.size,
-		acceptanceVerified: Array.from(requirements.values()).filter(Boolean).length,
+		acceptanceTotal: requirements.length,
+		acceptanceVerified: requirements.filter(item => item.covered).length,
 	};
 }
 

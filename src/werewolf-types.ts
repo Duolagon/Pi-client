@@ -47,6 +47,10 @@ export interface WerewolfFact {
 }
 
 export interface WerewolfReview {
+	/** Original request excerpts, independently retained even when the planner found no matching quote. */
+	requests?: string[];
+	scopeIncomplete?: boolean;
+	ruleVersion?: number;
 	facts?: WerewolfFact[];
 	omittedFacts?: number;
 	usage?: ReviewUsage;

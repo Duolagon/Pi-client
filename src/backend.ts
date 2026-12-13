@@ -29,7 +29,7 @@ import type { PiTracing } from "./langfuse-tracing.ts";
 import { GitSnapshots, MAX_CHECKPOINT_FILE_BYTES } from "./git-snapshots.ts";
 import { isAcknowledgement, isRefusalNotice, WerewolfService, type WerewolfReceipt } from "./werewolf.ts";
 import type { WerewolfState } from "./werewolf-types.ts";
-import { executeWerewolfProbe, parseWerewolfProbe } from "./werewolf-probes.ts";
+import { verifyBoundProbe, parseWerewolfProbe } from "./werewolf-probes.ts";
 import { collectHostEvidence, scanTestIntegrity, type EvidenceMessage } from "./host-evidence.ts";
 import {
 	annotateDiff,
@@ -5642,7 +5642,7 @@ export class DesktopService {
 			const signal = AbortSignal.timeout(35_000);
 			const fingerprint = await this.git.materializeAfter(conversation.project, review.checkpointId, conversation.id, snapshot, signal);
 			if (fingerprint !== review.revision) throw new Error("快照与原核验版本不同。");
-			const { status, ...evidence } = await executeWerewolfProbe(snapshot, probe, signal);
+			const { status, ...evidence } = await verifyBoundProbe(snapshot, probe, claim.quote ?? "", claim.requirements, signal);
 			return { status, evidence };
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new Error("原核验快照已过期或不完整，无法重放。历史证据仍可查看。");
@@ -5699,8 +5699,8 @@ export class DesktopService {
 			const content = entry.message.content;
 			const text = typeof content === "string" ? visiblePromptText(content) : content.flatMap((block, index) =>
 				block.type === "text" && !(index > 0 && isDesktopWorkspaceContext(block.text)) ? [block.text] : []).join("\n");
-			return text.trim() ? [(goalEnvelope(text)?.objective ?? text).slice(0, 8000)] : [];
-		}).slice(-8);
+			return text.trim() ? [goalEnvelope(text)?.objective ?? text] : [];
+		});
 		if (!requirements.length) return skip("这一轮的用户要求没有文字内容。");
 		// Everything the host itself recorded this turn: verification runs with their counts, and every write.
 		const messages = prefix.slice(from).flatMap((item) => item.type === "message" ? [item.message as EvidenceMessage] : []);
@@ -5713,7 +5713,9 @@ export class DesktopService {
 		const replyAnchor = { entryId: reply.id, timestamp: reply.message.timestamp, checkpointId: checkpoint.id };
 		let releaseCost: (() => Promise<void>) | undefined;
 		void this.werewolf.start(conversation.id, replyAnchor,
-			{ requirements, reply: replyText.slice(0, 32000), receipts: receipts.slice(-40), evidence,
+			{ requirements: requirements.slice(-8).map(item => item.slice(0, 8000)),
+				scopeIncomplete: requirements.length > 8 || requirements.some(item => item.length > 8000) || replyText.length > 32000,
+				reply: replyText.slice(0, 32000), receipts: receipts.slice(-40), evidence,
 				unchanged: !checkpoint.changes.length && !checkpoint.excludedFiles,
 				authorModel: reply.message.model ? [reply.message.provider, reply.message.model].filter(Boolean).join("/") : undefined,
 				reviewerModel: model && `${model.provider}/${model.id}`,

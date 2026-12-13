@@ -20,7 +20,7 @@ test("werewolf metrics report unresolved claims separately and deduplicate accep
 	const metrics = werewolfMetrics([
 		claim("1", "verified", "范围"), { ...claim("2", "contradicted", "范围"),
 			evidence: { summary: "实测不等", expected: "2", actual: "3", source: "src/math.mjs" } },
-		claim("3", "verified", "文件"), claim("4", "unverified", "交互"), claim("5", "verified"),
+		{ ...claim("3", "verified", "文件"), quote: "文件", evidence: { actual: "文件", summary: "一致" } }, claim("4", "unverified", "交互"), claim("5", "verified"),
 		{ ...claim("6", "unverified", "遗漏要求"), quote: undefined },
 	]);
 	assert.equal(metrics.hallucinationRate, 0.25);

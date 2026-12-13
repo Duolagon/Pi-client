@@ -194,7 +194,7 @@ interface TestCounts extends Partial<TestSummary> {
 }
 
 const labels: Record<string, Outcome> = {
-	通过: "passed", passed: "passed", 失败: "failed", failed: "failed", 跳过: "skipped", skipped: "skipped",
+	通过: "passed", passed: "passed", passes: "passed", pass: "passed", 失败: "failed", failed: "failed", fails: "failed", fail: "failed", 跳过: "skipped", skipped: "skipped",
 	待办: "todo", todo: "todo", 取消: "cancelled", cancelled: "cancelled",
 };
 const labelPattern = "(" + Object.keys(labels).join("|") + ")";
@@ -325,13 +325,21 @@ export function testCountReports(reply: string, evidence: HostEvidence, options:
 		// counterexample selection as their unnumbered forms (reportAssertions).
 		if (options.deferUniversalStatements && universalTestCount(line)) continue;
 		const parts = line.split(/\s*(?:[，,、]|(?<=\d)[：:])\s*/u);
+		// A compact tally must identify both counts and a single unambiguous attempt.
+		parts[0] = parts[0].replace(/^实际上是\s*(?=pass(?:es|ed)?\s*=)/i, "");
+		const compact = parts.length === 3 && /^pass(?:es|ed)?\s*=\s*\d+$/i.test(parts[0]) &&
+			/^fail(?:s|ed)?\s*=\s*\d+$/i.test(parts[1]) ? /^exit\s*=\s*(\d+)$/i.exec(parts[2]) : null;
 		const matches = tests.filter(run => statedExitCode(parts[0], run.command) !== undefined);
 		const namedRun = /^(?:本次|本轮)?\s*\x60([^\x60]+)\x60\s*(?:跑|运行|执行)了?\s*(\d+)\s*(?:个|项|条)(?:测试)?$/u.exec(parts[0]);
 		const candidates = namedRun ? tests.filter(run => run.command === namedRun[1]) : matches.length ? matches : tests;
 		if (candidates.length !== 1) continue;
 		const run = candidates[0];
 		if (namedRun) parts[0] = `共 ${namedRun[2]} 项测试`;
-		const exit = matches.length ? statedExitCode(parts.shift()!, run.command) : undefined;
+		if (compact) {
+			if (run.uncertainty || evidence.writes.some(write => write.id !== run.id && write.batch >= run.batch)) continue;
+			parts.pop();
+		}
+		const exit = compact ? Number(compact[1]) : matches.length ? statedExitCode(parts.shift()!, run.command) : undefined;
 		if (exit !== undefined) priorRun = run;
 		// The host knows counts and the exit code, but has no trustworthy elapsed time.
 		const tail = parts.at(-1) ?? "";

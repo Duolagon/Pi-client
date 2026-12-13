@@ -113,8 +113,8 @@ function failurePredicate(text: string): Predicate {
  * counts together. A preceding invocation must name the very same file. */
 function fileCountStatement(text: string): TestStatement | undefined {
 	const period = periodOf(text);
-	const line = withoutPeriod(text, period).trim().replace(/^[，,]\s*/, "");
-	const subject = /^(?:(?:运行|执行)\s*\x60([^\x60]+)\x60\s*后[，,]\s*)?(\x60?[\w./-]+\x60?)\s*(?:中|的)?\s*(.+)$/u.exec(line);
+	const line = withoutPeriod(text, period).trim().replace(/^[，,]\s*/, "").replace(/^测试(?:结果|统计|摘要)\s*[:：]\s*/u, "");
+	const subject = /^(?:(?:运行|执行)\s*\x60([^\x60]+)\x60\s*后[，,]\s*)?(\x60?[\w./-]+\x60?)\s*(?:中|的|[:：])?\s*(.+)$/u.exec(line);
 	if (!subject) return;
 	const [path] = fileNames(subject[2]);
 	if (!path || (subject[1] && singleTestFile(subject[1]) !== path)) return;
@@ -279,4 +279,41 @@ export function* reportAssertions(block: ReportBlock, frame: Frame, evidence: Ho
 		const a = bind(item, frame);
 		yield { a, result: judgeAssertion(a, evidence) };
 	}
+}
+
+/** A numeric cell is only meaningful with its row/column label and an unambiguous run. */
+export function tableObservation(block: ReportBlock, evidence: HostEvidence): PassClaimResult | undefined {
+	if (!block.metric || block.ignored) return;
+	const value = block.text.replace(/^(?:\*\*|__)(\d+)(?:\*\*|__)$/, "$1");
+	if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) return;
+	const { label, scope } = block.metric;
+	const key = /^(?:通过|pass(?:ed)?)$/i.test(label) ? "passed" :
+		/^(?:失败|fail(?:ed)?)$/i.test(label) ? "failed" :
+		/^(?:总数|tests|total)$/i.test(label) ? "total" :
+		/^(?:退出码|exit(?: code)?)$/i.test(label) ? "exitCode" : undefined;
+	if (!key) return;
+	let command: string | undefined;
+	const context: string[] = [];
+	for (const title of scope) {
+		const match = /^(?:测试回执|测试结果|命令|test results?)\s*[（(]?\x60([^\x60]+)\x60[）)]?$/i.exec(title);
+		if (match) {
+			if (command && command !== match[1]) return;
+			command = match[1];
+		} else if (!/^(?:真实|实际|本次)?(?:测试)?回执(?:记录)?如下$/u.test(title.split("。").at(-1) ?? "") ||
+			/(?:首次|之前|改动前|修复前|上次|历史|预期|以下仅|仅限|原先)/.test(title) ||
+			fileNames(title).length) context.push(title);
+	}
+	const frame = contextFrame({ ...block, context });
+	const scoped = countEvidence(frame, evidence);
+	const runs = scoped.runs.filter(r => r.kind === "test" && (!command || command === r.command));
+	if (runs.length !== 1) return;
+	const run = runs[0];
+	if (run.uncertainty || stale(run, scoped) || (!frame.file && !command && run.scope === "subset")) return;
+	const measured = key === "exitCode" ? run.exitCode : run.tests?.[key];
+	if (measured === undefined) return;
+	return {
+		status: measured === Number(value) ? "verified" : "contradicted",
+		summary: "已按表格指标和对应的单次命令回执核对。",
+		expected: label + " " + value, actual: label + " " + measured, source: run.id, reproduction: run.command,
+	};
 }

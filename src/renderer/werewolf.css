@@ -1287,3 +1287,15 @@ article.cl-msg-ai[data-ww-spotlight="true"] {
 	padding: 4px 10px;
 }
 .cc-werewolf-hero-desc, .cc-werewolf-callout-body { overflow-wrap: anywhere; }
+
+.cc-ww-coverage {
+	padding: 10px 12px;
+	border: 1px solid currentColor;
+	border-color: color-mix(in srgb, currentColor 14%, transparent);
+	border-radius: 10px;
+	font-size: 12px;
+	line-height: 1.6;
+	overflow-wrap: anywhere;
+}
+.cc-ww-coverage summary { cursor: pointer; font-weight: 600; }
+.cc-ww-coverage p { margin: 6px 0 0; }

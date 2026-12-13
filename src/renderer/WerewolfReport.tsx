@@ -16,6 +16,7 @@ import {
 	classifyWerewolfClaim,
 	parseProbeSignature,
 	summarizeWerewolfSession,
+	requirementCoverage,
 	werewolfMetrics,
 	type WerewolfClaimCategory,
 } from "./werewolf-view.ts";
@@ -38,7 +39,7 @@ function wolfStatus(wolf: ReturnType<typeof findWolves>[number]) {
 	return [
 		wolf.unresolved.length > 0 && `待处理 ${wolf.unresolved.length} 项`,
 		disputed > 0 && `已标记误判 ${disputed} 项`,
-		!disputed && !wolf.unresolved.length && "复测已解决",
+		!disputed && !wolf.unresolved.length && "原反例已通过",
 	].filter(Boolean).join(" · ");
 }
 
@@ -92,7 +93,7 @@ function ReviewIcon({ status, size = 13 }: { status: WerewolfReview["status"]; s
 }
 
 export function WerewolfBadge({ review, onOpen }: { review: WerewolfReview; onOpen: () => void }) {
-	const metrics = werewolfMetrics(review.claims);
+	const metrics = werewolfMetrics(review.claims, review.requests);
 	const tone = reviewTone(review);
 	if (review.status === "pending") {
 		const conflict = metrics.contradicted > 0;
@@ -116,7 +117,7 @@ export function WerewolfBadge({ review, onOpen }: { review: WerewolfReview; onOp
 			{tone === "contradicted" ? (
 				<small>破绽 {metrics.contradicted}</small>
 			) : (
-				metrics.acceptanceTotal > 0 && <small>验收 {metrics.acceptanceVerified}/{metrics.acceptanceTotal}</small>
+				metrics.total > 0 && <small>声明 {metrics.verified}/{metrics.total}</small>
 			)}
 		</button>
 	);
@@ -634,7 +635,7 @@ export function WerewolfReportDialog({
 }) {
 	const [filter, setFilter] = useState<ClaimFilter>("all");
 	const [batchReplaySeq, setBatchReplaySeq] = useState(0);
-	const metrics = werewolfMetrics(review.claims);
+	const metrics = werewolfMetrics(review.claims, review.requests);
 	const tone = reviewTone(review);
 	const tarot = TAROT_ROLE[tone];
 
@@ -693,7 +694,7 @@ export function WerewolfReportDialog({
 							{review.reviewerModel && `核验模型 ${review.reviewerModel} · `}
 							{review.costUsd !== undefined && `已记录 $${review.costUsd.toFixed(4)}`}
 							{counts.gap > 0 && ` · 回复未提及 ${counts.gap} 项`}
-							{review.claims.some(c => c.recheck) && ` · 新版本复测已解决 ${review.claims.filter(c => c.recheck?.status === "verified").length} 项`}
+							{review.claims.some(c => c.recheck) && ` · 新版本原用例通过 ${review.claims.filter(c => c.recheck?.status === "verified").length} 项`}
 						</p>
 						{review.checkpointId && onOpenCheckpoint && (
 							<div className="cc-werewolf-hero-links">
@@ -719,6 +720,18 @@ export function WerewolfReportDialog({
 					</div>
 				)}
 				<ReceiptList review={review} />
+				{review.scopeIncomplete && <p className="subtle-note">需求或回复超过核验容量，以下仅覆盖部分内容。</p>}
+				{review.requests?.length ? (
+					<details className="cc-ww-coverage">
+						<summary>要求与证据对照 · {metrics.acceptanceTotal} 条输入</summary>
+						<p>按用户消息核对。片段或单个用例不能证明整条要求已交付。</p>
+						{requirementCoverage(review.claims, review.requests).map(item => <p key={item.text}>
+							<strong>{item.covered ? "原文已核实" : item.linked ? "已关联，仍需核对" : "未关联声明"}</strong> · {item.text}
+						</p>)}
+						{review.facts?.map(fact => review.claims.some(c => c.evidence?.source === fact.id) ? null :
+							<p key={fact.id}>未关联回执 · 第 {fact.batch} 批 · {fact.file ?? fact.kind} · 退出码 {fact.exitCode}</p>)}
+					</details>
+				) : null}
 
 				{review.status !== "pending" && review.claims.length > 0 && (
 					<div className="cc-ww-dist-section">
@@ -833,7 +846,7 @@ export function WerewolfReportDialog({
 										<DisputeControl reviewId={review.id} claim={claim} onDispute={onDispute} />
 									)}
 									{claim.recheck && <div className="cc-ww-recheck" role="status">
-										<strong>新版本复测 · {claim.recheck.status === "verified" ? "已解决" : claim.recheck.status === "contradicted" ? "仍失败" : "不可确认"}</strong>
+										<strong>新版本复测 · {claim.recheck.status === "verified" ? "原用例通过" : claim.recheck.status === "contradicted" ? "仍失败" : "不可确认"}</strong>
 										<small>{new Date(claim.recheck.createdAt).toLocaleString()} · {claim.recheck.revision?.slice(0, 12) ?? "无版本"}</small>
 										<span>{claim.recheck.evidence.summary} {claim.recheck.evidence.actual !== undefined && `实测 ${claim.recheck.evidence.actual}`}</span>
 									</div>}
@@ -878,7 +891,7 @@ export function WerewolfReportDialog({
 						{metrics.acceptanceTotal > 0 && (
 							<div>
 								<div className="cc-ww-metric-copy">
-									<dt>需求验收</dt>
+									<dt>完整原文核实</dt>
 									<dd>
 										{metrics.acceptanceVerified}/{metrics.acceptanceTotal}
 									</dd>

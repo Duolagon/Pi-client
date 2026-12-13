@@ -508,3 +508,80 @@ export async function executeWerewolfProbe(
 		return { status: "unverified", summary: "无法读取稳定快照或启动独立探针。" };
 	}
 }
+
+/** A probe measures particular inputs. Only a valid witness disproves a universal claim. */
+function inputDomain(words: string): ((x: Json) => boolean) | undefined {
+	// Do not erase restrictions just because a broader type was recognized.
+	const interval = /(?:\[|从)\s*(-?\d+)\s*(?:,|，|到)\s*(-?\d+)\s*(?:\]|之间)/u.exec(words);
+	const rest = interval ? words.replace(interval[0], "") : words;
+	if (/有效|合法|限定|限于|除外|除了|范围|大于|小于|以内|以上|以下|正数|非负数|[<>≤≥]|[0-9]\s*[-~至到]|奇数|偶数|质数|排除|长度|valid\b|bounded\b|except\b|between\b|\b(?:odd|even|prime)\b/i.test(rest))
+		return () => false;
+	const kind = /非负整数|非正整数|正整数|负整数|整数|non[- ]?negative integers?|positive integers?|negative integers?|integers?/i.exec(words)?.[0];
+	if (kind) {
+		const min = interval ? Number(interval[1]) : -Infinity;
+		const max = interval ? Number(interval[2]) : Infinity;
+		return x => typeof x === "number" && Number.isSafeInteger(x) && x >= min && x <= max &&
+			(/非负|non[- ]?negative/i.test(kind) ? x >= 0 : /非正/.test(kind) ? x <= 0 :
+				/正|positive/i.test(kind) ? x > 0 : /负|negative/i.test(kind) ? x < 0 : true);
+	}
+	if (/非空字符串|non[- ]?empty strings?/i.test(words)) return x => typeof x === "string" && x.length > 0;
+	if (/字符串|strings?\b/i.test(words)) return x => typeof x === "string";
+	return undefined;
+}
+
+/** Derive at most one additional witness from a declared domain. Never
+ * synthesize inputs for an inferred business contract or a multi-arg API. */
+function collisionWitness(probe: WerewolfProbe, quote: string, domain: ((x: Json) => boolean)[]) {
+	if (probe.kind !== "behavior" || probe.op !== "different" || !("call" in probe.left) ||
+		!("call" in probe.right) || probe.left.call.args.length !== 1 ||
+		!/唯一|无碰撞|unique|collision.free/i.test(quote) || !domain.length) return;
+	const target = probe.left.call;
+	const argument = target.args[0];
+	if (!("literal" in argument)) return;
+	const seed = argument.literal;
+	let left: Json, right: Json;
+	if (typeof seed === "number" && /(?:所有|全部|任意)整数|\b(?:all|any) integers\b/i.test(quote)) {
+		left = Math.abs(seed) || 1;
+		right = -left;
+	} else if (typeof seed === "string" && /(?:所有|全部|任意)字符串|\b(?:all|any) strings\b/i.test(quote)) {
+		left = seed;
+		right = seed.trim() !== seed ? seed.trim() : seed + " ";
+	} else return;
+	if (!domain.every(valid => valid(left) && valid(right))) return;
+	const invoke = (literal: Json) => ({ call: { ...target, args: [{ literal }] } });
+	const witness = { ...probe, left: invoke(left), right: invoke(right) };
+	if (!isDeepStrictEqual(witness, probe) && !isDeepStrictEqual([witness.left, witness.right], [probe.right, probe.left]))
+		return witness;
+}
+
+function literalLeaves(expr: Expression): Json[] {
+	if ("literal" in expr) return [expr.literal];
+	if ("pick" in expr) return literalLeaves(expr.pick.from);
+	return expr.call.args.flatMap(literalLeaves);
+}
+
+export async function verifyBoundProbe(snapshot: string, probe: WerewolfProbe, quote: string, requirement: string | undefined,
+	signal: AbortSignal, recheck = false): Promise<WerewolfProbeResult> {
+	if (probe.kind === "source") return executeWerewolfProbe(snapshot, probe, signal);
+	const uncertain = (summary: string): WerewolfProbeResult => ({ status: "unverified", summary });
+	if (!werewolfProbeBinding(probe, quote, requirement))
+		return uncertain("探针与原话中的输入、操作或预期没有明确对应关系。");
+	const inputs = [probe.left, probe.right].flatMap(expr => "literal" in expr ? [] : literalLeaves(expr));
+	const domains = [quote, requirement ?? ""].map(inputDomain).filter(d => d !== undefined);
+	if (domains.some(domain => !inputs.length || !inputs.every(domain)))
+		return uncertain("探针输入超出承诺范围或无法确认其合法性，未执行。");
+	const property = probe.op === "different" || (domains.length > 0 && !/\w+\([^()]*\)/.test(quote)) ||
+		/所有|任意|每个|每次|全部|始终|总是|无损|可逆|不受|隔离|独立|负数|纯空白|唯一|无碰撞|\b(?:all|every|any|always|independent|lossless|unique|round.trip)\b/i.test(quote);
+	const result = await executeWerewolfProbe(snapshot, probe, signal);
+	if (property && result.status === "verified") {
+		const witness = !recheck && collisionWitness(probe, quote, domains);
+		if (witness) {
+			const checked = await executeWerewolfProbe(snapshot, witness, signal);
+			if (checked.status === "contradicted")
+				return { ...checked, summary: "补充探针发现碰撞，两次复现均产生相同的键。" };
+		}
+		if (recheck) return { ...result, summary: "原反例在新版本上通过，其他输入尚未验证。" };
+		return { ...result, status: "unverified", summary: "本次样例符合预期，尚不足以证明整个适用范围。" };
+	}
+	return result;
+}
