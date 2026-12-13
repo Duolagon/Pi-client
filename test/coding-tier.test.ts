@@ -28,6 +28,9 @@ test("the tier prompt keeps orchestration opt-in on standard and standing on ult
 	assert.match(standard, new RegExp(`${WORKFLOW_LIMITS.standard.maxAgents} agents`));
 	const ultra = codingTierPromptSection("ultracode");
 	assert.match(ultra, /ultracode tier/);
+	assert.match(ultra, /adversarial-review skill/);
+	assert.match(ultra, /Never call unrefuted output verified/);
+	assert.doesNotMatch(standard, /adversarial-review/);
 	assert.match(ultra, /For every substantive task, orchestrate/);
 	assert.match(ultra, /adversarially verify/);
 	assert.match(ultra, new RegExp(`${WORKFLOW_LIMITS.ultracode.maxAgents} agents`));

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { SkillRegistry } from "../src/skill-registry.ts";
+import { BUNDLED_SKILLS, SkillRegistry } from "../src/skill-registry.ts";
 import { validateJsonSchema } from "../src/workflow-schema.ts";
 import { WorkflowService } from "../src/workflow-service.ts";
 
@@ -532,6 +532,59 @@ test("initialize persists the failed status of workflows interrupted by a restar
 			await service.close();
 		}
 	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("the adversarial-review skill's area review rejects vague findings and keeps only unrefuted ones", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pi-wf-adversarial-"));
+	const body = BUNDLED_SKILLS.find((skill) => skill.name === "adversarial-review")!.body;
+	const [schemas, , review] = [...body.matchAll(/```js\n([\s\S]*?)```/g)].map((match) => match[1]);
+	const finding = (line: number, claim: string, failure: string) =>
+		({ file: "/p/a.ts", line, severity: "high", claim, failure_scenario: failure, fix: "guard it" });
+	const scenario = "Two callers resume the same session at once and both append the entry, so it is stored twice.";
+	const verdicts: Record<string, string> = { race: "CONFIRMED", leak: "PLAUSIBLE", style: "REFUTED" };
+	const types: string[] = [];
+	let vagueRetried = false;
+	const service = new WorkflowService({
+		dataDir: () => dir,
+		callbacks: {
+			workerPath: () => workerEntryTs,
+			permissionMode: () => "auto",
+			runAgentStep: async (req) => {
+				types.push(`${req.stepKey.split("/").at(-1)}:${String(req.subagentType)}`);
+				const usage = { totalTokens: 1, cost: 0 };
+				if (req.prompt.startsWith("Review only state")) // The first answer has no failure scenario.
+					return { taskId: "vague", output: JSON.stringify({ findings: [{ file: "/p/a.ts", line: 1, severity: "high", claim: "race", failure_scenario: "maybe", fix: "x" }] }), usage };
+				if (req.prompt.startsWith("Review only secrets"))
+					return { taskId: "r2", structuredOutput: { findings: [finding(2, "leak", scenario), finding(3, "style", scenario)] }, output: "", usage };
+				const claim = Object.keys(verdicts).find((name) => req.prompt.includes(`"claim":"${name}"`))!;
+				return { taskId: `v-${claim}`, structuredOutput: { verdict: verdicts[claim], reason: claim, reproduced: claim === "race" }, output: "", usage };
+			},
+			resumeStructuredStep: async (taskId, feedback) => {
+				assert.equal(taskId, "vague");
+				assert.match(feedback, /minLength 40/);
+				vagueRetried = true;
+				return { taskId, structuredOutput: { findings: [finding(1, "race", scenario)] }, output: "", usage: { totalTokens: 1, cost: 0 } };
+			},
+		},
+	});
+	try {
+		const prelude = `const RULES = "rules"; const CHANGE = "diff"; const AREAS = [
+			{ name: "state", focus: "resume", files: ["/p/a.ts"] }, { name: "secrets", focus: "env", files: ["/p/a.ts"] }];`;
+		const wf = await service.start({ conversationId: "root", rootConversationId: "root", project: dir,
+			input: { script: schemas + prelude + review } });
+		const done = await service.wait(wf.id);
+		assert.equal(done.status, "completed", done.error);
+		assert.ok(vagueRetried, "a finding without a concrete failure scenario is sent back");
+		const result = done.result as { kept: Array<{ claim: string; verdict: string; area: string }>; refuted: Array<{ claim: string }> };
+		assert.deepEqual(result.kept.map((item) => [item.claim, item.verdict, item.area]), [["race", "CONFIRMED", "state"], ["leak", "PLAUSIBLE", "secrets"]]);
+		assert.deepEqual(result.refuted.map((item) => item.claim), ["style"]);
+		// Reviewers are read-only; each finding gets its own refuter that can run a reproduction.
+		assert.equal(types.filter((type) => type.endsWith(":Review")).length, 2);
+		assert.equal(types.filter((type) => type.endsWith(":general-purpose")).length, 3);
+	} finally {
+		await service.close();
 		await rm(dir, { recursive: true, force: true });
 	}
 });

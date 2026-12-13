@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { ExtensionAPI, ToolDefinition, ToolInfo } from "@earendil-works/pi-coding-agent";
 import { buildAgentListing, formatAgentListing, parseAgentListing } from "../src/agent-listing.ts";
-import { BUNDLED_SKILLS, bundledSkillFile } from "../src/skill-registry.ts";
+import { BUNDLED_SKILLS, bundledSkillFile, ORCHESTRATION_SKILLS } from "../src/skill-registry.ts";
 import toolControl from "../src/tool-control-extension.ts";
 import { deferredSpecialistTools } from "../src/tool-control-types.ts";
 import { ToolHostServer } from "../src/tool-host-server.ts";
@@ -112,7 +112,7 @@ test("the agent listing states the fan-out limits and keeps old listings readabl
 });
 
 test("orchestration skills are model-invocable while review skills stay user-invoked", () => {
-	for (const name of ["batch", "workflow-authoring"]) {
+	for (const name of ["batch", "workflow-authoring", "adversarial-review"]) {
 		const skill = BUNDLED_SKILLS.find((item) => item.name === name)!;
 		assert.ok(skill, name);
 		assert.equal(skill.disableModelInvocation, undefined, `${name} should be reachable by the model`);
@@ -124,4 +124,6 @@ test("orchestration skills are model-invocable while review skills stay user-inv
 	const authoring = BUNDLED_SKILLS.find((item) => item.name === "workflow-authoring")!.body;
 	assert.match(authoring, /phase\('Find', \(\) => parallel/);
 	assert.match(authoring, /key: `verify:/);
+	// Delegated children cannot run workflows, so they do not see the adversarial review guide.
+	assert.ok(ORCHESTRATION_SKILLS.has("adversarial-review"));
 });
