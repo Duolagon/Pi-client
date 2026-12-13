@@ -88,7 +88,7 @@ test("Grail judgement: grail, 愿望达成, failing test, cancel and seal, never
 		const snapshot = await service.initialize();
 		assert.equal(snapshot.engineStatus, "ready", snapshot.engineError);
 		await service.setProjectTrust({ project: snapshot.active!.project, decision: "trusted" });
-		await service.saveSettings({ permission: "auto", theme: "light", grailModel: { provider: "grail-test", id: "grail-judge-1" }, grailMaxCost: 1, grailTimeoutSec: 120 });
+		await service.saveSettings({ permission: "auto", theme: "light", grailEnabled: true, grailModel: { provider: "grail-test", id: "grail-judge-1" }, grailMaxCost: 1, grailTimeoutSec: 120 });
 		const conversationId = snapshot.active!.id;
 		assert.equal((await service.grailState(conversationId)).hasDiff, false);
 		assert.equal((await service.grailState(conversationId)).readiness, "no-checkpoint");
@@ -216,7 +216,7 @@ test("nested Git project tests selected changes against frozen siblings and reje
 		const snapshot = await service.initialize();
 		assert.equal(snapshot.engineStatus, "ready", snapshot.engineError);
 		await service.setProjectTrust({ project: snapshot.active!.project, decision: "trusted" });
-		await service.saveSettings({ permission: "auto", theme: "light", grailModel: { provider: "grail-test", id: "grail-judge-1" },
+		await service.saveSettings({ permission: "auto", theme: "light", grailEnabled: true, grailModel: { provider: "grail-test", id: "grail-judge-1" },
 			autoRoute: true, modelRouting: { plan: { provider: "grail-test", id: "grail-blind" } } });
 		const conversationId = snapshot.active!.id;
 		const started = Date.now();

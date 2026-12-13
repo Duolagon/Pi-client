@@ -44,8 +44,6 @@ import {
 	Folder,
 	GitBranch,
 	WifiOff,
-	Moon,
-	Sun,
 	Pin,
 	MessageSquare,
 	CornerDownRight,
@@ -84,7 +82,7 @@ import { LiveComposer, type BuiltinSlashAction } from "./LiveComposer.tsx";
 import { goalCostLabel, parseGoalCommand } from "../goal-mode.ts";
 import { planRelativePath } from "../plan-path.ts";
 import { WorkspacePicker } from "./WorkspacePicker.tsx";
-import { GrailEmblem, HolyGrailIcon, MagicCircleBackdrop, MagicCircleLoader, getServantInfo } from "./GrailIcons.tsx";
+import { GrailEmblem, HolyGrailIcon, MagicCircleBackdrop, MagicCircleLoader } from "./GrailIcons.tsx";
 import { SubagentPanel, type SubagentPanelHandle } from "./SubagentPanel.tsx";
 import { SubagentTranscriptView } from "./SubagentTranscriptView.tsx";
 import { SubagentApprovals } from "./SubagentApprovals.tsx";
@@ -248,8 +246,6 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const [stoppingRunId, setStoppingRunId] = useState<string>();
 	const [sidebar, setSidebar] = useState(true);
 	const [workspacesOpen, setWorkspacesOpen] = useState(true);
-	const [finishedTasksOpen, setFinishedTasksOpen] = useState(false);
-	const [dismissedFinishedAt, setDismissedFinishedAt] = useState<Record<string, number>>({});
 	const [historyScope, setHistoryScope] = useState<"all" | "project">("all");
 	const [returnToSettings, setReturnToSettings] = useState(false);
 	const sidebarScrollTop = useRef(0);
@@ -525,7 +521,9 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		setPane(null);
 		setPreviewUrl(url);
 	}, [setPane, setPreviewUrl]);
-	const { state: werewolf, toggle: toggleWerewolf, configure: configureWerewolf, toggling: togglingWerewolf, setDisputed } = useWerewolf(api.werewolf, activeConversationId);
+	const grailEnabled = snapshot?.settings.grailEnabled === true;
+	const werewolfEnabled = snapshot?.settings.werewolfEnabled === true;
+	const { state: werewolf, toggle: toggleWerewolf, configure: configureWerewolf, toggling: togglingWerewolf, setDisputed } = useWerewolf(api.werewolf, activeConversationId, werewolfEnabled);
 	const [lastCosts, setLastCosts] = useState<AuxiliaryEvent>();
 	useEffect(() => api.onAuxiliaryCosts?.(event => {
 		if (event.conversationId === activeConversationId) setLastCosts(event);
@@ -533,7 +531,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const usage = sessionUsage(snapshot, lastCosts, grail, werewolf);
 	const currentTurnData = turnData?.conversationId === activeConversationId ? turnData : undefined;
 	const hasContextEdits = useMemo(() => currentTurnData?.entries.entries.some(entry => entry.type === "context_edit"), [currentTurnData]);
-	const needsAssistantHistory = hasContextEdits || Boolean(werewolf?.reviews.length);
+	const needsAssistantHistory = hasContextEdits || Boolean(werewolfEnabled && werewolf?.reviews.length);
 	const assistantData = useMemo(() => currentTurnData
 		? displayTurnHistory(rawHistory, currentTurnData.entries, { includeAssistants: needsAssistantHistory, running }) : undefined,
 		[rawHistory, currentTurnData, needsAssistantHistory, running]);
@@ -554,7 +552,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	useEffect(() => {
 		setActiveWerewolfReportId(undefined);
 	}, [activeConversationId]);
-	const reviewModel = snapshot ? reviewRoutes(snapshot.settings, snapshot.models, snapshot.state?.model).werewolf?.id : undefined;
+	const reviewModel = werewolfEnabled && snapshot ? reviewRoutes(snapshot.settings, snapshot.models, snapshot.state?.model).werewolf?.id : undefined;
 	const werewolfToggleLabel = werewolf?.enabled ? "停用自动核验" : "启用自动核验";
 	const werewolfHelp = "在有 Git 检查点的回复结束后独立核对关键承诺，会额外调用核验模型。";
 	const changeWerewolf = () => {
@@ -656,16 +654,20 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		setGrailReportId(null);
 		setGrail(null);
 		loadGrail(activeConversationId);
-	}, [activeConversationId, loadGrail]);
+	}, [activeConversationId, grailEnabled, loadGrail]);
 	// A finished turn may have created the wish's first checkpoint.
 	useEffect(() => {
-		if (!running) loadGrail(activeConversationRef.current);
-	}, [running, loadGrail]);
+		if (!running && grailEnabled) loadGrail(activeConversationRef.current);
+	}, [running, grailEnabled, loadGrail]);
 	useEffect(() => {
 		const visible = () => document.visibilityState === "visible" && document.hasFocus();
 		const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 		const off = api.grail.onEvent((event) => {
 			if (event.conversationId !== activeConversationRef.current) return;
+			if (!grailEnabled) {
+				if (event.type !== "grail_progress") loadGrail(event.conversationId);
+				return;
+			}
 			// A poll started before this event cannot overwrite it, even if IPC finishes later.
 			grailRefresh.current++;
 			const now = Date.now();
@@ -706,7 +708,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 			window.removeEventListener("focus", resume);
 			document.removeEventListener("visibilitychange", resume);
 		};
-	}, [api, app.fail, loadGrail]);
+	}, [api, app.fail, grailEnabled, loadGrail]);
 	useEffect(() => {
 		if (!grailReveal) return;
 		const timer = setTimeout(() => setGrailReveal(false), 1800);
@@ -1252,7 +1254,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 				const parsed = parseGoalCommand(argument);
 				if (parsed.action === "status") {
 					const g = snapshot.active?.goal;
-					const labels = { running: "进行中", stopped: "已停止", achieved: "已完成", max_turns: "已达轮数上限", max_cost: "已达费用上限" };
+					const labels = { running: "进行中", stopped: "已停止", achieved: "模型报告已完成", max_turns: "已达轮数上限", max_cost: "已达费用上限" };
 					app.setNotice(
 						g
 							? `目标模式（${labels[g.status]} · ${g.turnsUsed}/${g.maxTurns} 轮${goalCostLabel(g) ? ` · ${goalCostLabel(g)}` : ""}）：${g.objective}${g.stopReason ? `（${g.stopReason}）` : ""}`
@@ -1419,13 +1421,11 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		} else if (action === "stats") {
 			setUsageOpen(true);
 		} else if (action === "grail") {
-			if (blocked) app.setNotice("请等待当前任务结束后再发起鉴定。");
-			else if (grail?.running) {
-				app.setNotice("重新开始鉴定。");
-				startGrail();
-			}
+			if (!grailEnabled) app.setNotice("请在设置 → 模型路由与评审中开启圣杯祈愿。");
+			else if (blocked) app.setNotice("请等待当前任务结束后再发起鉴定。");
+			else if (grail?.running) app.setNotice("鉴定已在进行中。");
 			else if (grail?.readiness === "needs-trust") setTrustOpen(true);
-			else if (grail?.readiness === "not-git" || grail?.readiness === "no-checkpoint") app.setNotice(grail.readinessReason ?? "当前需求暂时无法鉴定。");
+			else if (!grail?.hasDiff) app.setNotice(grail?.readinessReason ?? "当前需求暂时无法鉴定。");
 			else startGrail();
 		}
 	};
@@ -1809,7 +1809,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	};
 	const inPlanMode = activePermMode === "plan";
 	const showGrailStatus = Boolean(
-		snapshot.active &&
+		grailEnabled && snapshot.active &&
 			grail?.conversationId === snapshot.active.id &&
 			(grail.hasDiff || grail.running || grail.verdicts.length > 0 || grail.readiness === "needs-trust" || grail.readiness === "snapshot-error"),
 	);
@@ -1902,7 +1902,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		{ id: "rewind", label: "检查点与代码回滚 (/rewind)", keywords: "git checkpoint restore", disabled: !snapshot.active, run: () => { openCheckpoint(); } },
 		{ id: "tasks", label: "后台任务、子 Agent 与 Worktree (/tasks)", keywords: "subagent external codex claude kimi antigravity agy", run: () => { setTaskInitialId(undefined); setTasksOpen(true); } },
 		{ id: "workflows", label: "Workflow 运行记录 (/workflows)", keywords: "workflow orchestration fanout 工作流 编排", run: () => { setTaskInitialId(undefined); setTasksOpen(true); requestTasksTab("workflows"); } },
-		{ id: "werewolf", label: werewolfToggleLabel, keywords: `werewolf audit verifier verification 幻觉 独立验收 ${werewolfHelp}`, disabled: !werewolf || togglingWerewolf, run: changeWerewolf },
+		...(werewolfEnabled ? [{ id: "werewolf", label: werewolfToggleLabel, keywords: `werewolf audit verifier verification 幻觉 独立验收 ${werewolfHelp}`, disabled: !werewolf || togglingWerewolf, run: changeWerewolf }] : []),
 		{ id: "agents", label: "Agents 与子 Agent (/agents)", keywords: "agents subagent custom reviewer", run: () => setAgentsOpen(true) },
 		{ id: "mcp", label: "MCP 服务器管理 (/mcp)", keywords: "mcp servers oauth", run: () => setMcpOpen(true) },
 		{ id: "hooks", label: "生命周期 Hooks 管理 (/hooks)", keywords: "hooks pretooluse posttooluse", run: () => setControlsTab("hooks") },
@@ -1922,7 +1922,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		{ id: "compact", label: "压缩会话上下文 (/compact)", keywords: "compact context", disabled: blocked || !history.messages.length, run: () => void app.command({ type: "compact" }) },
 		{ id: "ultracode", label: snapshot.active?.codingTier === "ultracode" ? "切回标准档位 (/ultracode off)" : "开启 Ultracode 并行编排 (/ultracode)", keywords: "ultracode swarm parallel 编排 复核", disabled: !snapshot.active || snapshot.active.kind === "subagent", run: () => handleBuiltinSlash("ultracode") },
 		{ id: "multi", label: snapshot.active?.codingTier === "multi" ? "切回标准档位 (/multi off)" : "开启 Multi 多执行器协同 (/multi)", keywords: "multi codex claude kimi 协同 路由", disabled: !snapshot.active || snapshot.active.kind === "subagent", run: () => handleBuiltinSlash("multi") },
-		{ id: "grail", label: `${grailText.start} (/grail)`, keywords: "grail judge review 圣杯 鉴定 验收", disabled: !snapshot.active || blocked, run: () => handleBuiltinSlash("grail") },
+		...(grailEnabled ? [{ id: "grail", label: `${grailText.start} (/grail)`, keywords: "grail judge review 圣杯 鉴定 验收", disabled: !snapshot.active || blocked, run: () => handleBuiltinSlash("grail") }] : []),
 		{ id: "export", label: "导出当前会话为 Markdown (/export)", keywords: "export markdown save 导出", disabled: !snapshot.active || blocked, run: () => exportActive() },
 		{ id: "fork", label: "创建当前会话副本 (/fork)", keywords: "fork clone duplicate 分叉 副本", disabled: !snapshot.active || blocked || changing, run: () => handleBuiltinSlash("fork") },
 		{ id: "rename", label: "重命名当前会话 (/rename)", keywords: "rename title 重命名", disabled: !snapshot.active, run: () => handleBuiltinSlash("rename") },
@@ -1951,23 +1951,14 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		</button>
 	);
 	const attention: AttentionItem[] = snapshot.conversations
-		.filter((conversation) => {
-			if (conversation.archived || conversation.parentConversationId) return false;
-			const activity = app.activity[conversation.id];
-			const phase = app.runPhases[conversation.id];
-			if (!activity && !phase) return false;
-			if (!activity && dismissedFinishedAt[conversation.id] && dismissedFinishedAt[conversation.id] >= conversation.updatedAt) {
-				return false;
-			}
-			return true;
-		})
+		.filter(item => !item.archived && !item.parentConversationId && app.activity[item.id])
 		.sort((a, b) => b.updatedAt - a.updatedAt)
 		.map((conversation) => {
 			const activity = app.activity[conversation.id];
 			const phase = activity === "approval" ? "approval" : app.runPhases[conversation.id] ?? "running";
 			return {
 				id: conversation.id, title: conversation.title, detail: `${projectName(snapshot, conversation.project)} · ${runLabels[phase]}`,
-				state: activity === "approval" ? "approval" : activity ? "running" : "done",
+				state: activity === "approval" ? "approval" : "running",
 				open: () => {
 					if (snapshot.active?.id === conversation.id) {
 						setDeferredApproval(undefined);
@@ -2014,7 +2005,6 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const latestGrailVerdict = latestVerdict(activeGrail);
 	const historicalGrail = activeGrail?.verdicts.at(-1);
 	const grailReportVerdict = grailReportId ? activeGrail?.verdicts.find((verdict) => verdict.id === grailReportId) : undefined;
-	const servant = isGrail ? getServantInfo(snapshot.state?.model?.id) : null;
 	const inspectorOpen = Boolean(pane || previewUrl);
 	const reviewing = pane === "changes";
 	const fullReview = reviewing && (focusReview || viewportWidth <= 860);
@@ -2168,7 +2158,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 							onClick={() => startNewConversation()}
 						>
 							<Plus size={17} />
-							<span>{isGrail ? "召唤新会话" : "新建会话"}</span>
+							<span>新建会话</span>
 							<kbd aria-hidden="true">⌘N</kbd>
 						</button>
 						<div className="cl-side-action-row">
@@ -2203,23 +2193,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 						ref={restoreSidebarScroll}
 						onScroll={(event) => { sidebarScrollTop.current = event.currentTarget.scrollTop; }}
 					>
-						<TaskAttention
-							items={attention}
-							openAll={openTaskManager}
-							showFinished={finishedTasksOpen}
-							toggleFinished={() => setFinishedTasksOpen((open) => !open)}
-							onClearFinished={() => {
-								const now = Date.now();
-								setDismissedFinishedAt((prev) => {
-									const next = { ...prev };
-									for (const item of attention) {
-										if (item.state === "done") next[item.id] = now;
-									}
-									return next;
-								});
-								setFinishedTasksOpen(false);
-							}}
-						/>
+						<TaskAttention items={attention} openAll={openTaskManager} />
 						{snapshot.projects.length > 0 && (
 							<section className="cl-side-workspaces" aria-label="工作目录">
 								<button
@@ -2557,7 +2531,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								)}
 							</button>
 						</div>
-						{snapshot.active && api.werewolf && (
+						{werewolfEnabled && snapshot.active && api.werewolf && (
 							<WerewolfRadarControl
 								model={reviewModel}
 								state={werewolf}
@@ -2569,25 +2543,6 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								onOpenReview={rev => setActiveWerewolfReportId(rev.id)}
 							/>
 						)}
-						<button
-							type="button"
-							className={`cc-theme-pill ${isGrail ? "grail" : ""}`}
-							aria-label="切换主题"
-							disabled={blocked}
-							title="一键切换外观主题：浅色 / 深色 / 圣杯（二次元）"
-							onClick={() => void cycleTheme()}
-						>
-							<span key={snapshot.settings.theme} className="cc-theme-icon-spin">
-								{isGrail ? (
-									<HolyGrailIcon width={14} height={14} />
-								) : snapshot.settings.theme === "dark" ? (
-									<Moon size={13} />
-								) : (
-									<Sun size={13} />
-								)}
-							</span>
-							<span>{isGrail ? "圣杯" : snapshot.settings.theme === "dark" ? "深色" : "浅色"}</span>
-						</button>
 						<div
 							className="cc-more-wrap"
 							ref={moreMenuRef}
@@ -2622,21 +2577,6 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								<div ref={moreMenuNodeRef} className="cc-more-menu" role="menu" aria-label="更多工具菜单">
 									<div className="cc-more-group">
 										<div className="cc-more-label">工作区与会话</div>
-										{api.werewolf && <button
-											type="button"
-											role="menuitem"
-											className="cc-more-item"
-											disabled={!werewolf || togglingWerewolf}
-											title={werewolfHelp}
-											aria-description={werewolfHelp}
-											onClick={() => {
-												setMoreMenuOpen(false);
-												changeWerewolf();
-											}}
-										>
-											<MoonWatchIcon size={14} />
-											<span>{werewolfToggleLabel}</span>
-										</button>}
 										<button
 											type="button"
 											role="menuitem"
@@ -3075,7 +3015,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 											assistantEntryIds={assistantData?.ids}
 											retryUsage={assistantData?.retryUsage}
 											onContinueDraft={!blocked && !app.draftLoading ? continueDraft : undefined}
-											werewolfReviews={werewolf?.reviews}
+											werewolfReviews={werewolfEnabled ? werewolf?.reviews : undefined}
 											onReplayWerewolf={activeConversationId && api.werewolf?.replay ? (reviewId, claimId) => api.werewolf.replay(activeConversationId, reviewId, claimId) : undefined}
 											onConfrontWerewolf={confrontWerewolfPrompt}
 											onDisputeWerewolf={setDisputed}
@@ -3126,10 +3066,8 @@ function Desktop({ api }: { api: DesktopAPI }) {
 													{snapshot.active
 														? !snapshot.models.length
 															? "连接模型，开始第一个任务"
-															: isGrail ? "向圣杯许下你的编程愿望" : "今天想一起构建什么？"
-														: isGrail
-															? "选择召唤结界（工作目录）"
-															: snapshot.models.length ? "选择工作目录开始" : "连接模型并选择项目"}
+															: "今天想一起构建什么？"
+														: snapshot.models.length ? "选择工作目录开始" : "连接模型并选择项目"}
 												</h1>
 												{snapshot.active && project && (
 													<div className="pi-workspace-context" title={`${project.path}${gitSummary?.branch ? ` · ${gitSummary.branch}` : ""}`}>
@@ -3145,16 +3083,6 @@ function Desktop({ api }: { api: DesktopAPI }) {
 													</div>
 												)}
 											</div>
-											{isGrail && servant && (
-												<div className="grail-servant-badge">
-													<span className="grail-servant-rarity">{servant.rarity}</span>
-													<span className="grail-servant-class" style={{ color: servant.accent }}>
-														{servant.className}
-													</span>
-													<span>· {servant.title}</span>
-													{snapshot.state?.model?.id && <span>({snapshot.state.model.name || snapshot.state.model.id})</span>}
-												</div>
-											)}
 											{(!snapshot.active || !snapshot.models.length) && (
 												<div className="cc-onboard-steps" role="region" aria-label="快速开始步骤">
 													<div className={`cc-onboard-step ${snapshot.models.length > 0 ? "done" : "current"}`}>
@@ -3591,7 +3519,6 @@ function Desktop({ api }: { api: DesktopAPI }) {
 							onUpdateSandbox={saveSandbox}
 							openSettings={() => { setConnecting(!snapshot.models.length); setSettings(true); }}
 							onBuiltinSlash={handleBuiltinSlash}
-							onOpenPalette={() => setPaletteOpen(true)}
 							welcome={welcome}
 							onCompactInstructions={(customInstructions) => void app.command({ type: "compact", customInstructions })}
 							onBtw={(q) => void runBtw(q)}
@@ -3649,7 +3576,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 							})()}
 							fail={app.fail}
 						/>}
-						{welcome && werewolf?.enabled && (
+						{welcome && werewolfEnabled && werewolf?.enabled && (
 							<div className="cc-review-disclosure">
 								<MoonWatchIcon size={15} />
 								<span>自动核验可能额外调用模型</span>
@@ -4274,7 +4201,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 				/>
 			)}
 			{usageOpen && <UsageStatsDialog close={() => setUsageOpen(false)} />}
-			{grailReportVerdict && grail && (
+			{grailEnabled && grailReportVerdict && grail && (
 				<GrailReportDialog
 					verdict={grailReportVerdict}
 					history={grail.verdicts}
@@ -4288,7 +4215,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 					close={() => setGrailReportId(null)}
 				/>
 			)}
-			{grailReveal && latestGrailVerdict?.grade === "grail" && <GrailReveal label={grailText.grades.grail} />}
+			{grailEnabled && grailReveal && latestGrailVerdict?.grade === "grail" && <GrailReveal label={grailText.grades.grail} />}
 			{doctorOpen && <DoctorDialog close={() => setDoctorOpen(false)} onNotice={(msg) => app.setNotice(msg)} />}
 			{kaggleBrowserConversation && (
 				<KaggleBrowserDialog

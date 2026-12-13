@@ -25,7 +25,7 @@ interface GrailInternals {
 	grailModelRun(cwd: string, model: { provider: string; id: string }, prompt: string, budget: { spent: number; max: number }, deadline: number, signal: AbortSignal, id: string): Promise<string>;
 }
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, enable = true) {
 	const fixture = await createCoreFixture();
 	const service = new DesktopService({
 		dataDir: fixture.dataDir,
@@ -40,11 +40,35 @@ async function setup(t: TestContext) {
 		await fixture.cleanup();
 	});
 	const snapshot = await service.initialize();
+	if (enable) await service.saveSettings({ permission: "ask", theme: "light", grailEnabled: true });
 	const id = snapshot.active!.id;
 	const events: GrailEvent[] = [];
 	service.subscribeGrail((event) => events.push(event));
 	return { service, internals: service as unknown as GrailInternals, fixture, id, events };
 }
+
+test("quality features require separate opt-in even for a legacy conversation and Grail theme", async t => {
+	const { service, id, events } = await setup(t, false);
+	const base = { permission: "ask", theme: "grail" } as const;
+	assert.equal((await service.werewolfState(id)).enabled, false);
+	assert.equal((await service.grailState(id)).readiness, "disabled");
+	await assert.rejects(service.startGrail(id), /圣杯祈愿/);
+	await assert.rejects(service.sealGrailWish(id), /圣杯祈愿/);
+	await assert.rejects(service.setWerewolfEnabled(id, true), /狼人杀/);
+	await assert.rejects(service.configureWerewolf(id, { projectDefault: true }), /狼人杀/);
+	await assert.rejects(service.saveSettings({ ...base, grailEnabled: "false" as unknown as boolean }), /开关/);
+	assert.equal(events.length, 0);
+	await service.saveSettings({ ...base, werewolfEnabled: true });
+	assert.equal((await service.werewolfState(id)).enabled, true);
+	await service.setWerewolfEnabled(id, true);
+	assert.equal((await service.grailState(id)).readiness, "disabled");
+	await service.saveSettings({ ...base, werewolfEnabled: false, grailEnabled: true });
+	assert.equal((await service.werewolfState(id)).enabled, false);
+	assert.notEqual((await service.grailState(id)).readiness, "disabled");
+	await service.saveSettings({ ...base, grailEnabled: false });
+	assert.equal((await service.grailState(id)).readiness, "disabled");
+	assert.equal((await service.werewolfState(id)).enabled, false);
+});
 
 function verdict(conversationId: string, run: ReviewRun): GrailVerdict {
 	return {

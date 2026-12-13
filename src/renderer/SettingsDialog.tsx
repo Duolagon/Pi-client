@@ -74,6 +74,8 @@ const searchFields: Record<Section, SearchField[]> = {
 		{ label: "实验性 Agent Teams 多成员协作" },
 	],
 	routing: [
+		{ label: "狼人杀 · 自动核验", keywords: "狼人 狼 自动验证 werewolf" },
+		{ label: "圣杯祈愿 · 手动鉴定", keywords: "grail 圣杯鉴定 质量鉴定" },
 		{ label: "标准档智能模型路由", keywords: "自动分流 智能调度 盲解 虚拟模型" },
 		{ label: "备用模型", keywords: "fallback" },
 		{ label: "鉴定评审模型", keywords: "grail 圣杯鉴定 质量鉴定" },
@@ -234,6 +236,8 @@ export function SettingsDialog({
 	const [autoRoute, setAutoRoute] = useState(settings.autoRoute === true);
 	const initialFallback = settings.fallbackModel ? `${settings.fallbackModel.provider}/${settings.fallbackModel.id}` : "";
 	const [fallbackModel, setFallbackModel] = useState(initialFallback);
+	const [grailEnabled, setGrailEnabled] = useState(settings.grailEnabled === true);
+	const [werewolfEnabled, setWerewolfEnabled] = useState(settings.werewolfEnabled === true);
 	const initialGrailModel = settings.grailModel ? `${settings.grailModel.provider}/${settings.grailModel.id}` : "";
 	const [grailModel, setGrailModel] = useState(initialGrailModel);
 	const initialGrailCost = settings.grailMaxCost !== undefined ? String(settings.grailMaxCost) : "";
@@ -337,7 +341,8 @@ export function SettingsDialog({
 			cronEnabled !== (settings.cronEnabled !== false) ||
 			agentTeams !== (settings.agentTeams === true) ||
 			disableAllHooks !== (settings.disableAllHooks === true),
-		routing: autoRoute !== Boolean(settings.autoRoute) || MODEL_ROUTING_ROLES.some((role) => routing[role] !== initialRouting[role]) ||
+		routing: grailEnabled !== Boolean(settings.grailEnabled) || werewolfEnabled !== Boolean(settings.werewolfEnabled) ||
+			autoRoute !== Boolean(settings.autoRoute) || MODEL_ROUTING_ROLES.some((role) => routing[role] !== initialRouting[role]) ||
 			fallbackModel !== initialFallback ||
 			grailModel !== initialGrailModel ||
 			grailCostText.trim() !== initialGrailCost ||
@@ -546,12 +551,12 @@ export function SettingsDialog({
 			return;
 		}
 		const grailCost = grailCostText.trim() ? Number(grailCostText.trim()) : null;
-		if (grailCost !== null && (!Number.isFinite(grailCost) || grailCost < 0.01 || grailCost > 1000)) {
+		if (grailEnabled && grailCost !== null && (!Number.isFinite(grailCost) || grailCost < 0.01 || grailCost > 1000)) {
 			reportField("routing", "单次鉴定费用上限", "单次鉴定费用上限需为 0.01–1000 美元，留空表示默认 2 美元。");
 			return;
 		}
 		const grailTimeout = grailTimeoutText.trim() ? Number(grailTimeoutText.trim()) : null;
-		if (grailTimeout !== null && (!/^\d+$/.test(grailTimeoutText.trim()) || grailTimeout < 30 || grailTimeout > 7200)) {
+		if (grailEnabled && grailTimeout !== null && (!/^\d+$/.test(grailTimeoutText.trim()) || grailTimeout < 30 || grailTimeout > 7200)) {
 			reportField("routing", "鉴定超时", "鉴定超时需为 30–7200 秒的整数，留空表示默认 900 秒。");
 			return;
 		}
@@ -597,9 +602,11 @@ export function SettingsDialog({
 			}
 			if (autoRoute !== Boolean(settings.autoRoute)) update.autoRoute = autoRoute;
 			if (fallbackModel !== initialFallback) update.fallbackModel = parseRoutingKey(fallbackModel) ?? null;
-			if (grailModel !== initialGrailModel) update.grailModel = parseRoutingKey(grailModel) ?? null;
-			if (grailCostText.trim() !== initialGrailCost) update.grailMaxCost = grailCost;
-			if (grailTimeoutText.trim() !== initialGrailTimeout) update.grailTimeoutSec = grailTimeout;
+			if (grailEnabled !== Boolean(settings.grailEnabled)) update.grailEnabled = grailEnabled;
+			if (werewolfEnabled !== Boolean(settings.werewolfEnabled)) update.werewolfEnabled = werewolfEnabled;
+			if (grailEnabled && grailModel !== initialGrailModel) update.grailModel = parseRoutingKey(grailModel) ?? null;
+			if (grailEnabled && grailCostText.trim() !== initialGrailCost) update.grailMaxCost = grailCost;
+			if (grailEnabled && grailTimeoutText.trim() !== initialGrailTimeout) update.grailTimeoutSec = grailTimeout;
 			if (agentDir.trim() !== (settings.agentDir ?? "")) update.agentDir = agentDir.trim();
 			if (proxy.trim() !== (settings.proxy ?? "")) update.proxy = proxy.trim();
 			if (noProxy.trim() !== (settings.noProxy ?? "")) update.noProxy = noProxy.trim();
@@ -698,7 +705,9 @@ export function SettingsDialog({
 			const label = navQuery.includes("协议") ? "接口协议" : navQuery.includes("模型 id") ? "自定义模型 ID" : "API 地址";
 			reveal(target, { label, advanced: true });
 		} else {
-			reveal(target, field);
+			if (!grailEnabled && field && ["鉴定评审模型", "单次鉴定费用上限", "鉴定超时"].includes(field.label))
+				reveal(target, { label: "圣杯祈愿 · 手动鉴定" });
+			else reveal(target, field);
 		}
 	};
 
@@ -1527,51 +1536,30 @@ export function SettingsDialog({
 					<div className="cc-settings-card">
 						<div className="live-settings-intro">
 							<h3>模型路由与独立评审</h3>
-							<p className="subtle-note">为模型过载、质量鉴定和不同的子 Agent 分别选择模型。</p>
-						</div>
-						<div className="field-label">
-							<label className="live-setting-toggle">
-								<input type="checkbox" aria-label="标准档智能模型路由" checked={autoRoute}
-									disabled={pending} onChange={event => setAutoRoute(event.target.checked)} />
-								<span>标准档智能模型路由</span>
-							</label>
-							<small>简短问答、方案设计和代码审查分别使用下方 Explore、Plan、Review 的模型。改代码和不确定的请求沿用主模型。工具续跑沿用本轮模型。</small>
-							{autoRoute && <>
-								<small>所选服务商会收到会话上下文。路由在本机判断，切换模型可能影响缓存。</small>
-								{!Object.values(routing).some(reachable) &&
-									<small className="field-warning">尚未选择可用的角色模型，请在下方选择至少一个。</small>}
-								<small>盲解用 Plan，对照优先用鉴定评审模型。狼人杀先核对本机证据，需要模型时优先用 Review，其次用 Plan。</small>
-								<small style={{ overflowWrap: "anywhere" }}>
-									盲解 · {modelLabel(quality.blind)}<br />
-									对照 · {modelLabel(quality.comparison)}<br />
-									狼人杀 · {modelLabel(quality.werewolf)}
-								</small>
-							</>}
-						</div>
-						<div className="field-label">
-							备用模型（主模型过载时仅接手当前回合）
-							<SelectPopover
-								ariaLabel="备用模型"
-								field
-								direction="down"
-								value={fallbackModel}
-								disabled={pending}
-								options={[
-									{ value: "", label: "不使用" },
-									...(fallbackModel && !models.some((m) => `${m.provider}/${m.id}` === fallbackModel)
-										? [{ value: fallbackModel, label: `${fallbackModel}（当前不可用）` }]
-										: []),
-									...models.map((m) => ({
-										value: `${m.provider}/${m.id}`,
-										label: `${m.name || m.id} · ${m.provider}`,
-									})),
-								]}
-								onChange={(val) => setFallbackModel(val)}
-							/>
-							<small>主模型因过载、限流或服务端错误在自动重试后仍失败时，切换到这里的模型并继续一次。</small>
 						</div>
 						<fieldset className="live-routing">
-							<legend>{theme === "grail" ? "圣杯鉴定" : "质量鉴定"}</legend>
+							<legend>代码质量评测</legend>
+							<div className="field-label">
+								<label className="live-setting-toggle">
+									<input type="checkbox" aria-label="狼人杀 · 自动核验" checked={werewolfEnabled}
+										disabled={pending} onChange={event => setWerewolfEnabled(event.target.checked)} />
+									<span>狼人杀 · 自动核验</span>
+								</label>
+								<small>自动核对回复中的关键结论。受信任的 Git 项目可能额外计费。新项目默认核验，已有项目和会话沿用原设置。</small>
+								{werewolfEnabled && <small>核验模型 · {modelLabel(quality.werewolf)}</small>}
+							</div>
+							<div className="field-label">
+								<label className="live-setting-toggle">
+									<input type="checkbox" aria-label="圣杯祈愿 · 手动鉴定" checked={grailEnabled}
+										disabled={pending} onChange={event => setGrailEnabled(event.target.checked)} />
+									<span>圣杯祈愿 · 手动鉴定</span>
+								</label>
+								<small>手动发起后复测代码改动并调用评审模型。默认预算为每次 2 美元。</small>
+							</div>
+						</fieldset>
+						{grailEnabled && <fieldset className="live-routing">
+							<legend>鉴定选项</legend>
+							<small style={{ overflowWrap: "anywhere" }}>盲解 · {modelLabel(quality.blind)}<br />对照 · {modelLabel(quality.comparison)}</small>
 							<div className="field-label">
 								评审模型
 								<SelectPopover
@@ -1631,7 +1619,42 @@ export function SettingsDialog({
 									<small>可设置 30–7200 秒。</small>
 								</label>
 							</div>
-						</fieldset>
+						</fieldset>}
+						<div className="field-label">
+							<label className="live-setting-toggle">
+								<input type="checkbox" aria-label="标准档智能模型路由" checked={autoRoute}
+									disabled={pending} onChange={event => setAutoRoute(event.target.checked)} />
+								<span>标准档智能模型路由</span>
+							</label>
+							<small>简短问答、方案设计和代码审查分别使用下方 Explore、Plan、Review 的模型。改代码和不确定的请求沿用主模型。工具续跑沿用本轮模型。</small>
+							{autoRoute && <>
+								<small>所选服务商会收到会话上下文。路由在本机判断，切换模型可能影响缓存。</small>
+								{!Object.values(routing).some(reachable) &&
+									<small className="field-warning">尚未选择可用的角色模型，请在下方选择至少一个。</small>}
+							</>}
+						</div>
+						<div className="field-label">
+							备用模型（主模型过载时仅接手当前回合）
+							<SelectPopover
+								ariaLabel="备用模型"
+								field
+								direction="down"
+								value={fallbackModel}
+								disabled={pending}
+								options={[
+									{ value: "", label: "不使用" },
+									...(fallbackModel && !models.some((m) => `${m.provider}/${m.id}` === fallbackModel)
+										? [{ value: fallbackModel, label: `${fallbackModel}（当前不可用）` }]
+										: []),
+									...models.map((m) => ({
+										value: `${m.provider}/${m.id}`,
+										label: `${m.name || m.id} · ${m.provider}`,
+									})),
+								]}
+								onChange={(val) => setFallbackModel(val)}
+							/>
+							<small>主模型因过载、限流或服务端错误在自动重试后仍失败时，切换到这里的模型并继续一次。</small>
+						</div>
 						<fieldset className="live-routing">
 							<legend>子 Agent 模型路由与自动升档</legend>
 							<small>
@@ -1660,7 +1683,7 @@ export function SettingsDialog({
 											onChange={(val) => setRouting((current) => ({ ...current, [role]: val }))}
 										/>
 										<small>{ROUTING_LABELS[role].hint}</small>
-										{role === "review" && sameAsMain(quality.werewolf ? modelLabel(quality.werewolf) : "", true) && (
+										{werewolfEnabled && role === "review" && sameAsMain(quality.werewolf ? modelLabel(quality.werewolf) : "", true) && (
 											<small className="field-warning" role="note">
 												当前核验与写代码使用同一个模型。可为 Review 选择其他模型，减少自我确认偏差。
 											</small>

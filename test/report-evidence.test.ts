@@ -117,7 +117,7 @@ test("a clipped planner history cannot disambiguate a repeated command or rechec
 test("local disputes survive restart without altering the historical verdict, facts or cost", async t => {
 	const dir = await mkdtemp(join(tmpdir(), "pi-wolf-record-"));
 	t.after(() => rm(dir, { recursive: true, force: true }));
-	const service = new WerewolfService(dir);
+	const service = new WerewolfService(dir, () => true);
 	const reply = "## `alpha.test.mjs`\n测试全部通过。";
 	await service.start("one", { entryId: "reply", checkpointId: "point", timestamp: 1 }, input(reply),
 		async () => "hash", async () => '{"claims":[]}');
@@ -128,7 +128,7 @@ test("local disputes survive restart without altering the historical verdict, fa
 	await assert.rejects(service.setDisputed("two", report.id, "1", true));
 	await service.setDisputed("one", report.id, "1", true);
 	await service.close();
-	const restored = new WerewolfService(dir);
+	const restored = new WerewolfService(dir, () => true);
 	t.after(() => restored.close());
 	const saved = await restored.state("one");
 	assert.equal(saved.spentUsd, state.spentUsd);

@@ -307,28 +307,6 @@ body.cc-resizing .cc-terminal-track {
 	box-shadow: none;
 }
 
-.cc-theme-pill {
-	background: transparent;
-	border-color: transparent;
-	height: 30px;
-	padding: 0 8px;
-	color: var(--cl-2);
-	transition: background var(--dur-fast) ease, color var(--dur-fast) ease, transform var(--dur-micro) ease;
-}
-
-.cc-theme-pill:hover:not(:disabled) {
-	background: var(--cl-hover);
-	border-color: transparent;
-	color: var(--cl-1);
-}
-
-.cc-theme-pill.grail:hover:not(:disabled) {
-	background: linear-gradient(135deg, rgba(242, 201, 107, 0.26) 0%, rgba(142, 162, 255, 0.22) 100%);
-	border-color: rgba(242, 201, 107, 0.65);
-	color: #fff1b8;
-	box-shadow: 0 0 14px rgba(242, 201, 107, 0.24);
-}
-
 /* ── 3. Modals, Popovers & Tactile Micro-interactions ── */
 
 .modal[open] .modal-shell {
@@ -1935,6 +1913,8 @@ button:not(:disabled):active {
 	-webkit-appearance: none;
 	width: 34px;
 	height: 20px;
+	min-height: 0;
+	padding: 0;
 	margin: 1px 0 0;
 	border-radius: 999px;
 	border: 1px solid transparent;
@@ -2418,13 +2398,11 @@ button:not(:disabled):active {
 	transform: rotate(90deg) scale(1.08);
 }
 
-.cc-top-btn svg,
-.cc-theme-pill svg {
+.cc-top-btn svg {
 	transition: transform 200ms var(--ease-pop);
 }
 
-.cc-top-btn:hover:not(:disabled) svg,
-.cc-theme-pill:hover:not(:disabled) svg {
+.cc-top-btn:hover:not(:disabled) svg {
 	transform: translateY(-1px) scale(1.08);
 }
 
@@ -2579,17 +2557,6 @@ button:not(:disabled):active {
 	to {
 		opacity: 1;
 		transform: scale(1) translateY(0);
-	}
-}
-
-@keyframes cc-theme-spin {
-	from {
-		opacity: 0.4;
-		transform: rotate(-75deg) scale(0.76);
-	}
-	to {
-		opacity: 1;
-		transform: rotate(0deg) scale(1);
 	}
 }
 
@@ -3267,13 +3234,6 @@ details.cl-think.is-open .cc-think-preview {
 .cl-msg[data-find-hit="true"] {
 	border-radius: 12px;
 	animation: cc-find-hit-pulse 1.05s ease-out both;
-}
-
-.cc-theme-icon-spin {
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	animation: cc-theme-spin 260ms var(--ease-pop) both;
 }
 
 .cc-top-count {

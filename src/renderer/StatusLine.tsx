@@ -188,10 +188,8 @@ export function StatusLine({
 	const showUsage = Boolean(contextPending || contextPct !== undefined || tokens.total > 0 || recordedCost > 0 ||
 		snapshot.reservedCostUsd || snapshot.recentRequests?.length);
 	const interactive = Boolean(onOpenContext || onOpenStats || stats || showUsage || balance);
-	const showIdleCtxRing = hideModel && !showUsage && Boolean(snapshot.active && interactive);
-	if (!visibleModelName && !showUsage && !gitBranch && !balance && !showIdleCtxRing) return null;
-
-	const displayCtxPct = contextPct ?? (showIdleCtxRing ? 0 : undefined);
+	const idle = hideModel && !showUsage && Boolean(snapshot.active && interactive);
+	if (!visibleModelName && !showUsage && !gitBranch && !balance && !idle) return null;
 
 	return (
 		<span ref={rootRef} className={`cc-stats-pill cc-status-line ${hudOpen ? "is-open" : ""}`.trim()} role="status" aria-label="状态栏">
@@ -209,13 +207,14 @@ export function StatusLine({
 						{visibleModelName}
 					</span>
 				)}
-				{displayCtxPct !== undefined && (
+				{idle && !balance && <span className="cc-status-item">用量详情</span>}
+				{contextPct !== undefined && (
 					<span className="cc-status-item cc-status-ctx">
-						<ContextRing pct={displayCtxPct} />
-						<span>Ctx {Math.round(displayCtxPct)}%</span>
+						<ContextRing pct={contextPct} />
+						<span>上下文 {Math.round(contextPct)}%</span>
 					</span>
 				)}
-				{contextPending && <span className="cc-status-item cc-status-ctx">Ctx 待更新</span>}
+				{contextPending && <span className="cc-status-item cc-status-ctx">上下文待更新</span>}
 				{showUsage && !contextPending && contextPct === undefined && tokens && tokens.total > 0 && (
 					<span className="cc-status-item">
 						累计 {tokens.total < 1000 ? tokens.total : Math.round(tokens.total / 1000) + "k"} tok

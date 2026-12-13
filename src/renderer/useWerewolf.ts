@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DesktopWerewolfAPI, WerewolfState } from "../werewolf-types.ts";
 
-export function useWerewolf(api: DesktopWerewolfAPI | undefined, conversationId?: string) {
+export function useWerewolf(api: DesktopWerewolfAPI | undefined, conversationId: string | undefined, enabled: boolean) {
 	const [lastState, setState] = useState<WerewolfState>();
 	const [toggling, setToggling] = useState(false);
 	const toggleInFlight = useRef(false);
@@ -26,7 +26,7 @@ export function useWerewolf(api: DesktopWerewolfAPI | undefined, conversationId?
 			disposed = true;
 			unsubscribe();
 		};
-	}, [api, conversationId]);
+	}, [api, conversationId, enabled]);
 
 	const toggle = useCallback(async () => {
 		if (!api || !state || toggleInFlight.current) return;

@@ -632,7 +632,8 @@ export class DesktopService {
 		this.options = options;
 		this.werewolf = new WerewolfService(options.dataDir, id => {
 			const conversation = this.store.conversations.find(item => item.id === id);
-			return conversation ? this.store.werewolfDefaults?.[this.trustProjectFor(conversation.project)] ?? true : true;
+			if (!conversation || !this.store.settings.werewolfEnabled) return false;
+			return this.store.werewolfDefaults?.[this.trustProjectFor(conversation.project)] ?? true;
 		});
 		this.languages = new LanguageService(options.env);
 		this.toolSettings = new ToolSettingsStore(options.dataDir);
@@ -5133,6 +5134,8 @@ export class DesktopService {
 		allowProxyFakeIp?: boolean;
 		maxCostUsd?: number | null;
 		minBalance?: number | null;
+		grailEnabled?: boolean;
+		werewolfEnabled?: boolean;
 		grailModel?: { provider: string; id: string } | null;
 		grailMaxCost?: number | null;
 		grailTimeoutSec?: number | null;
@@ -5233,6 +5236,11 @@ export class DesktopService {
 				else if (typeof value !== "number" || !Number.isFinite(value) || value < 0.01 || value > 1000000)
 					throw new Error("余额底线需为 0.01–1000000。");
 				else next.settings.minBalance = Math.round(value * 100) / 100;
+			}
+			for (const key of ["grailEnabled", "werewolfEnabled"] as const) {
+				if (settings[key] === undefined) continue;
+				if (typeof settings[key] !== "boolean") throw new Error("质量评测开关无效。");
+				next.settings[key] = settings[key];
 			}
 			if (settings.grailModel !== undefined) {
 				const ref = parseGrailModelUpdate(settings.grailModel);
@@ -5418,6 +5426,10 @@ export class DesktopService {
 			else if (provider && (JSON.stringify(next.settings.connections[provider]) !== JSON.stringify(this.store.settings.connections[provider]) || next.keys[provider] !== this.store.keys[provider]))
 				this.invalidateMultiChecks(next.settings, "desktop-" + provider);
 			Object.assign(this.store, next);
+			if (settings.werewolfEnabled === false) this.werewolf.cancelAll();
+			if (settings.grailEnabled === false)
+				for (const run of this.grailRuns.values())
+					if (!run.committing) run.controller.abort(new DOMException("已关闭质量鉴定。", "AbortError"));
 			this.remoteJobs.reschedule();
 			await this.persist();
 			if (permissionChanged) await this.closeReadRestrictedTerminals();
@@ -5589,17 +5601,28 @@ export class DesktopService {
 	}
 
 	subscribeWerewolf(listener: (state: WerewolfState) => void): () => void {
-		return this.werewolf.subscribe(listener);
+		return this.werewolf.subscribe(state => listener(this.visibleWerewolfState(state)));
+	}
+
+	private visibleWerewolfState(state: WerewolfState): WerewolfState {
+		// Keep settled usage even when legacy conversation preferences are dormant.
+		return this.store.settings.werewolfEnabled === true ? state :
+			{ ...state, enabled: false, projectDefault: false, reviews: [] };
+	}
+
+	private requireWerewolf(): void {
+		if (!this.store.settings.werewolfEnabled) throw new Error("请先在设置的「模型路由与评审」中开启狼人杀。");
 	}
 
 	async werewolfState(conversationId: string): Promise<WerewolfState> {
 		await this.operation;
-		return this.werewolf.state(this.conversation(conversationId).id);
+		return this.visibleWerewolfState(await this.werewolf.state(this.conversation(conversationId).id));
 	}
 
 	configureWerewolf(conversationId: string, options: { projectDefault?: boolean; budgetUsd?: number | null }): Promise<WerewolfState> {
 		return this.serialize(async () => {
 			const conversation = this.conversation(conversationId);
+			this.requireWerewolf();
 			const { projectDefault, budgetUsd } = options;
 			if (budgetUsd != null && !validGrailMaxCost(budgetUsd)) throw new Error("会话预算须在 0.01 至 1000 美元之间。");
 			if (projectDefault !== undefined) {
@@ -5618,16 +5641,19 @@ export class DesktopService {
 
 	async setWerewolfEnabled(conversationId: string, enabled: boolean): Promise<WerewolfState> {
 		await this.operation;
-		return this.werewolf.setEnabled(this.conversation(conversationId).id, enabled);
+		if (enabled) this.requireWerewolf();
+		return this.visibleWerewolfState(await this.werewolf.setEnabled(this.conversation(conversationId).id, enabled));
 	}
 
 	async setWerewolfDisputed(conversationId: string, reviewId: string, claimId: string, disputed: boolean): Promise<WerewolfState> {
 		await this.operation;
+		this.requireWerewolf();
 		return this.werewolf.setDisputed(this.conversation(conversationId).id, reviewId, claimId, disputed);
 	}
 
 	async replayWerewolfEvidence(conversationId: string, reviewId: string, claimId: string) {
 		await this.operation;
+		this.requireWerewolf();
 		const conversation = this.conversation(conversationId);
 		if (!this.isProjectTrusted(conversation.project)) throw new Error("请先信任项目，再复现核验用例。");
 		const state = await this.werewolf.state(conversation.id);
@@ -5657,7 +5683,7 @@ export class DesktopService {
 	}
 
 	private async startWerewolfReview(runtime: SessionRuntime, checkpoint: GitCheckpoint, truncated = false): Promise<void> {
-		if (this.closed || !checkpoint.userEntryId || !runtime.agent ||
+		if (!this.store.settings.werewolfEnabled || this.closed || !checkpoint.userEntryId || !runtime.agent ||
 			!(await this.werewolf.state(runtime.conversationId)).enabled) return;
 		const conversation = this.conversation(runtime.conversationId);
 		const native = await runtime.agent.request<SessionEntriesResult>({ type: "get_entries" });
@@ -5716,6 +5742,7 @@ export class DesktopService {
 		const trusted = this.isProjectTrusted(conversation.project);
 		const replyAnchor = { entryId: reply.id, timestamp: reply.message.timestamp, checkpointId: checkpoint.id };
 		let releaseCost: (() => Promise<void>) | undefined;
+		if (!this.store.settings.werewolfEnabled) return;
 		void this.werewolf.start(conversation.id, replyAnchor,
 			{ requirements: requirements.slice(-8).map(item => item.slice(0, 8000)),
 				scopeIncomplete: requirements.length > 8 || requirements.some(item => item.length > 8000) || replyText.length > 32000,
@@ -5880,6 +5907,11 @@ export class DesktopService {
 
 	private async readGrailState(conversation: Conversation, running: GrailRun | undefined): Promise<GrailState> {
 		const record = await this.readGrail(conversation.id);
+		if (!this.store.settings.grailEnabled) {
+			const ledger = new ReviewLedger(record.verdicts, record);
+			return { conversationId: conversation.id, readiness: "disabled", hasDiff: false, wish: record.sealedAt.length,
+				verdicts: [], spentUsd: ledger.spentUsd, tokens: ledger.tokens };
+		}
 		const scope = await this.grailWish(conversation, record);
 		let readiness: GrailState["readiness"] = scope.readiness;
 		let readinessReason = scope.reason;
@@ -5974,6 +6006,7 @@ export class DesktopService {
 
 	sealGrailWish(conversationId: string): Promise<GrailState> {
 		return this.serialize(async () => {
+			if (!this.store.settings.grailEnabled) throw new Error("请先在设置的「模型路由与评审」中开启圣杯祈愿。");
 			const conversation = this.conversation(conversationId);
 			const runtime = this.runtimes.get(conversation.id);
 			if (runtime) this.assertRuntimeIdle(runtime);
@@ -5991,6 +6024,7 @@ export class DesktopService {
 	/** User-initiated Grail judgement; progress and the verdict arrive through subscribeGrail. */
 	startGrail(conversationId: string): Promise<{ id: string }> {
 		return this.serialize(async () => {
+			if (!this.store.settings.grailEnabled) throw new Error("请先在设置的「模型路由与评审」中开启圣杯祈愿。");
 			const conversation = this.conversation(conversationId);
 			// Plan 9: one judgement per conversation; a new request replaces the running one.
 			// A run that is already publishing its report finishes first, so its result is kept.
@@ -8726,7 +8760,7 @@ export class DesktopService {
 				}
 				const conversation = this.conversation(runtime.conversationId);
 				sealedCheckpoint = await this.git.finish(conversation.project, checkpointId, { conversationId: conversation.id, userEntryId, lastUserEntryId });
-				if (userEntryId) await this.rememberGrailBaseline(conversation, sealedCheckpoint).catch(error =>
+				if (userEntryId && this.store.settings.grailEnabled) await this.rememberGrailBaseline(conversation, sealedCheckpoint).catch(error =>
 					this.diagnostic("warn", "grail.baseline.failed", conversation.id, String(error)));
 			}
 			await this.syncState(runtime).catch(() => {});
@@ -10299,6 +10333,8 @@ function validateStore(input: unknown, promptDir?: string): { state: StoredState
 				value.settings.minBalance <= 1000000
 					? value.settings.minBalance
 					: undefined,
+			grailEnabled: value.settings.grailEnabled === true,
+			werewolfEnabled: value.settings.werewolfEnabled === true,
 			grailModel: sanitizeFallbackModel(value.settings.grailModel),
 			grailMaxCost: validGrailMaxCost(value.settings.grailMaxCost) ? value.settings.grailMaxCost : undefined,
 			grailTimeoutSec: validGrailTimeout(value.settings.grailTimeoutSec) ? value.settings.grailTimeoutSec : undefined,

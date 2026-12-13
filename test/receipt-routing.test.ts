@@ -19,7 +19,7 @@ const input: WerewolfInput = {
 
 test("complete test receipts settle without a model, but requests with other work still get an independent review", async t => {
 	const dir = await mkdtemp(join(tmpdir(), "receipt-routing-"));
-	const service = new WerewolfService(dir);
+	const service = new WerewolfService(dir, () => true);
 	t.after(async () => { await service.close(); await rm(dir, { recursive: true, force: true }); });
 	let snapshots = 0, calls = 0, turn = 0;
 	const run = async (patch: Partial<WerewolfInput>) => {
@@ -51,7 +51,7 @@ test("complete test receipts settle without a model, but requests with other wor
 
 test("a proven contradiction is available while the independent assessment is still running", async t => {
 	const dir = await mkdtemp(join(tmpdir(), "pending-evidence-"));
-	const service = new WerewolfService(dir);
+	const service = new WerewolfService(dir, () => true);
 	t.after(async () => { await service.close(); await rm(dir, { recursive: true, force: true }); });
 	const seen: string[] = [];
 	service.subscribe(state => {
@@ -67,7 +67,7 @@ test("a proven contradiction is available while the independent assessment is st
 
 test("a recheck cannot attach to provisional claim numbers", async t => {
 	const dir = await mkdtemp(join(tmpdir(), "pending-recheck-"));
-	const service = new WerewolfService(dir);
+	const service = new WerewolfService(dir, () => true);
 	t.after(async () => { await service.close(); await rm(dir, { recursive: true, force: true }); });
 	await service.start("c", { entryId: "a", timestamp: 1, checkpointId: "a" },
 		{ ...input, reply: "node --test price.test.mjs 退出码为 1，4 通过，1 失败，耗时 3s。" },
@@ -87,8 +87,8 @@ test("a recheck cannot attach to provisional claim numbers", async t => {
 
 test("closing or interrupting review preserves confirmed local counterevidence on disk", async t => {
 	const dir = await mkdtemp(join(tmpdir(), "interrupted-evidence-"));
-	const service = new WerewolfService(dir);
-	const reopened = new WerewolfService(dir);
+	const service = new WerewolfService(dir, () => true);
+	const reopened = new WerewolfService(dir, () => true);
 	t.after(async () => { await service.close(); await reopened.close(); await rm(dir, { recursive: true, force: true }); });
 	for (const id of ["disable", "close"]) {
 		const began = Promise.withResolvers<void>();

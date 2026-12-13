@@ -115,7 +115,7 @@ const BUILTIN_SLASH_COMMANDS: { name: BuiltinSlashAction; description: string }[
 	{ name: "export", description: "把当前会话导出为文件" },
 	{ name: "fork", description: "复制当前会话为新分支继续（别名 /branch）" },
 	{ name: "add-dir", description: "附加工作目录并放行读写与沙箱（/add-dir <目录> 或 /add-dir rm <目录>）" },
-	{ name: "grail", description: "鉴定本次需求的全部改动（测试、作弊扫描、独立评审；结果不发给 Agent）" },
+	{ name: "grail", description: "鉴定本次需求的改动，会调用评审模型并计费" },
 	{ name: "goal", description: "设定目标自动续跑（/goal [--max-turns 8] [--max-cost 2] <目标>，/goal stop 停止）" },
 	{ name: "workflows", description: "查看本会话的 Workflow 运行记录（实时进度、停止与恢复）" },
 	{ name: "multi", description: "切换 multi 档位：主控模型调度 Codex / Claude Code / Kimi Code 协作（/multi on|off）" },
@@ -168,7 +168,6 @@ export function LiveComposer({
 	onUpdateSandbox,
 	openSettings,
 	onBuiltinSlash,
-	onOpenPalette,
 	welcome,
 	onCompactInstructions,
 	onBtw,
@@ -204,7 +203,6 @@ export function LiveComposer({
 	setSandboxOpen: (open: boolean) => void;
 	onUpdateSandbox: (next: { sandbox: boolean; sandboxOffline: boolean }) => Promise<void>;
 	openSettings: () => void;
-	onOpenPalette: () => void;
 	welcome: boolean;
 	onBuiltinSlash: (action: BuiltinSlashAction, argument?: string) => void;
 	onCompactInstructions?: (instructions: string) => void;
@@ -407,6 +405,12 @@ export function LiveComposer({
 			const candidate = BUILTIN_SLASH_COMMANDS.find((c) => c.name === (aliased ?? cmdName));
 			const yields = Boolean(candidate && (BUILTIN_WITH_ARGS.has(candidate.name) || YIELDING_BUILTINS.has(candidate.name)) && shadowed);
 			const builtin = yields ? undefined : candidate;
+			if (builtin?.name === "grail" && (!snapshot.settings.grailEnabled || argText)) {
+				fail(new Error(!snapshot.settings.grailEnabled
+					? "圣杯祈愿已关闭。可在设置 → 模型路由与评审中开启。"
+					: "鉴定针对当前会话的改动。请单独输入 /grail，后面的内容尚未发送。"));
+				return;
+			}
 			if (builtin && BUILTIN_WITH_ARGS.has(builtin.name)) {
 				setDraft("");
 				onBuiltinSlash(builtin.name, argText);
@@ -538,9 +542,10 @@ export function LiveComposer({
 			: undefined;
 	const slashMatch = !slashDismissed ? /^\/([^\s\n]*)$/.exec(draft) : null;
 	const slashQuery = slashMatch ? slashMatch[1].toLowerCase() : "";
+	const visibleBuiltins = BUILTIN_SLASH_COMMANDS.filter(c => c.name !== "grail" || snapshot.settings.grailEnabled);
 	const mergedCommands = [
-		...BUILTIN_SLASH_COMMANDS.map((c) => ({ name: c.name, description: c.description, source: "builtin" as const })),
-		...snapshot.commands.filter((c) => !BUILTIN_SLASH_COMMANDS.some((b) => b.name === c.name)),
+		...visibleBuiltins.map((c) => ({ name: c.name, description: c.description, source: "builtin" as const })),
+		...snapshot.commands.filter((c) => !visibleBuiltins.some((b) => b.name === c.name)),
 	];
 	const slashOptions = slashMatch
 		? mergedCommands.filter((item) => item.name.toLowerCase().includes(slashQuery))
@@ -741,7 +746,6 @@ export function LiveComposer({
 						) : (
 							<span><kbd>⇧ ↵</kbd> 换行</span>
 						)}
-						<button type="button" onClick={onOpenPalette}><kbd>⌘P</kbd> 命令面板</button>
 					</div>
 				)}
 				{dockStatus?.detail && <span className="cc-dock-state-detail">· {dockStatus.detail}</span>}
@@ -981,7 +985,6 @@ export function LiveComposer({
 						!snapshot.models.length || (snapshot.active && !hasModel)
 							? "可以先写下任务，按 Enter 连接模型"
 							: !snapshot.active ? "先打开项目文件夹"
-							: snapshot.settings.theme === "grail" ? "向圣杯许愿，或在咏唱中补充指令…"
 							: running ? "补充本轮任务的要求…" : "描述你想完成的任务…"
 					}
 					onChange={(event) => {
@@ -1188,13 +1191,13 @@ export function LiveComposer({
 						<SelectPopover
 							ariaLabel="编排档位"
 							pillClassName="ghost"
-							title="ultracode：模型默认用子 Agent 并行编排并逐条复核；multi：主控模型把改代码交给外部 Code Agent"
+							title="选择任务执行方式。日常任务使用标准模式即可。"
 							value={snapshot.active?.codingTier ?? "standard"}
 							disabled={changing || !snapshot.active || snapshot.active?.kind === "subagent"}
 							options={[
-								{ value: "standard", label: "标准", shortLabel: "标准", hint: "按需委派子 Agent" },
-								{ value: "ultracode", label: "ultracode", shortLabel: "ultracode", hint: "默认并行编排、对抗复核" },
-								{ value: "multi", label: "multi", shortLabel: "multi", hint: "主控模型调度 Codex / Claude Code / Kimi Code" },
+								{ value: "standard", label: "标准", shortLabel: "标准", hint: "日常任务，按需委派" },
+								{ value: "ultracode", label: "多路并行", shortLabel: "多路并行", hint: "Ultracode · 并行处理并复核" },
+								{ value: "multi", label: "外部协作", shortLabel: "外部协作", hint: "Multi · 调用外部代码助手" },
 							]}
 							onChange={(val) => setCodingTier(val as CodingTier)}
 						/>
@@ -1216,13 +1219,14 @@ export function LiveComposer({
 									type="button"
 									className={`cc-skills-trigger ${skillsOpen ? "open" : ""}`}
 									aria-expanded={skillsOpen}
+									title="查找技能或命令，保留已写好的任务内容"
 									onClick={() => {
 										setSkillsFilter("");
 										setSkillsIndex(0);
 										setSkillsOpen((open) => !open);
 									}}
 								>
-									技能<span> · {snapshot.commands.length}</span>
+									技能
 								</button>
 								<SurfacePresence show={skillsOpen} direction="up">
 									{(skillsMenuRef) => (

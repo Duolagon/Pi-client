@@ -366,7 +366,7 @@ export class WerewolfService {
 
 	private async read(conversationId: string): Promise<{ state: WerewolfState; ledger: ReviewLedger }> {
 		const projectDefault = this.defaults?.(conversationId);
-		const empty: WerewolfState = { conversationId, enabled: projectDefault ?? true, reviews: [],
+		const empty: WerewolfState = { conversationId, enabled: projectDefault ?? false, reviews: [],
 			...(projectDefault === undefined ? {} : { projectDefault, inherited: true }) };
 		const stored = await readFile(this.file(conversationId), "utf8").catch((error: NodeJS.ErrnoException) => {
 			if (error.code === "ENOENT") return undefined;
@@ -429,6 +429,10 @@ export class WerewolfService {
 		this.removed.add(conversationId);
 		try { await this.cancel(conversationId); await trash(this.file(conversationId)); }
 		catch (error) { this.removed.delete(conversationId); throw error; }
+	}
+
+	cancelAll(): void {
+		for (const run of this.runs.values()) run.controller.abort(new Error("已关闭自动核验。"));
 	}
 
 	async cancelInherited(ids: string[]): Promise<void> {

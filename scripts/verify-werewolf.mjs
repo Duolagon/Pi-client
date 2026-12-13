@@ -130,17 +130,26 @@ export async function verifyWerewolf(executable, screenshot, inspect = false) {
 			await page.getByRole("textbox", { name: "输入任务", exact: true }).fill(text);
 			await page.getByRole("button", { name: "发送任务", exact: true }).click();
 		};
-		assert.equal((await page.evaluate((id) => window.pi.werewolf.state(id), conversationId)).enabled, true);
-		await page.getByRole("button", { name: "更多工具", exact: true }).click();
-		await page.getByRole("menuitem", { name: "停用自动核验", exact: true }).click();
+		assert.equal((await page.evaluate((id) => window.pi.werewolf.state(id), conversationId)).enabled, false);
+		await page.getByRole("button", { name: "设置", exact: true }).click();
+		await page.getByText("模型路由与评审", { exact: true }).click();
+		await page.getByRole("checkbox", { name: "狼人杀 · 自动核验" }).check();
+		await page.getByRole("checkbox", { name: "圣杯祈愿 · 手动鉴定" }).check();
+		await page.getByRole("button", { name: "保存设置", exact: true }).click();
+		const toggle = async () => {
+			await page.getByRole("button", { name: "自动核验", exact: true }).click();
+			await page.getByRole("switch", { name: "切换自动核验开关" }).click();
+			await page.keyboard.press("Escape");
+		};
+		await waitFor(() => page.evaluate(async (id) => (await window.pi.werewolf.state(id)).enabled, conversationId), "global opt-in");
+		await toggle();
 		await waitFor(() => page.evaluate(async (id) => !(await window.pi.werewolf.state(id)).enabled, conversationId), "werewolf opt-out");
 		await page.reload();
 		assert.equal((await page.evaluate((id) => window.pi.werewolf.state(id), conversationId)).enabled, false);
 		await submit(oldMessage);
 		await page.locator("article.cl-msg-ai").getByText("旧轮已记录。", { exact: true }).waitFor();
 		await waitFor(() => page.evaluate(async () => !(await window.pi.snapshot()).state?.isStreaming), "the unsupervised reply to finish");
-		await page.getByRole("button", { name: "更多工具", exact: true }).click();
-		await page.getByRole("menuitem", { name: "启用自动核验", exact: true }).click();
+		await toggle();
 		await waitFor(() => page.evaluate(async (id) => (await window.pi.werewolf.state(id)).enabled, conversationId), "werewolf opt-in");
 		await submit(requirement);
 		const currentReply = page.locator("article.cl-msg-ai").filter({ hasText: falseReply });
@@ -293,7 +302,7 @@ export async function verifyWerewolf(executable, screenshot, inspect = false) {
 			await new Promise((resolve) => process.stdin.once("data", resolve));
 			process.stdin.pause();
 		}
-		return "werewolf default, persistent opt-out, independent probe, real Node receipts, exact quote location, local dispute, correction and independent Grail contrast";
+		return "explicit review opt-in, persistent opt-out, independent probe, real Node receipts, exact quote location, local dispute, correction and independent Grail contrast";
 	} catch (cause) {
 		const footers = await page?.locator(".cl-ai-meta").allTextContents().catch(() => []);
 		const reviewStates = await page?.evaluate(async (id) => ({

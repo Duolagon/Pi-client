@@ -1,12 +1,11 @@
-import { useId, useState } from "react";
+import { useState } from "react";
 import { ChevronRight, Clock3, ShieldAlert } from "lucide-react";
-import { SmoothCollapse } from "./SmoothCollapse.tsx";
 
 export interface AttentionItem {
 	id: string;
 	title: string;
 	detail: string;
-	state: "approval" | "running" | "done";
+	state: "approval" | "running";
 	open: () => void;
 }
 
@@ -34,17 +33,9 @@ function AttentionRows({ items, expanded, onToggleExpand }: {
 	);
 }
 
-export function TaskAttention({ items, openAll, showFinished, toggleFinished, onClearFinished }: {
-	items: AttentionItem[];
-	openAll: () => void;
-	showFinished: boolean;
-	toggleFinished: () => void;
-	onClearFinished?: () => void;
-}) {
-	const finishedId = useId();
+export function TaskAttention({ items, openAll }: { items: AttentionItem[]; openAll: () => void }) {
 	const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
 	if (!items.length) return null;
-	const finished = items.filter((item) => item.state === "done");
 	const toggleGroup = (key: string) => setExpandedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
 	return (
 		<section className="cl-group cc-task-attention" aria-label="任务动态">
@@ -74,36 +65,6 @@ export function TaskAttention({ items, openAll, showFinished, toggleFinished, on
 					</div>
 				);
 			})}
-			{finished.length > 0 && (
-				<div className="cc-attention-group cc-attention-finished">
-					<div className="cc-attention-finished-head">
-						<button
-							type="button"
-							className="cc-attention-disclosure"
-							aria-expanded={showFinished}
-							aria-controls={finishedId}
-							onClick={toggleFinished}
-						>
-							<ChevronRight size={12} className="cc-attention-disclosure-arrow" aria-hidden="true" />
-							最近结束<span className="cc-attention-count">{finished.length}</span>
-						</button>
-						{showFinished && onClearFinished && (
-							<button type="button" className="cc-attention-clear" onClick={onClearFinished}>
-								清空
-							</button>
-						)}
-					</div>
-					<div id={finishedId}>
-						<SmoothCollapse open={showFinished}>
-							<AttentionRows
-								items={finished}
-								expanded={Boolean(expandedGroups.done)}
-								onToggleExpand={() => toggleGroup("done")}
-							/>
-						</SmoothCollapse>
-					</div>
-				</div>
-			)}
 		</section>
 	);
 }

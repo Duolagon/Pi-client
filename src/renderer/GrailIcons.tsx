@@ -95,29 +95,6 @@ export function GrailEmblem() {
 	);
 }
 
-export interface ServantInfo {
-	className: string;
-	rarity: "SSR" | "SR" | "R";
-	title: string;
-	accent: string;
-}
-
-/** Map active model ID to a Fate-style Servant class badge. */
-export function getServantInfo(modelId?: string): ServantInfo {
-	const id = (modelId ?? "").toLowerCase();
-	if (id.includes("opus")) return { className: "Ruler", rarity: "SSR", title: "苍穹魔术师", accent: "#38bdf8" };
-	if (id.includes("sonnet")) return { className: "Saber", rarity: "SSR", title: "苍银剑士", accent: "#f5c542" };
-	if (id.includes("haiku") || id.includes("flash") || id.includes("mini")) {
-		return { className: "Assassin", rarity: "SR", title: "疾风影使", accent: "#34d399" };
-	}
-	if (id.includes("gemini")) return { className: "Foreigner", rarity: "SSR", title: "星穹占星师", accent: "#a78bfa" };
-	if (id.includes("gpt") || id.includes("o1") || id.includes("o3") || id.includes("o4") || id.includes("codex")) {
-		return { className: "Caster", rarity: "SSR", title: "翠玉智者", accent: "#34d399" };
-	}
-	if (id.includes("deepseek")) return { className: "Archer", rarity: "SSR", title: "深渊星矢", accent: "#60a5fa" };
-	return { className: "Servant", rarity: "SR", title: "契约从者", accent: "#f5c542" };
-}
-
 /** Cracked chalice — shown for a Grail judgement whose wish was twisted or not fulfilled. */
 export function CrackedGrailIcon(props: SVGProps<SVGSVGElement>) {
 	return (

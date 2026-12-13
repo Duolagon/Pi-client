@@ -612,6 +612,8 @@ function installHandlers() {
 			(typeof settings.minBalance !== "number" || !Number.isFinite(settings.minBalance) || settings.minBalance < 0.01 || settings.minBalance > 1000000)
 		)
 			throw new Error("余额底线需为 0.01–1000000。");
+		for (const key of ["grailEnabled", "werewolfEnabled"] as const)
+			if (settings[key] !== undefined && typeof settings[key] !== "boolean") throw new Error("质量评测开关无效。");
 		if (settings.grailModel !== undefined) parseGrailModelUpdate(settings.grailModel);
 		if (settings.grailMaxCost !== undefined && settings.grailMaxCost !== null && !validGrailMaxCost(settings.grailMaxCost))
 			throw new Error("单次鉴定费用上限需为 0.01–1000 美元。");

@@ -653,7 +653,12 @@ async function verifyClient() {
 	assert.equal(await partialReply.count(), 1);
 	await page.locator(".cc-output-limit").getByText("已达到输出上限，回复不完整。", { exact: true }).waitFor();
 	await page.locator(".cc-turn-meta").last().locator(`span[title*="本轮主任务 2 次"][title*="输出 ${totalOutput} ·"]`).waitFor();
-	await page.locator(".cc-werewolf-badge").getByText("未核验", { exact: true }).waitFor();
+	assert.equal(await page.locator(".cc-werewolf-badge, .cc-grail-bar").count(), 0);
+	assert.equal(await page.getByRole("button", { name: "自动核验", exact: true }).count(), 0);
+	const optOutId = (await snapshot()).active.id;
+	assert.equal((await page.evaluate(id => window.pi.werewolf.state(id), optOutId)).reviews.length, 0);
+	assert.equal((await page.evaluate(id => window.pi.grail.state(id), optOutId)).readiness, "disabled");
+	checks.push("no default evaluation or quality badges after a truncated reply and reload");
 	await continueDraft.click();
 	await until(async () => (await input.inputValue()).includes("从上次中断处继续"), "omitted reply continuation draft");
 	assert.equal(await userCount(), 1);
@@ -677,8 +682,8 @@ async function verifyClient() {
 	const starter = page.locator(".cc-starter-card").first();
 	await starter.waitFor();
 	const inputY = (await input.boundingBox()).y;
-	const themeIcon = page.getByRole("button", { name: "切换主题", exact: true }).locator("svg");
-	assert.ok(await themeIcon.isVisible(), "theme control must have an icon in a narrow header");
+	assert.equal(await page.getByRole("button", { name: "切换主题", exact: true }).count(), 0);
+	assert.ok(await page.getByRole("button", { name: "更多工具", exact: true }).isVisible());
 	const attachBox = await page.getByRole("button", { name: "添加附件", exact: true }).boundingBox();
 	const sendBox = await page.getByRole("button", { name: "发送任务", exact: true }).boundingBox();
 	assert.ok(Math.abs(attachBox.y - sendBox.y) < 6, "attachment and send actions share a row at minimum window width");
@@ -698,6 +703,7 @@ async function verifyClient() {
 	await page.getByRole("button", { name: /快捷指令/ }).click();
 	const slashMenu = page.getByRole("listbox", { name: "斜杠命令", exact: true });
 	await slashMenu.waitFor();
+	assert.equal(await slashMenu.getByText("/grail", { exact: true }).count(), 0);
 	assert.ok((await slashMenu.boundingBox()).y >= (await page.locator(".cl-top").boundingBox()).height);
 	await input.press("Escape");
 	await input.fill("");
@@ -840,33 +846,27 @@ async function verifyClient() {
 	await resizeWindow(originalWidth);
 	await appWindow.dispose();
 	checks.push("macOS window control clearance, aligned chat surfaces and responsive review at 1100px and 800px");
-	if (capture) {
-		await captureClient("light");
+	const chooseTheme = async theme => {
 		await page.getByRole("button", { name: "设置", exact: true }).click();
 		await page.getByText("权限与外观", { exact: true }).click();
-		await selectValue(selectControl("外观"), "dark");
+		await selectValue(selectControl("外观"), theme);
 		await page.getByRole("button", { name: "保存设置", exact: true }).click();
-		await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
+		await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
+	};
+	if (capture) await captureClient("light");
+	await chooseTheme("dark");
+	if (capture) {
 		await page.getByRole("button", { name: "代码修改", exact: true }).click();
 		await page.locator(".changed-file-list button").filter({ hasText: "greeting.mjs" }).click();
 		await page.locator(".live-diff").filter({ hasText: "你好" }).waitFor();
 		await captureClient("dark");
 		await page.getByRole("button", { name: "关闭工作区面板", exact: true }).click();
-		await page.getByRole("button", { name: "切换主题", exact: true }).click();
-		await page.waitForFunction(() => document.documentElement.dataset.theme === "grail");
-		await page.locator(".grail-magic-backdrop").waitFor();
-		await captureClient("grail");
-		await page.getByRole("button", { name: "切换主题", exact: true }).click();
-		await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
-	} else {
-		await page.getByRole("button", { name: "切换主题", exact: true }).click();
-		await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
-		await page.getByRole("button", { name: "切换主题", exact: true }).click();
-		await page.waitForFunction(() => document.documentElement.dataset.theme === "grail");
-		await page.locator(".grail-magic-backdrop").waitFor();
-		await page.getByRole("button", { name: "切换主题", exact: true }).click();
-		await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
 	}
+	await chooseTheme("grail");
+	await page.locator(".grail-magic-backdrop").waitFor();
+	assert.equal(await page.locator(".cc-grail-bar, .cc-werewolf-radar-btn").count(), 0);
+	if (capture) await captureClient("grail");
+	await chooseTheme("light");
 	checks.push("light, dark and Holy Grail anime theme switching");
 
 	await page.getByRole("button", { name: "终端", exact: true }).click();
@@ -913,6 +913,18 @@ async function verifyClient() {
 	const smartRouting = page.getByRole("checkbox", { name: "标准档智能模型路由", exact: true });
 	await page.getByText("模型路由与评审", { exact: true }).click();
 	assert.equal(await smartRouting.isChecked(), false);
+	const grailOptIn = page.getByRole("checkbox", { name: "圣杯祈愿 · 手动鉴定", exact: true });
+	const wolfOptIn = page.getByRole("checkbox", { name: "狼人杀 · 自动核验", exact: true });
+	assert.equal(await grailOptIn.isChecked(), false);
+	assert.equal(await wolfOptIn.isChecked(), false);
+	for (const control of [wolfOptIn, grailOptIn, smartRouting]) {
+		const box = await control.boundingBox();
+		assert.ok(box && box.width > box.height && box.height >= 20, "settings switches must not inherit text input dimensions");
+	}
+	const offColor = await grailOptIn.evaluate(el => getComputedStyle(el).backgroundColor);
+	assert.equal(await selectControl("鉴定评审模型").count(), 0);
+	await grailOptIn.check();
+	await until(() => grailOptIn.evaluate((el, off) => getComputedStyle(el).backgroundColor !== off, offColor), "visible checked switch");
 	await smartRouting.check();
 	await selectValue(selectControl("Plan（规划） 模型"), "desktop-demo/desktop-demo-2");
 	await page.getByText(/盲解 · desktop-demo\/desktop-demo-2/).waitFor();
@@ -934,6 +946,8 @@ async function verifyClient() {
 	await page.getByRole("button", { name: "设置", exact: true }).click();
 	await page.getByText("模型路由与评审", { exact: true }).click();
 	assert.equal(await smartRouting.isChecked(), true);
+	assert.equal(await grailOptIn.isChecked(), true);
+	assert.equal(await wolfOptIn.isChecked(), false);
 	await smartRouting.uncheck();
 	await selectValue(selectControl("Plan（规划） 模型"), "");
 	await page.getByText("Agent 与自动化", { exact: true }).click();
@@ -1232,13 +1246,14 @@ async function verifyClient() {
 	await page.getByRole("listbox", { name: "引用项目文件", exact: true }).filter({ hasText: "src/greeting.mjs" }).waitFor();
 	await input.fill("");
 
+	await input.fill("检查当前改动");
 	await page.locator(".cc-skills-trigger").click();
 	await page.locator(".cl-skills-list").waitFor();
 	const skillsBox = await page.locator(".cl-skills-list").boundingBox();
 	assert.ok(skillsBox && skillsBox.width <= 460 && skillsBox.x >= 0, `Skills popover must stay bounded (${JSON.stringify(skillsBox)})`);
 	await page.getByRole("textbox", { name: "搜索技能或命令", exact: true }).fill("demo-note");
 	await page.locator(".cc-skills-items button").filter({ hasText: "/demo-note" }).click();
-	assert.equal(await input.inputValue(), "/demo-note ");
+	assert.equal(await input.inputValue(), "/demo-note 检查当前改动");
 	assert.equal(await page.locator(".cl-skills-list").count(), 0);
 	await input.fill("");
 
@@ -1938,6 +1953,12 @@ async function verifyClient() {
 	await page.locator(".cc-grail-bar").getByRole("button", { name: "项目信任" }).click();
 	await page.getByRole("dialog", { name: "项目配置与信任" }).getByRole("button", { name: "信任并加载" }).click();
 	await until(() => review.isEnabled(), "quality review becomes available after trust and an external edit");
+	await page.getByRole("button", { name: "设置", exact: true }).click();
+	await page.getByText("模型路由与评审", { exact: true }).click();
+	await grailOptIn.uncheck();
+	await page.getByRole("button", { name: "保存设置", exact: true }).click();
+	await until(async () => (await snapshot()).settings.grailEnabled === false, "quality opt-out");
+	await review.waitFor({ state: "hidden" });
 	await rm(externalEdit);
 	await review.waitFor({ state: "hidden" });
 	checks.push("quality review requires explicit trust and updates when external edits appear and return to the baseline");
@@ -2221,11 +2242,7 @@ async function verifyClient() {
 	assert.notEqual(await workspaceFold.getAttribute("aria-expanded"), workspaceExpanded);
 	await workspaceFold.click();
 	const finishedTasks = sidebar.getByRole("button", { name: /^最近结束/ });
-	await finishedTasks.waitFor();
-	assert.equal(await finishedTasks.getAttribute("aria-expanded"), "false");
-	await finishedTasks.click();
-	await sidebar.locator(".cc-attention-finished .cc-attention-row").first().waitFor();
-
+	assert.equal(await finishedTasks.count(), 0, "completed chats stay in history, not a second sidebar section");
 	const activeTitle = (await snapshot()).active.title;
 	const menuTrigger = sidebar.getByRole("button", { name: `会话操作：${activeTitle}`, exact: true });
 	await sidebar.locator(".cl-conv[aria-current='page']").hover();
@@ -2248,7 +2265,7 @@ async function verifyClient() {
 	await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
 	await until(() => sidebarScroll.evaluate((element, offset) =>
 		Math.abs(element.scrollTop - offset) <= 1, previousOffset), "restore the sidebar list scroll position");
-	assert.equal(await finishedTasks.getAttribute("aria-expanded"), "true");
+	assert.equal(await finishedTasks.count(), 0);
 	await sidebarWindow.evaluate((win) => win.setSize(950, 620));
 	await page.waitForFunction(() => window.innerWidth === 950);
 	await page.waitForFunction(() => {
@@ -2467,7 +2484,7 @@ async function verifyClient() {
 	assert.ok(afterSummary.summaryTokens > beforeSummary.summaryTokens);
 	assert.equal(afterSummary.total - beforeSummary.total, afterSummary.summaryTokens - beforeSummary.summaryTokens,
 		"each summary request must be counted exactly once");
-	await page.getByRole("button", { name: /Ctx 待更新/ }).click();
+	await page.getByRole("button", { name: /上下文待更新/ }).click();
 	const telemetry = page.getByRole("region", { name: "会话遥测明细", exact: true });
 	await telemetry.locator(".cc-telemetry-meter-row").getByText(/^待更新/).waitFor();
 	assert.equal(await telemetry.locator(".cc-telemetry-bar").count(), 0);
@@ -2489,7 +2506,7 @@ async function verifyClient() {
 	await contextDialog.getByRole("button", { name: "关闭对话框", exact: true }).click();
 	await submit("压缩后的下一条任务。");
 	await idle();
-	await page.getByRole("button", { name: /Ctx \d+%/ }).waitFor();
+	await page.getByRole("button", { name: /上下文 \d+%/ }).waitFor();
 	await submit("/context");
 	await contextMeter.waitFor();
 	await contextDialog.getByRole("button", { name: "关闭对话框", exact: true }).click();

@@ -87,14 +87,13 @@
 .cl-side-foot .cl-foot-settings span { display: inline; }
 .cl-side-foot .cc-foot-kbd { display: none; }
 .cl-top .cl-title-button { font-size: 14px; font-weight: 600; }
-.cl-top-tools :is(.cc-top-btn, .cc-theme-pill, .cc-more-btn, .icon-button),
+.cl-top-tools :is(.cc-top-btn, .cc-more-btn, .icon-button),
 .cl-top .cc-ws-topbar-btn, .cl-side-head .icon-button {
 	min-height: 32px;
 	min-width: 32px;
 	font-size: 13px;
 }
-.cl-top-tools :is(.cc-top-btn, .cc-more-btn, .cc-theme-pill, .icon-button) svg { width: 16px; height: 16px; }
-.cl-top-tools .cc-theme-icon-spin { display: inline-flex; }
+.cl-top-tools :is(.cc-top-btn, .cc-more-btn, .icon-button) svg { width: 16px; height: 16px; }
 @container chat-header (min-width: 831px) {
 	.cl-top-tools .cc-top-seg {
 		border-right: 1px solid var(--cl-line);
@@ -152,7 +151,7 @@
 	color: var(--cl-3);
 	font-size: 14px;
 }
-.pi-workspace-context :is(span,code), .cc-review-disclosure code, .grail-servant-badge span {
+.pi-workspace-context :is(span,code), .cc-review-disclosure code {
 	overflow: hidden;
 	white-space: nowrap;
 	text-overflow: ellipsis;
@@ -160,7 +159,6 @@
 .pi-workspace-context code { font: 13px var(--mono); }
 .pi-workspace-context svg { flex-shrink: 0; }
 .pi-workspace-context i { border-left: 1px solid var(--cl-line); height: 13px; margin-inline: 5px; }
-.grail-servant-badge { min-width: 0; max-width: 100%; }
 /* Reserve suggestion space below the disclosure while typing, so first input
    and undo never move the editor or detach the menu from the caret. */
 .cc-composer-dock-stack { --suggestion-gap: 21px; --suggestion-height: 86px; }
@@ -297,7 +295,6 @@
 }
 .pi-input-actions kbd { font: 600 13px var(--font-ui); }
 .pi-input-actions button:hover { background: var(--cl-hover); color: var(--cl-clay); }
-@container shortcuts (max-width: 296px) { .pi-input-actions > :last-child { display: none; } }
 @container shortcuts (max-width: 179px) { .pi-input-actions > :nth-child(2) { display: none; } }
 @container shortcuts (max-width: 86px) { .pi-input-actions { display: none; } }
 .cl-composer-box .cc-dock-toolbar { padding: 0; }
@@ -337,7 +334,7 @@
 @container composer (max-width: 672px) {
 	.cl-composer-box :is(.cc-select-trigger, .cc-sandbox-pill, .cc-skills-trigger) { padding-inline: 5px; font-size: 12px; gap: 3px; }
 	.cl-composer-box .cc-dock-left { gap: 2px; }
-	.cl-composer-box .cc-skills-trigger span, .cl-composer-box .cc-dock-divider { display: none; }
+	.cl-composer-box .cc-dock-divider { display: none; }
 }
 @container composer (max-width: 411px) {
 	.cc-dock-left > .cc-dock-model { max-width: 38%; }
@@ -375,8 +372,8 @@
 	.cl-side-foot :is(.cl-foot-settings, .cl-foot-sandbox) { gap: 5px; font-size: 12px; }
 }
 .cl-side .cc-task-attention { margin-bottom: 0; border-bottom: 0; }
-.cl-side .cc-task-attention :is(h2,h3,.cc-attention-disclosure,.cc-attention-row small,.cc-attention-all) { font-size: 12px; }
-.cl-side .cc-task-attention :is(.cc-attention-disclosure,.cc-attention-all) { min-height: 28px; }
+.cl-side .cc-task-attention :is(h2,h3,.cc-attention-row small,.cc-attention-all) { font-size: 12px; }
+.cl-side .cc-task-attention .cc-attention-all { min-height: 28px; }
 .cl-side .cc-attention-row strong { font-size: 13px; line-height: 19px; }
 .cl-side .cc-attention-row small { line-height: 17px; }
 .cl-side .cc-attention-heading h2 { color: var(--cl-2); }

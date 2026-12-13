@@ -369,6 +369,9 @@ export interface Settings {
 	statusBalance?: boolean;
 	/** Enable WebSearch (DeepSeek Search API for any model; built-in free search on DeepSeek models); absent means true. */
 	webSearchEnabled?: boolean;
+	/** Independent opt-ins. Missing flags (including legacy installs) never enable evaluation. */
+	grailEnabled?: boolean;
+	werewolfEnabled?: boolean;
 	/** Reviewer model for Grail judgements; absent means the conversation's current model. */
 	grailModel?: { provider: string; id: string };
 	/** Spend cap in US dollars for one Grail judgement; absent means 2. */
@@ -626,7 +629,7 @@ export interface GrailState {
 	/** Whether the current worktree differs from the wish's baseline. */
 	hasDiff: boolean;
 	stale?: boolean;
-	readiness: "ready" | "needs-trust" | "not-git" | "no-checkpoint" | "clean" | "snapshot-error";
+	readiness: "disabled" | "ready" | "needs-trust" | "not-git" | "no-checkpoint" | "clean" | "snapshot-error";
 	readinessReason?: string;
 }
 export type GrailEvent =
@@ -998,6 +1001,8 @@ export interface DesktopAPI {
 		maxCostUsd?: number | null;
 		minBalance?: number | null;
 		/** null clears; the conversation model is used then. */
+		grailEnabled?: boolean;
+		werewolfEnabled?: boolean;
 		grailModel?: { provider: string; id: string } | null;
 		/** null resets to the default. */
 		grailMaxCost?: number | null;

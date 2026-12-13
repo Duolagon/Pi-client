@@ -61,7 +61,7 @@
 	color: var(--cl-1);
 	font-weight: 500;
 }
-.modal .live-settings .cc-settings-fields :is(.field-label input, .field-label textarea, .is-field .cc-select-trigger) {
+.modal .live-settings .cc-settings-fields :is(.field-label input:not([type="checkbox"], [type="radio"]), .field-label textarea, .is-field .cc-select-trigger) {
 	min-width: 0;
 	min-height: 36px;
 	font-size: 13px;
@@ -70,7 +70,7 @@
 	font-weight: 400;
 	border-radius: 8px;
 }
-.modal .live-settings .cc-settings-fields :is(.field-label input, .field-label textarea) {
+.modal .live-settings .cc-settings-fields :is(.field-label input:not([type="checkbox"], [type="radio"]), .field-label textarea) {
 	border-color: var(--cl-line);
 	background: var(--cl-surface);
 	color: var(--cl-1);
@@ -94,6 +94,12 @@
 	min-height: 32px;
 	margin-bottom: 12px;
 	color: var(--cl-1);
+}
+.modal .live-settings .cc-settings-fields .field-label > .live-setting-toggle {
+	margin-bottom: 0;
+}
+.modal .live-settings .cc-settings-fields .field-label > .live-setting-toggle ~ small {
+	padding-inline-start: 45px;
 }
 .modal .live-settings .cc-settings-fields .live-setting-toggle:has(input:enabled) {
 	cursor: pointer;

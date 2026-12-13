@@ -34,7 +34,7 @@ test("werewolf uses host receipts and keeps unaddressed acceptance and invented 
 	assert.ok(buildWerewolfPrompt(input).includes(JSON.stringify(input)));
 });
 
-test("werewolf defaults to enabled and preserves reports and opt-outs across restarts", async () => {
+test("werewolf defaults to off and preserves reports and opt-outs across restarts", async () => {
 	const dir = await mkdtemp(join(tmpdir(), "pi-werewolf-state-"));
 	const service = new WerewolfService(dir);
 	try {
@@ -48,11 +48,12 @@ test("werewolf defaults to enabled and preserves reports and opt-outs across res
 			return JSON.stringify({ claims: [{ quote: input.reply, description: "命令回执", receipt: { id: "one", expectedExitCode: 0 } }] });
 		};
 		const reply = { entryId: "assistant-entry", timestamp: 10, checkpointId: "cp1" };
-		assert.equal((await service.state("conversation")).enabled, true);
+		assert.equal((await service.state("conversation")).enabled, false);
+		await service.setEnabled("conversation", true);
 		await Promise.all([service.start("conversation", reply, input, materialize, plan),
 			service.start("conversation", reply, input, materialize, plan)]);
 		assert.equal(planned, 1);
-		assert.deepEqual(messages, ["pending", "verified"]);
+		assert.deepEqual(messages, ["empty", "pending", "verified"]);
 		const saved = await readFile(join(dir, "werewolf", "conversation.json"), "utf8");
 		assert.ok(saved.includes("snapshot-1"));
 		await service.setEnabled("conversation", false);
@@ -61,7 +62,7 @@ test("werewolf defaults to enabled and preserves reports and opt-outs across res
 		assert.deepEqual(await restarted.state("conversation"), await service.state("conversation"));
 		await restarted.start("conversation", { ...reply, entryId: "next-assistant-entry" }, input, materialize, plan);
 		assert.equal(planned, 1);
-		assert.deepEqual(await restarted.state("another"), { conversationId: "another", enabled: true, reviews: [] });
+		assert.deepEqual(await restarted.state("another"), { conversationId: "another", enabled: false, reviews: [] });
 		await restarted.close();
 	} finally {
 		await service.close();
@@ -71,7 +72,7 @@ test("werewolf defaults to enabled and preserves reports and opt-outs across res
 
 test("werewolf records why a code-changing turn was not reviewed, once per reply and only while enabled", async () => {
 	const dir = await mkdtemp(join(tmpdir(), "pi-werewolf-skip-"));
-	const service = new WerewolfService(dir);
+	const service = new WerewolfService(dir, () => true);
 	try {
 		const reply = { entryId: "assistant-entry", timestamp: 10, checkpointId: "cp1" };
 		await service.recordSkipped("conversation", reply, "最终回复没有文字内容，没有可核验的声明。");
@@ -92,7 +93,7 @@ test("werewolf records why a code-changing turn was not reviewed, once per reply
 
 test("werewolf drops 'not reviewed' notes before real reviews when the history is full", async () => {
 	const dir = await mkdtemp(join(tmpdir(), "pi-werewolf-cap-"));
-	const service = new WerewolfService(dir);
+	const service = new WerewolfService(dir, () => true);
 	try {
 		const input = { requirements: ["运行 node --test"], reply: "node --test 的退出码为 0。", receipts: [{ id: "one", command: "node --test", exitCode: 0 }] };
 		const plan = async () => JSON.stringify({ claims: [{ quote: input.reply, description: "命令回执", receipt: { id: "one", expectedExitCode: 0 } }] });
@@ -162,8 +163,8 @@ test("host contradictions survive planner failures and budget exhaustion, with p
 
 test("removing a running or restarted review drains queued writes and avoids resurrecting its file", async () => {
 	const folder = await mkdtemp(join(tmpdir(), "wolf-remove-"));
-	const service = new WerewolfService(folder);
-	const restarted = new WerewolfService(folder);
+	const service = new WerewolfService(folder, () => true);
+	const restarted = new WerewolfService(folder, () => true);
 	try {
 		const entered = Promise.withResolvers<void>();
 		const reply = { entryId: "a", timestamp: 1, checkpointId: "one" };

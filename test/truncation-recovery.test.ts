@@ -146,6 +146,7 @@ test("Pi RPC writes a file, omits the length reply without retry, and records wh
 	const id = initial.active!.id;
 	await service.setProjectTrust({ project: fixture.project, decision: "trusted" });
 	await service.setConversationPermission(id, "acceptEdits");
+	await service.saveSettings({ permission: "ask", theme: "light", werewolfEnabled: true });
 	await service.setWerewolfEnabled(id, true);
 	const settled = Promise.withResolvers<void>();
 	const unsubscribe = service.subscribe(({ event }) => {
@@ -178,4 +179,9 @@ test("Pi RPC writes a file, omits the length reply without retry, and records wh
 	const reopened = turns.displayTurnHistory(transcript(after.messages), await restarted.sessionEntries({ conversationId: id }));
 	assert.deepEqual(reopened.transcript.messages, view.transcript.messages);
 	assert.equal((await restarted.werewolfState(id)).reviews.length, 1);
+	const settings = { permission: after.settings.permission, theme: after.settings.theme };
+	await restarted.saveSettings({ ...settings, werewolfEnabled: false });
+	assert.equal((await restarted.werewolfState(id)).reviews.length, 0);
+	await restarted.saveSettings({ ...settings, werewolfEnabled: true });
+	assert.equal((await restarted.werewolfState(id)).reviews[0].id, reviews[0].id);
 });

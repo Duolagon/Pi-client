@@ -22,7 +22,7 @@ async function tempDir(t: TestContext) {
 function host(dir: string, modelStep?: (budget: ReviewBudget, signal: AbortSignal) => Promise<string>, timeout = 30) {
 	const service: DesktopService = Object.assign(Object.create(DesktopService.prototype), {
 		options: { dataDir: dir }, operation: Promise.resolve(), runtimes: new Map(),
-		store: { conversations: [{ id: "c", project: dir }], tasks: [], settings: { grailModel: model, grailTimeoutSec: timeout } },
+		store: { conversations: [{ id: "c", project: dir }], tasks: [], settings: { grailEnabled: true, grailModel: model, grailTimeoutSec: timeout } },
 		childIndependentSpend: new Map(),
 		usage: new UsageStatsCollector(), external: { usageRecords: () => [] },
 		grailWrites: new Map(), grailRuns: new Map(), grailListeners: new Set(),
@@ -162,7 +162,7 @@ test("ledger de-duplicates archived charges and never re-dates prior spend into 
 		version: 1, enabled: true, spentUsd: 1, archivedUsage: [charge, charge, { ...charge, id: "expired", at: 1 }],
 		reviews: [{ id: charge.id, status: "verified", createdAt: charge.at, reviewerModel: charge.model, usage: charge.usage }],
 	}));
-	const service = new WerewolfService(dir);
+	const service = new WerewolfService(dir, () => true);
 	t.after(() => service.close());
 	const state = await service.setBudget("c", 1);
 	assert.equal(state.spentUsd, 1);
@@ -174,7 +174,7 @@ test("ledger de-duplicates archived charges and never re-dates prior spend into 
 
 test("concurrent Werewolf settlements survive report rotation and a free skipped check", async t => {
 	const dir = await tempDir(t);
-	const service = new WerewolfService(dir);
+	const service = new WerewolfService(dir, () => true);
 	t.after(() => service.close());
 	const reply = (i: number) => ({ entryId: String(i), timestamp: i, checkpointId: "cp" });
 	const input = { requirements: ["sum"], reply: "ok", receipts: [], reviewerModel: "local/review" };
@@ -198,7 +198,7 @@ test("concurrent Werewolf settlements survive report rotation and a free skipped
 		await first;
 	}
 	await service.recordSkipped("c", reply(32), "no code");
-	const restarted = new WerewolfService(dir);
+	const restarted = new WerewolfService(dir, () => true);
 	t.after(() => restarted.close());
 	const state = await restarted.setBudget("c", 1);
 	assert.equal(state.reviews.length, 30);
