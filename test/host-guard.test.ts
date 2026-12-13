@@ -114,6 +114,17 @@ test("HostResourceGuard applies the cap to groups tracked by other guards", asyn
 	}
 });
 
+test("foreground bash delivers trailing stdout and stderr before returning the command result", async () => {
+	if (process.platform === "win32") return;
+	const ops = createGuardedBashOperations({ niceValue: 0 });
+	let output = "";
+	const res = await ops.exec("(sleep 0.04; printf late; printf err >&2) & printf first; exit 7", tmpdir(), {
+		onData: chunk => { output += chunk.toString(); },
+	});
+	assert.equal(res.exitCode, 7);
+	for (const fragment of ["first", "late", "err"]) assert.ok(output.includes(fragment), output);
+});
+
 test("createGuardedBashOperations runs commands at nice>=10 and cleans up on abort", async () => {
 	if (process.platform === "win32") return;
 	const ops = createGuardedBashOperations({ niceValue: 10 });

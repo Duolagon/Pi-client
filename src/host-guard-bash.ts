@@ -86,7 +86,19 @@ export function createGuardedBashOperations(options?: {
 
 				const exitCode = await new Promise<number | null>((resolve, reject) => {
 					child.once("error", reject);
-					child.once("exit", (code) => resolve(code));
+					// exit can precede the last stdout/stderr chunks. Wait for both pipes,
+					// but do not hang forever on descriptors inherited by a background job.
+					let drain: NodeJS.Timeout | undefined;
+					child.once("exit", () => {
+						drain = setTimeout(() => {
+							child.stdout.destroy();
+							child.stderr.destroy();
+						}, 500);
+					});
+					child.once("close", (code) => {
+						clearTimeout(drain);
+						resolve(code);
+					});
 				});
 
 				if (guardKillReason) throw new Error(guardKillReason);
