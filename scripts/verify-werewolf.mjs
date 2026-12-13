@@ -48,6 +48,22 @@ export async function verifyWerewolf(executable, screenshot, inspect = false) {
 	try {
 		endpoint = await createModelEndpoint(async ({ body }) => {
 			const prompt = JSON.stringify(body.messages ?? []);
+			if (prompt.includes("【圣杯盲解】")) return JSON.stringify({
+				rootCause: "price 多加了 1", cutPoint: "price 返回值", files: ["math.mjs"], sizeEstimate: "一行",
+				hardSpots: ["实际价格"], tests: ["price(2)"],
+			});
+			if (prompt.includes("【圣杯对照】")) {
+				const observations = { requirement: "implemented", broken: "compatible", missing: "covered", cut: "root_fixed",
+					hardSpots: "risks_tested", edge: "simplified", removable: "necessary", flawless: "clean",
+					beyond: "basic_fix", lessCode: "no_better_found" };
+				return JSON.stringify({
+					coverage: Array.from(prompt.matchAll(/【第 (\d+) 条】/g), ([,n]) => ({ request: Number(n), assessment: "本地测试覆盖价格修正" })),
+					findings: Object.entries(observations).map(([criterion, observation]) => ({
+						criterion, observation, note: "本地测试核对 price 返回值 " + criterion,
+						citations: [{ file: "math.mjs", side: "+", line: 1 }],
+					})),
+				});
+			}
 			if (prompt.includes(plannerMarker)) {
 				await reviewGate;
 				if (prompt.includes(receiptTask)) return JSON.stringify({ claims: [{ quote: receiptReply }] });
@@ -69,11 +85,14 @@ export async function verifyWerewolf(executable, screenshot, inspect = false) {
 		await writeFile(join(project, "math.mjs"), "export function price(x) { return x + 1; }\n");
 		await writeFile(join(project, "alpha.test.mjs"), 'import {test} from "node:test"; test("alpha",()=>{throw Error("intentional failure")});\n');
 		await writeFile(join(project, "beta.test.mjs"), 'import {test} from "node:test"; test("beta",()=>{});\n');
+		await writeFile(join(project, "package.json"), JSON.stringify({ private: true,
+			scripts: { test: "node --test price.test.mjs", check: "node --check math.mjs", lint: "node --check price.test.mjs" } }));
+		await writeFile(join(project, "price.test.mjs"), 'import assert from "node:assert/strict"; import {test} from "node:test"; import {price} from "./math.mjs"; test("price",()=>assert.equal(price(2),2));\n');
 		const exec = promisify(execFile);
 		const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
 		const git = (...args) => exec("git", args, { cwd: project, env: gitEnv });
 		await git("init", "--initial-branch=main");
-		await git("add", "math.mjs", "alpha.test.mjs", "beta.test.mjs");
+		await git("add", "package.json", "price.test.mjs", "math.mjs", "alpha.test.mjs", "beta.test.mjs");
 		await git("-c", "user.name=Desktop Test", "-c", "user.email=desktop@example.invalid", "-c", "commit.gpgSign=false", "commit", "-m", "test: Prepare Werewolf fixture");
 
 		const env = {
@@ -135,6 +154,9 @@ export async function verifyWerewolf(executable, screenshot, inspect = false) {
 		await dialog.getByText("已核声明矛盾率", { exact: true }).waitFor();
 		await dialog.getByText("已提取声明核验率", { exact: true }).waitFor();
 		await dialog.getByText("复现", { exact: true }).waitFor();
+		await dialog.locator(".cc-ww-coverage summary").click();
+		assert.match(await dialog.locator(".cc-ww-coverage").innerText(), /已关联，仍需核对/);
+		await dialog.locator(".cc-ww-coverage summary").click();
 		assert.equal(await dialog.locator(".cc-werewolf-metrics dd").filter({ hasText: /1\/1\s*· 100%/ }).count(), 2);
 		assert.ok((await dialog.innerText()).includes("验收要求"));
 		await dialog.getByText(missingRequirement, { exact: true }).waitFor();
@@ -187,7 +209,7 @@ export async function verifyWerewolf(executable, screenshot, inspect = false) {
 		assert.notEqual(origin.revision, origin.claims[0].recheck.revision);
 		assert.ok(origin.authorModel);
 		await verdict.click();
-		await dialog.getByText("新版本复测 · 已解决", { exact: true }).waitFor();
+		await dialog.getByText("新版本复测 · 原用例通过", { exact: true }).waitFor();
 		if (screenshot) {
 			await dialog.locator(".cc-ww-recheck").scrollIntoViewIfNeeded();
 			await delay(400);
@@ -243,6 +265,24 @@ export async function verifyWerewolf(executable, screenshot, inspect = false) {
 		assert.match(correction, /alpha\.test\.mjs/);
 		assert.doesNotMatch(correction, /【复测 /);
 		assert.equal(endpoint.requests.length, requests, "Generating a correction must not start another turn.");
+		const { id: reviewId } = await page.evaluate(id => window.pi.grail.start(id), conversationId);
+		const judgement = () => page.evaluate(async ({ id, reviewId }) =>
+			(await window.pi.grail.state(id)).verdicts.find(item => item.id === reviewId), { id: conversationId, reviewId });
+		await waitFor(judgement, "Grail contrast on a frozen copy");
+		const result = await judgement();
+		assert.equal(result.grade, "granted", JSON.stringify(result.reasons));
+		assert.equal(result.steps.objective.challenge.status, "detected");
+		await page.locator(".cc-grail-badge").last().click();
+		const reportView = page.locator(".cc-grail-report");
+		await reportView.getByText("测试区分能力 · 发现差异", { exact: true }).waitFor();
+		await reportView.getByText("逐条需求对照", { exact: true }).click();
+		await reportView.getByText(/本地测试覆盖价格修正/).first().waitFor();
+		assert.equal(await reportView.getByText("评审指出的更好写法").count(), 0);
+		if (screenshot) {
+			await delay(450);
+			await page.screenshot({ path: screenshot.replace(/\.png$/, "-grail.png"), scale: "css", animations: "disabled" });
+		}
+		await page.keyboard.press("Escape");
 		assert.deepEqual(pageErrors, []);
 		if (inspect && process.stdin.isTTY) {
 			await verdict.click();
@@ -253,7 +293,7 @@ export async function verifyWerewolf(executable, screenshot, inspect = false) {
 			await new Promise((resolve) => process.stdin.once("data", resolve));
 			process.stdin.pause();
 		}
-		return "werewolf default, persistent opt-out, independent probe, real Node receipts, exact quote location, local dispute and correction";
+		return "werewolf default, persistent opt-out, independent probe, real Node receipts, exact quote location, local dispute, correction and independent Grail contrast";
 	} catch (cause) {
 		const footers = await page?.locator(".cl-ai-meta").allTextContents().catch(() => []);
 		const reviewStates = await page?.evaluate(async (id) => ({
