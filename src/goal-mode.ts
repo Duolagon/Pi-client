@@ -164,7 +164,7 @@ export function evaluateGoalContinuation(
 	const achieved = isGoalAchieved(assistantText);
 	const costLimitReached = blockedByCost || goalCostLimitReached({ ...goal, spentUsd });
 	if (achieved || costLimitReached) {
-		const completion = achieved ? `目标已完成（共 ${turnsUsed} 轮）。` : "";
+		const completion = achieved ? `模型报告目标已完成（共 ${turnsUsed} 轮）。` : "";
 		const limit = costLimitReached && goal.maxCostUsd !== undefined
 			? `${spentUsd > goal.maxCostUsd ? "已超过" : spentUsd === goal.maxCostUsd ? "已达到" : "预计下一次请求可能超过"}目标费用上限（${dollars(spentUsd)} / ${dollars(goal.maxCostUsd)}），已停止自动继续。`
 			: "";

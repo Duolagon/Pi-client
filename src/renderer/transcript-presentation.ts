@@ -161,6 +161,6 @@ export function presentGoals(messages: Message[]): Message[] {
 		const last = message.content.findLast(block => block.type === "text" && block.text.trim());
 		if (last?.type !== "text" || !isGoalAchieved(last.text)) return message;
 		const text = last.text.trimEnd().split(/\r?\n/).slice(0, -1).join("\n").trimEnd();
-		return { ...message, content: message.content.map(block => block === last ? { ...last, text: text || "目标已完成" } : block) };
+		return { ...message, content: message.content.map(block => block === last ? { ...last, text: text || "模型报告目标已完成" } : block) };
 	});
 }

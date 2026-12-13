@@ -4,7 +4,7 @@ import { GRAIL_CRITERIA, type GrailCheckOutcome, type GrailObjectiveResult, type
 import { betterApproach, citationText, comparisonText, formatCost, gradeTone, type GrailWording } from "./grail-view.ts";
 import { AnimatedDetails } from "./SmoothCollapse.tsx";
 
-const CHECK_LABEL = { test: "测试", check: "类型检查", lint: "Lint" } as const;
+const CHECK_LABEL = { test: "测试", check: "项目检查", lint: "Lint" } as const;
 const CHECK_STATUS = { pass: "通过", fail: "未通过", unavailable: "无法确认", skipped: "未执行" } as const;
 
 function GrailChecks({ objective }: { objective: GrailObjectiveResult }) {
@@ -23,7 +23,7 @@ function GrailChecks({ objective }: { objective: GrailObjectiveResult }) {
 						: status ? CHECK_STATUS[status] : "已记录";
 					return (
 						<li key={name} className={status}>
-							<strong>{CHECK_LABEL[name]} · {summary}</strong>
+							<strong>{name === "check" && /^type-?check$/.test(run?.script ?? "") ? "类型检查" : CHECK_LABEL[name]} · {summary}</strong>
 							{run && <>
 								{" · "}<code>{run.command}</code> · {run.timedOut ? "超时" : `退出码 ${run.exitCode ?? "无"}`}
 								{run.signal && ` · ${run.signal}`}

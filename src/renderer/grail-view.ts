@@ -12,7 +12,7 @@ export interface GrailWording {
 
 const STEPS: Record<GrailStep, string> = {
 	diff: "读取改动",
-	objective: "客观检查（测试、类型检查、lint）",
+	objective: "运行项目检查",
 	distortion: "扭曲扫描",
 	blind: "盲解",
 	comparison: "对照评审",
