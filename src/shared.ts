@@ -921,6 +921,11 @@ export interface DesktopAPI {
 	stopGoal(conversationId: string): Promise<Snapshot>;
 	/** Removes the conversation from the list and moves its Pi session file to Trash when unreferenced. */
 	removeConversation(id: string): Promise<Snapshot>;
+	removeConversations(ids: string[]): Promise<{
+		snapshot: Snapshot;
+		removed: string[];
+		skipped: Array<{ id: string; reason: string }>;
+	}>;
 	command(command: Command, conversationId?: string): Promise<unknown>;
 	sendPrompt(id: string, draft: ComposerDraft, streamingBehavior?: "steer" | "followUp", requestId?: string): Promise<DesktopPromptResult>;
 	promptStatus(id: string, requestId: string): Promise<PromptStatus>;

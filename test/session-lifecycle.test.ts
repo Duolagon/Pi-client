@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { readFile, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { readdir, readFile, writeFile } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -10,9 +10,10 @@ import { createCoreFixture } from "./fixtures/core-fixture.ts";
 
 const source = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 
-async function setup() {
+async function setup(trashItem?: ServiceOptions["trashItem"]) {
 	const fixture = await createCoreFixture();
 	const options: ServiceOptions = {
+		trashItem,
 		dataDir: fixture.dataDir,
 		executable: process.execPath,
 		entry: fixture.entry,
@@ -200,6 +201,88 @@ test("removing conversations keeps one active and survives restart", { timeout: 
 		current = new DesktopService({ ...data.options, initialProject: undefined });
 		const restarted = await current.initialize();
 		assert.deepEqual(restarted.conversations.map((item) => item.id), [keptId]);
+	} finally {
+		await current.close();
+		await data.fixture.cleanup();
+	}
+});
+
+test("batch removal validates IDs, skips stale selections, and activates one remaining chat", { timeout: 45000 }, async () => {
+	const data = await setup();
+	let current = data.service;
+	try {
+		const archived = (await current.newConversation()).active!.id;
+		const active = (await current.newConversation()).active!.id;
+		await current.updateConversationMeta(archived, { archived: true });
+		await assert.rejects(current.removeConversations([data.id, ""]), /请选择/);
+		await assert.rejects(current.removeConversations([]), /请选择/);
+		await assert.rejects(current.removeConversation(""), /无效/);
+		const partial = await current.removeConversations([data.id, "missing", data.id]);
+		assert.deepEqual(partial.removed, [data.id]);
+		assert.equal(partial.skipped[0].id, "missing");
+		assert.equal(partial.snapshot.active?.id, active);
+		const next = await current.newConversation();
+		const result = await current.removeConversations([next.active!.id, active]);
+		assert.equal(result.removed.length, 2);
+		assert.deepEqual(result.skipped, []);
+		const replacement = result.snapshot.active!;
+		assert.ok(![active, archived, next.active!.id].includes(replacement.id));
+		assert.equal(result.snapshot.conversations.length, 2);
+		await current.close();
+		current = new DesktopService({ ...data.options, initialProject: undefined });
+		const restored = await current.initialize();
+		assert.equal(restored.active?.id, replacement.id);
+		assert.deepEqual(restored.conversations.map(c => c.id).sort(), [replacement.id, archived].sort());
+	} finally {
+		await current.close();
+		await data.fixture.cleanup();
+	}
+});
+
+test("batch removal keeps a chat when Trash refuses its session file", { timeout: 45000 }, async () => {
+	const data = await setup(async () => { throw new Error("Trash unavailable"); });
+	try {
+		await prompt(data.service, data.events, data.id, "keep this history");
+		const other = (await data.service.newConversation()).active!.id;
+		await data.service.selectConversation(data.id);
+		const result = await data.service.removeConversations([data.id, other]);
+		assert.deepEqual(result.removed, [other]);
+		assert.deepEqual(result.skipped, [{ id: data.id, reason: "Trash unavailable" }]);
+		assert.equal(result.snapshot.active?.id, data.id);
+		assert.equal(result.snapshot.engineStatus, "ready");
+		assert.deepEqual(users(result.snapshot), ["keep this history"]);
+	} finally {
+		await data.service.close();
+		await data.fixture.cleanup();
+	}
+});
+
+test("a shared session file reaches Trash once, only after its final reference is removed", { timeout: 45000 }, async () => {
+	const data = await setup();
+	let current = data.service;
+	try {
+		await prompt(current, data.events, data.id, "shared history");
+		const session = (await current.snapshot()).active!.sessionFile!;
+		assert.ok(session);
+		const other = (await current.newConversation()).active!.id;
+		await current.newConversation();
+		await current.close();
+		// Model a second history entry referencing the same native Pi session.
+		const path = join(data.fixture.dataDir, "desktop.json");
+		const saved = JSON.parse(await readFile(path, "utf8"));
+		saved.conversations.find((item: { id: string }) => item.id === other).sessionFile = session;
+		await writeFile(path, JSON.stringify(saved));
+		current = new DesktopService({ ...data.options, initialProject: undefined });
+		await current.initialize();
+		const contents = await readFile(session, "utf8");
+		assert.deepEqual((await current.removeConversations([data.id])).removed, [data.id]);
+		assert.equal(await readFile(session, "utf8"), contents);
+		assert.deepEqual((await current.removeConversations([other, other])).removed, [other]);
+		await assert.rejects(readFile(session), { code: "ENOENT" });
+		const trash = join(data.fixture.dataDir, "trash");
+		const copies = (await readdir(trash)).filter(file => file.endsWith(basename(session)));
+		assert.equal(copies.length, 1);
+		assert.equal(await readFile(join(trash, copies[0]), "utf8"), contents);
 	} finally {
 		await current.close();
 		await data.fixture.cleanup();

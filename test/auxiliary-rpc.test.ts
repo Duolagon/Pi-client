@@ -193,6 +193,10 @@ test("closing the desktop interrupts a pending side question", { timeout: 20000 
 	const question = service.askBtw("TEST_PAUSE", id);
 	await Promise.race([pending, question]);
 	await assert.rejects(service.removeConversation(id), /侧问/);
+	const batch = await service.removeConversations([id]);
+	assert.deepEqual(batch.removed, []);
+	assert.match(batch.skipped[0].reason, /侧问/);
+	assert.equal(batch.snapshot.active?.id, id);
 	const interrupted = assert.rejects(question);
 	await close();
 	await interrupted;

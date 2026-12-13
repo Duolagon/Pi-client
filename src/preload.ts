@@ -184,6 +184,7 @@ const api: DesktopAPI = {
 	removeDir: (id, dirPath) => ipcRenderer.invoke("pi:conversation:remove-dir", id, dirPath),
 	startGoal: (id, input) => ipcRenderer.invoke("pi:goal:start", id, input),
 	stopGoal: (id) => ipcRenderer.invoke("pi:goal:stop", id),
+	removeConversations: (ids) => ipcRenderer.invoke("pi:remove-conversations", ids),
 	removeConversation: (id) => ipcRenderer.invoke("pi:remove-conversation", id),
 	command: (command, id) => ipcRenderer.invoke("pi:command", command, id),
 	sendPrompt: (id, draft, streamingBehavior, requestId) => ipcRenderer.invoke("pi:send-prompt", id, draft, streamingBehavior, requestId),

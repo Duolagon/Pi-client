@@ -2692,67 +2692,115 @@ export class DesktopService {
 	 */
 	removeConversation(id: string): Promise<Snapshot> {
 		return this.serialize(async () => {
-			const conversation = this.conversation(id);
-			if (this.promptReceipts.get(id)?.busy) throw new Error("指令正在提交，请稍后再移除会话。");
-			if (this.store.conversations.some((item) => item.parentConversationId === id))
-				throw new Error("此会话还有子 Agent 会话，暂不能移除。");
-			if (this.store.tasks.some((task) => task.conversationId === id || task.parentConversationId === id))
-				throw new Error("此会话关联了后台任务，暂不能移除。");
-			const runtime = this.runtimes.get(id);
-			if (runtime) {
-				this.assertRuntimeIdle(runtime);
-				if (runtime.pendingUI.size) throw new Error("请先处理此会话的审批，再移除。");
-			}
-			if (this.terminals.list(id).some((terminal) => terminal.status !== "exited"))
-				throw new Error("请先关闭此会话的终端，再移除。");
-			if (this.external.hasActive(id))
-				throw new Error("此会话还有运行中的外部 Agent，请先停止，再移除。");
-			if ([...this.auxiliaryRuns.values()].some(run => run.conversationId === id))
-				throw new Error("此会话仍在处理侧问或生成提交说明，请稍后再移除。");
-			await this.cancelGrail(id);
-			await this.monitors.stopForConversation([id], "user_stop", { includeRoot: true });
-			for (const job of this.remoteJobs.list(id)) await this.remoteJobs.untrack(job.id);
-			for (const job of await this.cron.list(id, conversation.project)) await this.cron.delete(job.id, id);
-			if (runtime) await this.stopRuntime(runtime);
-			await this.terminals.closeConversation(id);
-			await this.werewolf.remove(id, path => this.trashSessionFile(path));
-			await this.receipts(id).remove();
-			this.promptReceipts.delete(id);
-			await rm(this.queueFile(id), { force: true });
-			this.viewing.delete(id);
-			this.store.conversations = this.store.conversations.filter((item) => item.id !== id);
-			const pending = [...this.auxiliaryRuns.values()].filter(run => run.conversationId === id);
-			for (const run of pending) run.controller.abort();
-			await Promise.all(pending.map(run => run.finished));
-			for (const source of ["btw", "commit"] as const) {
-				await this.trashSessionFile(auxiliaryFile(this.options.dataDir, id, source))
-					.catch(error => this.diagnostic("warn", "auxiliary.trash.failed", id, String(error)));
-			}
-			const sessionFile = conversation.sessionFile;
-			if (sessionFile && !this.store.conversations.some((item) => item.sessionFile === sessionFile)) {
-				await this.trashSessionFile(sessionFile).catch((error) => {
-					this.diagnostic("warn", "session.trash.failed", id, error instanceof Error ? error.message : String(error));
-				});
-			}
-			try { await this.trashSessionFile(this.grailFile(id)); }
-			catch (error) {
-				this.diagnostic("warn", "grail.trash.failed", id, error instanceof Error ? error.message : String(error));
-			}
-			try { await this.trashSessionFile(toolOutputDirectory(join(this.options.dataDir, "tool-output"), id)); }
-			catch (error) {
-				this.diagnostic("warn", "output.trash.failed", id, error instanceof Error ? error.message : String(error));
-			}
-			if (this.store.activeId === id) {
-				const next =
-					this.store.conversations.find((item) => item.project === conversation.project && !item.parentConversationId && !item.archived) ??
-					this.store.conversations.find((item) => item.project === conversation.project && !item.parentConversationId) ??
-					this.createConversation(conversation.project);
-				await this.activate(next);
-			} else {
-				await this.persist();
-			}
-			return this.buildSnapshot();
+			if (!id?.trim()) throw new Error("会话 ID 无效。");
+			const target = this.conversation(id);
+			await this.removeConversationRecord(target, false);
+			return this.finishRemoval(target.id === this.store.activeId ? target : undefined);
 		});
+	}
+
+	removeConversations(ids: string[]) {
+		return this.serialize(async () => {
+			if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== "string" || !id.trim()))
+				throw new Error("请选择要删除的会话。");
+			const targets = new Set(ids);
+			const active = this.store.conversations.find(item => item.id === this.store.activeId);
+			// Handle the active chat last. No intermediate activation or snapshots for a batch.
+			if (active && targets.delete(active.id)) targets.add(active.id);
+			const removed: string[] = [];
+			const skipped: Array<{ id: string; reason: string }> = [];
+			for (const id of targets) {
+				try {
+					await this.removeConversationRecord(this.conversation(id), true);
+					removed.push(id);
+				} catch (error) {
+					skipped.push({ id, reason: error instanceof Error ? error.message : String(error) });
+				}
+			}
+			const snapshot = removed.length
+				? await this.finishRemoval(active && removed.includes(active.id) ? active : undefined)
+				: await this.buildSnapshot();
+			return { snapshot, removed, skipped };
+		});
+	}
+
+	private async finishRemoval(active?: Conversation): Promise<Snapshot> {
+		if (active) {
+			const next = this.store.conversations
+				.filter(item => item.project === active.project && !item.parentConversationId && !item.archived)
+				.sort((a, b) => b.updatedAt - a.updatedAt)[0];
+			await this.activate(next ?? this.createConversation(active.project));
+		} else {
+			await this.persist();
+		}
+		return this.buildSnapshot();
+	}
+
+	private async removeConversationRecord(conversation: Conversation, batch: boolean): Promise<void> {
+		const { id } = conversation;
+		const scheduled = await this.cron.list(id, conversation.project);
+		const remote = this.remoteJobs.list(id);
+		if (batch) {
+			if (conversation.parentConversationId || conversation.kind === "subagent")
+				throw new Error("子 Agent 会话不能单独批量删除。");
+			if (scheduled.length || remote.length) throw new Error("请先移除定时任务或远程任务跟踪。");
+			if (this.monitors.hasActivity(id) || conversation.goal?.active || this.grailRuns.has(id) || this.runtimes.get(id)?.userQueue?.preview().length)
+				throw new Error("有任务、鉴定或排队指令尚未结束。");
+		}
+		if (this.promptReceipts.get(id)?.busy) throw new Error("指令正在提交，请稍后再移除会话。");
+		if (this.store.conversations.some((item) => item.parentConversationId === id))
+			throw new Error("此会话还有子 Agent 会话，暂不能移除。");
+		if (this.store.tasks.some((task) => task.conversationId === id || task.parentConversationId === id))
+			throw new Error("此会话关联了后台任务，暂不能移除。");
+		const runtime = this.runtimes.get(id);
+		if (runtime) {
+			this.assertRuntimeIdle(runtime);
+			if (runtime.pendingUI.size) throw new Error("请先处理此会话的审批，再移除。");
+		}
+		if (this.terminals.list(id).some((terminal) => terminal.status !== "exited"))
+			throw new Error("请先关闭此会话的终端，再移除。");
+		if (this.external.hasActive(id))
+			throw new Error("此会话还有运行中的外部 Agent，请先停止，再移除。");
+		if ([...this.auxiliaryRuns.values()].some(run => run.conversationId === id))
+			throw new Error("此会话仍在处理侧问或生成提交说明，请稍后再移除。");
+		await this.cancelGrail(id);
+		await this.monitors.stopForConversation([id], "user_stop", { includeRoot: true });
+		for (const job of remote) await this.remoteJobs.untrack(job.id);
+		for (const job of scheduled) await this.cron.delete(job.id, id);
+		if (runtime) await this.stopRuntime(runtime);
+		await this.terminals.closeConversation(id);
+		// A failed OS Trash operation must leave the chat in the list for retry.
+		const sessionFile = conversation.sessionFile;
+		if (sessionFile && !this.store.conversations.some(item => item.id !== id && item.sessionFile === sessionFile)) {
+			try {
+				await this.trashSessionFile(sessionFile);
+			} catch (error) {
+				if (runtime && id === this.store.activeId) await this.ensureRuntime(conversation);
+				throw error;
+			}
+		}
+		await this.werewolf.remove(id, path => this.trashSessionFile(path))
+			.catch(error => this.diagnostic("warn", "werewolf.trash.failed", id, String(error)));
+		await this.receipts(id).remove().catch(error => this.diagnostic("warn", "receipts.remove.failed", id, String(error)));
+		this.promptReceipts.delete(id);
+		await rm(this.queueFile(id), { force: true }).catch(error => this.diagnostic("warn", "queue.remove.failed", id, String(error)));
+		this.viewing.delete(id);
+		this.store.conversations = this.store.conversations.filter((item) => item.id !== id);
+		const pending = [...this.auxiliaryRuns.values()].filter(run => run.conversationId === id);
+		for (const run of pending) run.controller.abort();
+		await Promise.all(pending.map(run => run.finished));
+		for (const source of ["btw", "commit"] as const) {
+			await this.trashSessionFile(auxiliaryFile(this.options.dataDir, id, source))
+				.catch(error => this.diagnostic("warn", "auxiliary.trash.failed", id, String(error)));
+		}
+		try { await this.trashSessionFile(this.grailFile(id)); }
+		catch (error) {
+			this.diagnostic("warn", "grail.trash.failed", id, error instanceof Error ? error.message : String(error));
+		}
+		try { await this.trashSessionFile(toolOutputDirectory(join(this.options.dataDir, "tool-output"), id)); }
+		catch (error) {
+			this.diagnostic("warn", "output.trash.failed", id, error instanceof Error ? error.message : String(error));
+		}
 	}
 
 	private async trashSessionFile(filePath: string): Promise<void> {

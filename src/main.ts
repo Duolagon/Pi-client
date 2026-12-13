@@ -407,6 +407,10 @@ function installHandlers() {
 	});
 	handle("pi:new-conversation", () => service.newConversation());
 	handle("pi:select-conversation", (id) => service.selectConversation(string(id, "会话 ID", 200)));
+	handle("pi:remove-conversations", (ids) => {
+		if (!Array.isArray(ids)) throw new Error("会话列表无效。");
+		return service.removeConversations(ids.map(id => string(id, "会话 ID", 200)));
+	});
 	handle("pi:remove-conversation", (id) => service.removeConversation(string(id, "会话 ID", 200)));
 	handle("pi:rename", (id, title) =>
 		service.renameConversation(string(id, "会话 ID", 200), string(title, "会话名称", 160)),
