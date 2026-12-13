@@ -58,7 +58,10 @@ test("comparison with the previous verdict and the named better approach", () =>
 			},
 		},
 	});
-	assert.equal(betterApproach(v), "直接在 parse 里处理即可");
+	assert.equal(betterApproach(v), undefined);
+	Object.assign(v.steps.comparison!.findings[1], { observation: "alternative",
+		alternative: { change: "在 parse 里直接处理", preserved: "返回类型不变", tradeoff: "减少间接调用" } });
+	assert.match(betterApproach(v)!, /parse.*\n保留 返回类型不变\n权衡 减少间接调用/);
 	assert.equal(betterApproach(verdict()), undefined);
 	assert.equal(citationText({ file: "a.ts", side: "-", line: 7 }), "a.ts:-7");
 });

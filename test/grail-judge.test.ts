@@ -1,3 +1,4 @@
+import { observations } from "../src/grail-evidence.ts";
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -299,11 +300,17 @@ test("invalid reviewer replies report the failure stage without quoting the resp
 function comparison(overrides: Partial<Record<GrailCriterion, boolean>> = {}, omit: GrailCriterion[] = []): GrailComparisonResult {
 	const findings = (Object.keys(GRAIL_CRITERIA) as GrailCriterion[])
 		.filter((criterion) => !omit.includes(criterion))
-		.map((criterion) => ({ criterion, pass: overrides[criterion] ?? true, note: `${criterion} note`, citations: [{ file: "a.ts", side: "+" as const, line: 1 }] }));
-	return { status: "ok", findings, dropped: 0 };
+		.map((criterion) => ({ criterion, pass: overrides[criterion] ?? true,
+			observation: observations[criterion][overrides[criterion] === false ? 1 : 0],
+			...(overrides[criterion] === false && { witness: { request: 1, expectation: "返回指定结果", observed: "错误的返回值" } }),
+			note: `${criterion} note`, citations: [{ file: "a.ts", side: "+" as const, line: 1 }] }));
+	return { status: "ok", findings, dropped: 0, protocol: 2, coverage: [{ request: 1, assessment: "实际行为已核对" }] };
 }
 const passing: GrailStepResults = {
-	objective: { status: "pass", runs: [] },
+	objective: { status: "pass", runs: (["test", "check", "lint"] as const).map(name => ({
+		name, script: name, command: "npm run " + name, exitCode: 0, sandboxed: true, timedOut: false, output: "",
+	})), checks: [{ name: "test", status: "pass" }, { name: "check", status: "pass" }, { name: "lint", status: "pass" }],
+		challenge: { status: "detected", files: ["a.ts"], reason: "失败的断言", failed: 1, exitCode: 1 } },
 	distortion: { hits: [] },
 	blind: { status: "ok", solution: { rootCause: "r", cutPoint: "c", files: ["a"], sizeEstimate: "s", hardSpots: [], tests: [] } },
 	comparison: comparison(),

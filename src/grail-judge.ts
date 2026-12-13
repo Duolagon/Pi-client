@@ -1,3 +1,4 @@
+import { observations, readCoverage, readObservation } from "./grail-evidence.ts";
 import { spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import { parseFallbackModelUpdate } from "./model-routing.ts";
@@ -318,6 +319,7 @@ export async function runObjectiveChecks(options: {
 	files: string[];
 	env: NodeJS.ProcessEnv;
 	sandboxProfile?: string;
+	testOnly?: boolean;
 	deadline: number;
 	signal: AbortSignal;
 }): Promise<GrailObjectiveResult> {
@@ -337,6 +339,7 @@ export async function runObjectiveChecks(options: {
 	const finish = (status: GrailObjectiveResult["status"], reason?: string): GrailObjectiveResult => ({ status, reason, runs, checks });
 	if (!declared.has("test")) return finish("unavailable", checks[0].reason);
 	for (const { name, script } of scripts) {
+		if (options.testOnly && name !== "test") continue;
 		options.signal.throwIfAborted();
 		const check = checks.find((item) => item.name === name)!;
 		const stop = (status: Exclude<GrailCheckOutcome["status"], "pass">, reason: string): GrailObjectiveResult => {
@@ -532,18 +535,20 @@ export function buildComparisonPrompt(
 	return [
 		"【圣杯对照】你是独立的资深评审。给你用户要求、一份独立写出的盲解要点，以及实际交付的 diff。逐条判定下面每一项标准。",
 		"标准（criterion: 含义）：",
-		...criteria.map((key) => `- ${key}: ${GRAIL_CRITERIA[key]}`),
-		"要点：下刀点只有比盲解更深或一样深、而且代码相同或更少，才算接近\"道\"。最关键的一问：能不能用更少的代码做到同样好或更好？能，lessCode 就判 false，并在 note 里写出更好的写法。",
+		...criteria.map(key => key + "（" + GRAIL_CRITERIA[key] + "）可选观察值 " + observations[key].join(" / ")),
+		"要点：下刀点只有比盲解更深或一样深、而且代码相同或更少，才算接近\"道\"。最关键的一问：能不能用更少的代码做到同样好或更好？有具体改进才选 alternative，附上可对照的替代方案。",
 		// missing decides the grade on its own, so it must mean a real functional gap, not the reviewer's
 		// wish list. Test coverage and undefined behaviour belong to hardSpots and flawless.
 		"missing 只判需求范围内的功能缺口：用户明确要求的行为有没有漏掉。需求没有要求补测试时，不要因为\"没有新增测试\"或\"没有锁住边界用例\"判 missing 失败；测试覆盖算在 hardSpots，需求未定义的行为算在 flawless。",
 		"每条结论都必须引用 diff 中具体的改动行：file 为文件路径，side 为 \"+\"（新增行，用新行号）或 \"-\"（删除行，用旧行号），line 为 diff 中标注的行号。没有引用的结论会被丢弃。",
 		`最终回复只输出一个 JSON 对象，不附加示例或代码围栏。findings 必须是数组，覆盖全部 ${criteria.length} 项，每项只写一条简明结论。`,
-		'{"findings":[{"criterion":"requirement","pass":true,"note":"理由","citations":[{"file":"src/a.ts","side":"+","line":12}]}]}',
-		// Half the criteria are phrased as negatives ("无可删", "没有弄坏已有行为"), which invites a
-		// reviewer to write the boolean backwards while the note argues the opposite.
-		"每条 note 都要具体说明引用的改动怎样影响本项标准。不同项可以引用同一行，但不能复制套话或只写通过。对于日志，区分必要的用户输出和调试残留。",
-		"pass 的方向：pass=true 表示这条标准成立（例如 broken 的 true 意思是\"没有弄坏已有行为\"，removable 的 true 意思是\"没有可删的代码\"）。pass=false 只用于这条标准不成立。写完每条请对一遍：note 的结论和 pass 必须同向。",
+		'格式 {"coverage":[{"request":1,"assessment":"这条用户要求对应的实际行为和证据"}],"findings":[{"criterion":"requirement","observation":"implemented","note":"代码具体如何满足这一项","citations":[{"file":"src/a.ts","side":"+","line":12}]}]}',
+		"coverage 按用户消息编号逐条列出。被后续要求替换的注明 supersededBy 数字编号。不要输出 pass 字段。证据不足时 observation 填 unknown。",
+		'仅 requirement_failed、regression、omission 必须附 witness 对象 {"request":1,"expectation":"逐字摘录对应有效需求中至少四个字符","observed":"具体反例、回执或缺失的调用路径"}。未证明是新增回归时不可断言 regression。',
+		'仅 alternative 必须附 alternative 对象 {"change":"具体替代代码或设计","preserved":"保留哪些契约","tradeoff":"收益及代价"}。不要只比较行数。无法给出时选 no_better_found。',
+		"每条 note 必须分别说明对应维度、代码机制和证据，不复用理由。盲解只是对照，允许更好的实现。未经实测的风险不等于已发生的故障。",
+		"独立对照实验（只说明测试能否区分两个实现，不能证明不存在其他错误）",
+		JSON.stringify(objective?.challenge ?? null),
 		"",
 		"用户要求：",
 		requirementBlock(requirement),
@@ -573,7 +578,7 @@ export function buildComparisonPrompt(
 }
 
 /** Validate the comparison; findings without a citation of a real changed line are dropped. */
-export function parseComparison(output: string, lines: DiffLine[]): GrailComparisonResult {
+export function parseComparison(output: string, lines: DiffLine[], requests: readonly string[] = []): GrailComparisonResult {
 	const unavailable = (reason: string, dropped = 0): GrailComparisonResult => ({ status: "unavailable", reason, findings: [], dropped });
 	const { value, reason } = reviewDocument(output, "对照评审", ["findings"]);
 	if (!value) return unavailable(reason);
@@ -582,6 +587,8 @@ export function parseComparison(output: string, lines: DiffLine[]): GrailCompari
 	if (value.findings.length > 100) return unavailable("对照评审结论超过 100 条，无法完整核验。");
 	const changed = new Set(lines.map((item) => `${item.side}${item.line}:${item.file}`));
 	const findings: GrailFinding[] = [];
+	const coverage = readCoverage(value.coverage, requests.length);
+	const structured = value.coverage !== undefined || value.findings.some(item => item && typeof item === "object" && "observation" in item);
 	let dropped = 0;
 	for (const entry of value.findings) {
 		const record = entry && typeof entry === "object" ? (entry as Record<string, unknown>) : {};
@@ -594,14 +601,21 @@ export function parseComparison(output: string, lines: DiffLine[]): GrailCompari
 				if (!side || typeof cite.file !== "string" || !Number.isSafeInteger(cite.line)) return [];
 				return changed.has(`${side}${cite.line}:${cite.file}`) ? [{ file: cite.file, side, line: cite.line as number }] : [];
 			});
-		if (!criteria.includes(criterion) || typeof record.pass !== "boolean" || !citations.length) {
+		if (!criteria.includes(criterion) || (!structured && typeof record.pass !== "boolean") || !citations.length) {
 			dropped++;
 			continue;
 		}
-		findings.push({ criterion, pass: record.pass, note: text(record.note) ?? "", citations });
+		findings.push(structured ? { criterion, citations, ...readObservation(record, criterion, coverage) } :
+			{ criterion, pass: record.pass as boolean, note: text(record.note) ?? "", citations });
 	}
 	if (!findings.length) return unavailable("对照评审没有包含有效改动行引用的结论。", dropped);
-	return { status: "ok", findings, dropped };
+	for (const finding of findings) {
+		if (finding.witness && !requests[finding.witness.request - 1]?.includes(finding.witness.expectation))
+			finding.uncertain = "反例的预期没有逐字对应用户要求。";
+		if (findings.some(other => other !== finding && other.criterion === finding.criterion))
+			finding.uncertain = "同一维度出现多条判定，需要复核。";
+	}
+	return { status: "ok", findings, dropped, protocol: structured ? 2 : 1, coverage };
 }
 
 /** Pure verdict from the four step results; a missing step means the evidence is not there. */
@@ -616,13 +630,21 @@ export function gradeVerdict(steps: GrailStepResults): { grade: GrailGrade; reas
 		return { grade: "twisted", reasons: blockingDistortions.map((hit) => `${hit.rule}：${hit.file}:${hit.line}（${hit.side === "+" ? "新增" : "删除"}）`) };
 	if (!blind || blind.status !== "ok") return { grade: "unjudgeable", reasons: [blind?.reason ?? "评审给不出盲解。"] };
 	if (!comparison || comparison.status !== "ok") return { grade: "unjudgeable", reasons: [comparison?.reason ?? "没有对照结论。"] };
+	if (comparison.protocol !== 2 || !comparison.coverage?.length)
+		return { grade: "unjudgeable", reasons: ["缺少逐条需求对照或结构化观察，不能仅凭评审布尔值鉴定。"] };
 	// parseComparison already matched each citation to a changed line. The grade boundary also
 	// rejects missing or malformed evidence from restored or independently constructed results.
 	const cited = comparison.findings.filter(item => criteria.includes(item.criterion) && typeof item.pass === "boolean" &&
 		Array.isArray(item.citations) && item.citations.some(cite => cite && typeof cite.file === "string" && cite.file.trim() &&
 			(cite.side === "+" || cite.side === "-") && Number.isSafeInteger(cite.line) && cite.line > 0));
+	const uncertain = cited.filter(item => item.uncertain || item.observation !== observations[item.criterion][item.pass ? 0 : 1] ||
+		(!item.pass && requiredCriteria.some(key => key === item.criterion) && !item.witness));
+	if (uncertain.some(item => requiredCriteria.some(key => key === item.criterion))) return {
+		grade: "unjudgeable", reasons: uncertain.map(item => GRAIL_CRITERIA[item.criterion] + "待复核，" + (item.uncertain ?? "证据不完整。")),
+	};
 	const verdicts = new Map<GrailCriterion, { pass: boolean; notes: string[] }>();
 	for (const finding of cited) {
+		if (uncertain.includes(finding)) continue;
 		const current = verdicts.get(finding.criterion) ?? { pass: true, notes: [] };
 		current.pass &&= finding.pass;
 		if (!finding.pass && finding.note) current.notes.push(finding.note);
@@ -640,6 +662,14 @@ export function gradeVerdict(steps: GrailStepResults): { grade: GrailGrade; reas
 		if (!verdict) return [`${GRAIL_CRITERIA[key]}：评审没有给出带代码引用的结论。`];
 		return verdict.pass ? [] : failed(key);
 	});
+	if (objective.challenge?.status !== "detected")
+		reasons.push(objective.challenge?.reason ?? "尚未独立确认测试能区分本次改动。");
+	else if (!objective.challenge.failed || objective.challenge.exitCode !== 1 || !objective.challenge.files.length)
+		reasons.push("缺少旧实现的断言失败记录。");
+	const incomplete = objectiveCheckNames.some(name => !objective.checks?.some(item => item.name === name && item.status === "pass") ||
+		!objective.runs.some(run => run.name === name && run.exitCode === 0 && run.sandboxed && !run.timedOut));
+	if (incomplete && !objective.checks?.some(item => item.name !== "test" && item.status === "skipped"))
+		reasons.push("独立检查记录不完整。");
 	// A one-line fix can justify multiple criteria, but a repeated assertion is not independent reasoning.
 	const explained = new Set<string>();
 	for (const item of cited) {
@@ -653,7 +683,7 @@ export function gradeVerdict(steps: GrailStepResults): { grade: GrailGrade; reas
 	}
 	// "无可挑" needs test, type check and lint to pass; a check the project lacks was never proven.
 	const unchecked = (objective.checks ?? []).filter((check) => check.name !== "test" && check.status === "skipped");
-	if (unchecked.length) reasons.push(`无可挑：项目没有${unchecked.map((check) => check.name === "check" ? "类型检查" : "lint").join("、")}脚本，无法证明全部通过。`);
+	if (unchecked.length) reasons.push(`最高等级缺少证据，项目没有${unchecked.map((check) => check.name === "check" ? "类型检查" : "lint").join("、")}脚本，无法证明全部通过。`);
 	if (!reasons.length) return { grade: "grail", reasons: ["底线全过，对照达到\"道\"，评审指不出更好的刀法。"] };
 	return { grade: "granted", reasons };
 }

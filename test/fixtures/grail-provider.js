@@ -27,6 +27,7 @@ const rationale = {
 	beyond: "未扩大模块对外暴露的接口。",
 	lessCode: "单行表达式已经与盲解一样简洁。",
 };
+const observations = ["implemented", "compatible", "root_fixed", "risks_tested", "simplified", "necessary", "covered", "clean", "deeper_fix", "no_better_found"];
 const criteria = ["requirement", "broken", "cut", "hardSpots", "edge", "removable", "missing", "flawless", "beyond", "lessCode"];
 
 function promptText(context) {
@@ -74,9 +75,13 @@ export default function grailProvider(pi) {
 			if (step === "comparison") {
 				const citations = addedCitations(prompt).slice(0, engineCheck ? 2 : 1);
 				text = "```json\n" + JSON.stringify({
-					findings: criteria.map((criterion) => ({
+					coverage: Array.from(prompt.matchAll(/^【第 (\d+) 条】/gm), ([, id]) => ({ request: Number(id), assessment: "本条需求对应修改后的导出表达式。" })),
+					findings: criteria.map((criterion, index) => ({
 						criterion,
-						pass: !(mode === "granted" && criterion === "lessCode"),
+						observation: mode === "granted" && criterion === "lessCode" ? "alternative" : observations[index],
+						...(mode === "granted" && criterion === "lessCode" && { alternative: {
+							change: "可以直接返回表达式，少写两行。", preserved: "保持参数与导出类型", tradeoff: "移除中间命名，逻辑更集中",
+						} }),
 						note: criterion === "lessCode" && mode === "granted" ? "可以直接返回表达式，少写两行。" : rationale[criterion],
 						citations,
 					})).concat([{ criterion: "edge", pass: false, note: "没有引用，应被丢弃", citations: [] }]),

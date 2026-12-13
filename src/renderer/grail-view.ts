@@ -57,10 +57,12 @@ export function comparisonText(verdict: GrailVerdict, wording: GrailWording): st
 	return `上次：${wording.grades[verdict.previousGrade]}；这次：${wording.grades[verdict.grade]}`;
 }
 
-/** The better approach the reviewer named: the note of a failed "lessCode" conclusion. */
+/** Only surface a concrete alternative with a preserved contract and a tradeoff. */
 export function betterApproach(verdict: GrailVerdict): string | undefined {
 	const finding = verdict.steps.comparison?.findings.find((item) => item.criterion === "lessCode" && !item.pass);
-	return finding?.note.trim() || undefined;
+	if (finding?.uncertain || finding?.observation !== "alternative" || !finding.alternative) return;
+	const { change, preserved, tradeoff } = finding.alternative;
+	return [change, "保留 " + preserved, "权衡 " + tradeoff].join("\n");
 }
 
 export function citationText(citation: GrailCitation): string {

@@ -3537,7 +3537,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 										type="button"
 										className="cc-mini-btn cc-grail-start"
 										disabled={!grail?.hasDiff || blocked}
-										title={blocked ? "请等待当前任务结束后再发起鉴定。" : grail?.readinessReason ?? "独立鉴定本次需求的全部改动，可能产生模型费用。"}
+										title={blocked ? "请等待当前任务结束后再发起鉴定。" : grail?.readinessReason ?? "独立鉴定本次需求的全部改动，可能在隔离副本复测旧实现并产生模型费用。"}
 										onClick={startGrail}
 									>
 										{grailText.start}

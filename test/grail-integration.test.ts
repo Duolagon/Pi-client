@@ -115,6 +115,9 @@ test("Grail judgement: grail, 愿望达成, failing test, cancel and seal, never
 		await assert.rejects(access(join(fixture.project, "grail-local-artifact")), { code: "ENOENT" });
 		assert.equal(first.grade, "grail", JSON.stringify(first.reasons) + (first.steps.objective?.runs[0]?.output ?? ""));
 		assert.equal(first.steps.objective?.status, "pass");
+		assert.equal(first.steps.objective?.challenge?.status, "detected");
+		assert.deepEqual(first.steps.objective?.challenge?.files, ["src/add.mjs"]);
+		assert.equal(first.steps.comparison?.protocol, 2);
 		assert.deepEqual(first.steps.objective.checks?.map(({ status }) => status), ["pass", "pass", "pass"]);
 		const testRun = first.steps.objective.runs[0];
 		assert.equal(testRun.command, "npm run test");

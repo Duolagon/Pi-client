@@ -1,3 +1,4 @@
+import { compareTestRuns } from "./grail-evidence.ts";
 import { MultiScan } from "./multi-scan.ts";
 import { PiModelAdapter } from "./multi-pi-adapter.ts";
 import { probePiRoute } from "./multi-pi-probe.ts";
@@ -38,6 +39,7 @@ import {
 	buildComparisonPrompt,
 	detectScripts,
 	gradeVerdict,
+	isTestFile,
 	parseBlindSolution,
 	parseComparison,
 	parseDiffLines,
@@ -143,6 +145,8 @@ import type {
 	ConnectionMode,
 	GrailEvent,
 	GrailObjectiveResult,
+	GrailChallenge,
+	GrailCheckRun,
 	GrailState,
 	GrailStep,
 	GrailStepResults,
@@ -6152,9 +6156,34 @@ export class DesktopService {
 		step("objective");
 		if (!trusted || !this.isProjectTrusted(conversation.project))
 			steps.objective = skipObjectiveChecks("请先确认项目信任，未执行项目脚本。");
-		else if (diff.objective && "project" in diff.objective)
+		else if (diff.objective && "project" in diff.objective) {
+			// Preserve an untouched candidate, including sibling workspaces. No artifact
+			// produced by an npm script may become part of the comparison source.
+			const changed = diff.files.filter(file => file.status === "modified" && !isTestFile(file.path) &&
+				/\.[cm]?[jt]sx?$/.test(file.path) && !/(?:^|\/)(?:scripts?|tools?|fixtures?|mocks?)\/|\.config\./i.test(file.path));
+			const challengeRoot = join(scratch, "challenge");
+			const challengeFiles = changed.length <= 8 ? changed.map(file => file.path) : [];
+			const projectPath = relative(objectiveRoot, diff.objective.project);
+			let prepared = false;
+			if (challengeFiles.length) {
+				try {
+					await cp(objectiveRoot, challengeRoot, { recursive: true, verbatimSymlinks: true, mode: fsConstants.COPYFILE_FICLONE,
+						filter: () => { signal.throwIfAborted(); return true; } });
+					prepared = true;
+				} catch { signal.throwIfAborted(); }
+			}
 			steps.objective = await this.grailObjective(diff.objective, objectiveRoot, scratch, deadline, signal);
-		else steps.objective = skipObjectiveChecks(diff.objective?.reason ?? "客观检查工作区不可用。");
+			if (steps.objective.status === "pass") {
+				const test = steps.objective.runs.find(item => item.name === "test");
+				const eligible = prepared && test && this.isProjectTrusted(conversation.project) &&
+					steps.objective.checks?.every(item => item.status === "pass") &&
+					/^(?:node\s+--test|vitest|jest|mocha)(?:\s|$)/.test(test.scriptBody ?? "");
+				steps.objective.challenge = eligible
+					? await this.grailChallenge(conversation.project, checkpoint.id, challengeRoot, projectPath,
+						diff.objective.repository, scratch, challengeFiles, test, deadline, signal)
+					: { status: "inconclusive", files: [], reason: "没有可安全对照的实现改动，或项目检查条件不完整。" };
+			}
+		} else steps.objective = skipObjectiveChecks(diff.objective?.reason ?? "客观检查工作区不可用。");
 		signal.throwIfAborted();
 		if (steps.objective.status !== "pass") return finish();
 
@@ -6191,7 +6220,7 @@ export class DesktopService {
 		try {
 			const prompt = buildComparisonPrompt(requirement, steps.blind.solution!, annotated.text, steps.objective,
 				steps.distortion.hits.filter((hit) => hit.review), developer);
-			steps.comparison = await this.grailStage(conversation.id, run, workspace, model, prompt, output => parseComparison(output, lines));
+			steps.comparison = await this.grailStage(conversation.id, run, workspace, model, prompt, output => parseComparison(output, lines, requirement));
 		} catch (error) {
 			if (signal.aborted) throw error;
 			steps.comparison = { status: "unavailable", reason: error instanceof Error ? error.message : String(error), findings: [], dropped: 0 };
@@ -6199,8 +6228,37 @@ export class DesktopService {
 		return finish();
 	}
 
+	/** Keep the candidate tests and environment, substitute only the previous
+	 * implementation. A broken import or runner failure is not a killed variant. */
+	private async grailChallenge(project: string, checkpoint: string, root: string, prefix: string, repository: string,
+		scratch: string, files: string[], candidate: GrailCheckRun, deadline: number, signal: AbortSignal): Promise<GrailChallenge> {
+		const unknown: GrailChallenge = { status: "inconclusive", files, reason: "无法在同等条件下复测旧实现。" };
+		const before = join(scratch, "baseline");
+		const target = join(root, prefix);
+		const remaining = deadline - Date.now();
+		if (remaining < 5000 || !candidate.testCount) return unknown;
+		try {
+			await this.git.materializeBefore(project, checkpoint, before, signal);
+			for (const path of files) {
+				signal.throwIfAborted();
+				const from = join(before, path), to = join(target, path);
+				if (!inside(before, from) || !inside(target, to) ||
+					!(await lstat(from)).isFile() || !(await lstat(to)).isFile() ||
+					!inside(await realpath(before), await realpath(from)) || !inside(await realpath(target), await realpath(to))) return unknown;
+				await writeFile(to, await readFile(from, { signal }), { signal });
+			}
+			if (!this.isProjectTrusted(project)) return unknown;
+			const result = await this.grailObjective({ repository, project: target }, root, scratch,
+				Math.min(deadline - 3000, Date.now() + 30000), signal, true);
+			return compareTestRuns(candidate, result, files);
+		} catch {
+			signal.throwIfAborted();
+			return unknown;
+		}
+	}
+
 	private async grailObjective(
-		source: { repository: string; project: string }, objectiveRoot: string, scratch: string, deadline: number, signal: AbortSignal,
+		source: { repository: string; project: string }, objectiveRoot: string, scratch: string, deadline: number, signal: AbortSignal, testOnly = false,
 	): Promise<GrailObjectiveResult> {
 		signal.throwIfAborted();
 		const { repository, project } = source;
@@ -6256,14 +6314,14 @@ export class DesktopService {
 			signal.throwIfAborted();
 			if (!(await probeSeatbeltSupport()).supported)
 				return skipObjectiveChecks("系统沙箱不可用，未执行项目脚本。");
-			const sandboxProfile = join(scratch, "grail.sb");
+			const sandboxProfile = join(scratch, testOnly ? "challenge.sb" : "grail.sb");
 			await writeFile(sandboxProfile, buildSeatbeltProfile(objectiveRoot, [], true), { mode: 0o600 });
 			return await runObjectiveChecks({
-				project,
+				testOnly, project,
 				manifest,
 				inheritedManifests,
 				files,
-				env: scriptEnvironment({ ...process.env, ...this.options.env }, join(scratch, "npm-cache")),
+				env: scriptEnvironment({ ...process.env, ...this.options.env }, join(scratch, testOnly ? "challenge-cache" : "npm-cache")),
 				sandboxProfile,
 				deadline,
 				signal,

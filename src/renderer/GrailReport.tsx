@@ -131,22 +131,35 @@ export function GrailReportDialog({
 						</>}
 					</dl>
 				</AnimatedDetails>}
+				{objective?.challenge && <section>
+					<h4>测试区分能力 · {objective.challenge.status === "detected" ? "发现差异" :
+						objective.challenge.status === "survived" ? "未区分" : "证据不足"}</h4>
+					<p>{objective.challenge.reason}</p>
+					{objective.challenge.files.length > 0 && <small>对照文件 · {objective.challenge.files.join("、")}</small>}
+					{objective.challenge.failed !== undefined && <p>旧实现失败 {objective.challenge.failed} 项 · 退出码 {objective.challenge.exitCode}</p>}
+				</section>}
+				{comparison?.coverage?.length ? <AnimatedDetails summary="逐条需求对照">
+					{comparison.coverage.map(item => <p key={item.request}>第 {item.request} 条
+						{item.supersededBy && "（由第 " + item.supersededBy + " 条修订）"} · {item.assessment}</p>)}
+				</AnimatedDetails> : null}
 				{better && (
 					<section>
 						<h4>评审指出的更好写法</h4>
-						<p>{better}</p>
+						<p style={{ whiteSpace: "pre-line" }}>{better}</p>
 					</section>
 				)}
-				{comparison?.status === "ok" && (
+				{comparison?.protocol === 1 && <p className="subtle-note">评审模型只返回了旧版判定标记，本次不据此评级。</p>}
+				{comparison?.status === "ok" && comparison.protocol !== 1 && (
 					<section>
 						<h4>逐条结论</h4>
 						<ul className="cc-grail-findings">
 							{comparison.findings.map((finding, index) => (
-								<li key={index} className={finding.pass ? "pass" : "fail"} style={{ "--row-i": index } as CSSProperties}>
+								<li key={index} className={finding.uncertain ? "uncertain" : finding.pass ? "pass" : "fail"} style={{ "--row-i": index } as CSSProperties}>
 									<strong>
-										{finding.pass ? "通过" : "未通过"} · {GRAIL_CRITERIA[finding.criterion] ?? finding.criterion}
+										{finding.uncertain ? "待复核" : finding.pass ? "通过" : "未通过"} · {GRAIL_CRITERIA[finding.criterion] ?? finding.criterion}
 									</strong>
-									{finding.note && <p>{finding.note}</p>}
+									{finding.uncertain ? <p>{finding.uncertain}</p> : finding.note && <p>{finding.note}</p>}
+									{finding.witness && <p>第 {finding.witness.request} 条 · 预期 {finding.witness.expectation} · 观察到 {finding.witness.observed}</p>}
 									<span className="cc-grail-cites">
 										{finding.citations.map((cite, n) => (
 											<code key={n}>{citationText(cite)}</code>
@@ -155,7 +168,7 @@ export function GrailReportDialog({
 								</li>
 							))}
 						</ul>
-						{comparison.dropped > 0 && <small className="subtle-note">另有 {comparison.dropped} 条没有引用代码行的意见已丢弃。</small>}
+						{comparison.dropped > 0 && <small className="subtle-note">另有 {comparison.dropped} 条格式或引用无效的意见已丢弃。</small>}
 					</section>
 				)}
 				{blind?.solution && (

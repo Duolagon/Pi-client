@@ -509,7 +509,15 @@ export interface GrailCheckOutcome {
 	status: "pass" | "fail" | "unavailable" | "skipped";
 	reason?: string;
 }
+export interface GrailChallenge {
+	status: "detected" | "survived" | "inconclusive";
+	files: string[];
+	reason: string;
+	exitCode?: number | null;
+	failed?: number;
+}
 export interface GrailObjectiveResult {
+	challenge?: GrailChallenge;
 	status: "pass" | "fail" | "unavailable";
 	reason?: string;
 	runs: GrailCheckRun[];
@@ -557,12 +565,18 @@ export interface GrailCitation {
 	line: number;
 }
 export interface GrailFinding {
+	observation?: string;
+	alternative?: { change: string; preserved: string; tradeoff: string };
+	witness?: { expectation: string; observed: string; request: number };
+	uncertain?: string;
 	criterion: GrailCriterion;
 	pass: boolean;
 	note: string;
 	citations: GrailCitation[];
 }
 export interface GrailComparisonResult {
+	protocol?: 1 | 2;
+	coverage?: { request: number; assessment: string; supersededBy?: number }[];
 	status: "ok" | "unavailable";
 	reason?: string;
 	findings: GrailFinding[];
