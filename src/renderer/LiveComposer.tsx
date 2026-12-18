@@ -7,6 +7,7 @@ import { SandboxControl } from "./SandboxControl.tsx";
 import { SelectPopover } from "./SelectPopover.tsx";
 import { SurfacePresence } from "./Presence.tsx";
 import { CommandSealIcon } from "./GrailIcons.tsx";
+import { ThreeBodyLoader } from "./ThreeBodyLoader.tsx";
 import { StarterActions } from "./Welcome.tsx";
 import { StatusLine } from "./StatusLine.tsx";
 import type { SessionUsage } from "../session-usage.ts";
@@ -715,9 +716,9 @@ export function LiveComposer({
 	}, [measureMenu, welcome]);
 	const status = snapshot.active && (
 		<div className={`cc-dock-header ${dockStatus?.active ? "is-live" : ""}`}>
-			{dockStatus?.active && <span className="cc-dock-beam" aria-hidden="true" />}
 			<div className="cc-dock-header-left">
-				{dockStatus && <span className={`cc-dock-orb ${dockStatus.active ? "live" : "idle"}`} aria-hidden="true" />}
+				{dockStatus?.active && !running && <ThreeBodyLoader size={24} />}
+				{dockStatus && !dockStatus.active && <span className="cc-dock-orb" aria-hidden="true" />}
 				{(snapshot.active?.codingTier === "ultracode" || snapshot.active?.turnTier === "ultracode") && (
 					<span
 						className="cc-ultracode-badge"

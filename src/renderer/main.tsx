@@ -81,7 +81,8 @@ import { LiveComposer, type BuiltinSlashAction } from "./LiveComposer.tsx";
 import { goalCostLabel, parseGoalCommand } from "../goal-mode.ts";
 import { planRelativePath } from "../plan-path.ts";
 import { WorkspacePicker } from "./WorkspacePicker.tsx";
-import { GrailEmblem, HolyGrailIcon, MagicCircleBackdrop, MagicCircleLoader } from "./GrailIcons.tsx";
+import { GrailEmblem, HolyGrailIcon, MagicCircleBackdrop } from "./GrailIcons.tsx";
+import { ThreeBodyLoader } from "./ThreeBodyLoader.tsx";
 import { SubagentPanel, type SubagentPanelHandle } from "./SubagentPanel.tsx";
 import { SubagentTranscriptView } from "./SubagentTranscriptView.tsx";
 import { SubagentApprovals } from "./SubagentApprovals.tsx";
@@ -2979,7 +2980,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								)}
 								{running && !approvalExpanded && (
 										<div className="cl-working" role="status">
-											{waitingForInput ? <ShieldCheck size={15} /> : isGrail ? <MagicCircleLoader size={16} /> : <span className="cl-spinner" />}
+											{waitingForInput ? <ShieldCheck size={15} /> : <ThreeBodyLoader key={snapshot.active?.id} />}
 											<span className={waitingForInput ? "cl-working-text" : "cl-working-text cc-shimmer-text"}>
 												{waitingForInput ? "等待你处理审批" : activePhase && activePhase !== "completed" ? runLabels[activePhase] : "正在处理任务"}
 											</span>
@@ -3294,7 +3295,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 							<div className="cc-grail-bar" role="region" aria-label={grailText.report}>
 								{grail?.running ? (
 									<span className="cc-grail-running" role="status">
-										{isGrail ? <MagicCircleLoader size={14} /> : <span className="cl-spinner" />}
+										<ThreeBodyLoader size={24} />
 										{grailText.running} · {grailText.steps[grail.running.step]}
 									</span>
 								) : (

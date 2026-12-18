@@ -69,12 +69,6 @@
 	}
 }
 
-.grail-spin {
-	animation: grail-rotate-slow 2.6s linear infinite;
-	color: var(--grail-gold, #f2c96b);
-	flex-shrink: 0;
-}
-
 /* ── Starry night canvas + ambient summoning circle ── */
 :root[data-theme="grail"] .live-app {
 	background:
@@ -375,7 +369,6 @@
 
 /* Honor the OS "reduce motion" setting: no spin/pulse/reveal, just static state. */
 @media (prefers-reduced-motion: reduce) {
-	:root[data-theme="grail"] .grail-spin,
 	:root[data-theme="grail"] .grail-magic-ring,
 	:root[data-theme="grail"] .grail-emblem-orbit {
 		animation: none !important;

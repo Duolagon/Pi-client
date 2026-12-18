@@ -621,6 +621,17 @@ async function verifyClient() {
 	await page.waitForFunction(() =>
 		document.querySelector(".cl-transcript")?.textContent.includes("流式恢复验证：正在检查"),
 	);
+	const waitingLoader = page.locator(".cl-working three-body-loader[active]");
+	await waitingLoader.waitFor();
+	assert.equal(await page.locator("three-body-loader[active]").count(), 1);
+	assert.equal(await waitingLoader.getAttribute("aria-hidden"), "true");
+	assert.deepEqual(await waitingLoader.locator("canvas").evaluate(node => [node.clientWidth, node.clientHeight]), [32, 32]);
+	await page.emulateMedia({ reducedMotion: "no-preference" });
+	await page.locator('.cl-working three-body-loader[data-era="乱纪元"]').waitFor();
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	await page.waitForFunction(() => document.querySelector(".cl-working three-body-loader")?.frame === null);
+	await waitingLoader.locator("canvas").waitFor();
+	await page.emulateMedia({ reducedMotion: null });
 	await page.reload();
 	await ready();
 	await page.waitForFunction(() => document.querySelector('button[aria-label="停止任务"]'));
@@ -633,9 +644,15 @@ async function verifyClient() {
 		(size) => document.querySelector(".cl-transcript").textContent.length > size + 5,
 		partialLength,
 	);
+	await waitingLoader.waitFor();
+	const restoredLoader = await waitingLoader.elementHandle();
 	await page.getByRole("button", { name: "停止任务", exact: true }).click();
 	await idle();
 	await page.getByText("本次回复已停止。", { exact: true }).waitFor();
+	assert.equal(await waitingLoader.count(), 0);
+	assert.ok(await restoredLoader.evaluate(node => !node.isConnected && node.frame === null));
+	await restoredLoader.dispose();
+	checks.push("Three Body V2 motion, reduced motion and cleanup after stop");
 	checks.push("stream restoration after reload and abort");
 
 	await page.evaluate(() => window.pi.command({ type: "set_auto_retry", enabled: true }));
@@ -1722,6 +1739,7 @@ async function verifyClient() {
 	await attention.getByRole("heading", { name: /待我处理/ }).waitFor();
 	await attention.getByRole("button", { name: /审批拒绝验证/ }).first().click();
 	await page.getByRole("region", { name: "允许写入文件？", exact: true }).waitFor();
+	assert.equal(await waitingLoader.count(), 0, "Approval should replace the running animation");
 	assert.equal(await input.inputValue(), "只属于第一条会话的草稿");
 	assert.equal((await snapshot()).active.id, approvalSession.id);
 	assert.equal((await snapshot()).activity[secondSession.id], "running");

@@ -5,6 +5,7 @@ import { formatCompactDuration, formatCompactTokens, formatTaskProgressSummary }
 import type { DesktopAPI, DesktopTask, TaskProgress } from "../shared.ts";
 import { useTaskTranscript } from "./useTaskTranscript.ts";
 import { useSurfaceExit } from "./Presence.tsx";
+import { ThreeBodyLoader } from "./ThreeBodyLoader.tsx";
 import { TranscriptView } from "./TranscriptView.tsx";
 import { PermissionDialog } from "./PermissionDialog.tsx";
 import { classifySubagentViewSlash, isActiveTaskStatus, taskStopLabel } from "./subagent-panel-state.ts";
@@ -186,16 +187,16 @@ export function SubagentTranscriptView({
 			>
 				{!view ? (
 					<div className="cl-working" role="status">
-						<span className="cl-spinner" /> <span className="cc-shimmer-text">正在加载子 Agent 记录…</span>
+						<ThreeBodyLoader size={24} /> <span className="cc-shimmer-text">正在加载子 Agent 记录…</span>
 					</div>
 				) : view.history.messages.length ? (
 					<TranscriptView transcript={view.history} onOpenFile={onOpenFile} />
 				) : (
 					<p className="subtle-note cc-subagent-view-empty">子 Agent 尚无输出。</p>
 				)}
-				{active && (
+				{view && active && !pending && task.status !== "waiting_for_input" && (
 					<div className="cl-working" role="status">
-						<span className="cl-spinner" />
+						{task.cancelState !== "retry" && <ThreeBodyLoader size={24} />}
 						<span className="cc-shimmer-text">{task.cancelState === "retry" ? "尚未确认停止，请重试。" : task.cancelState ? "正在停止子 Agent…" : progress ? formatTaskProgressSummary(progress) : "子 Agent 正在运行…"}</span>
 					</div>
 				)}

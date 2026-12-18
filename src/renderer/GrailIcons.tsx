@@ -26,26 +26,6 @@ export function CommandSealIcon(props: SVGProps<SVGSVGElement>) {
 	);
 }
 
-/** Rotating miniature magic circle spinner for Servant chanting / working indicator. */
-export function MagicCircleLoader({ size = 18, className = "" }: { size?: number; className?: string }) {
-	return (
-		<svg
-			width={size}
-			height={size}
-			viewBox="0 0 48 48"
-			fill="none"
-			className={`grail-spin ${className}`}
-			aria-hidden="true"
-		>
-			<circle cx="24" cy="24" r="20" stroke="currentColor" strokeWidth="1.8" strokeDasharray="6 4" opacity="0.55" />
-			<circle cx="24" cy="24" r="14" stroke="currentColor" strokeWidth="1.5" opacity="0.8" />
-			<polygon points="24,8 37.8,32 10.2,32" stroke="currentColor" strokeWidth="1.5" fill="none" opacity="0.85" />
-			<polygon points="24,40 37.8,16 10.2,16" stroke="currentColor" strokeWidth="1.5" fill="none" opacity="0.55" />
-			<circle cx="24" cy="24" r="3" fill="currentColor" />
-		</svg>
-	);
-}
-
 /** Ambient summoning magic circle SVG rendered behind the canvas in Grail theme. */
 export function MagicCircleBackdrop() {
 	return (
