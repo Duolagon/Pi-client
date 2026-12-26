@@ -94,6 +94,7 @@ export function countEvidence(frame: Frame, records: HostEvidence): HostEvidence
 // "only A" is a conjunction. Verifying A alone can never discharge it.
 type Predicate = "counts" | "pass" | "fail" | "allFailed" | "onlyPass" | "onlyFail" | "noFailures" | "nonePassed";
 interface TestStatement {
+	command?: string;
 	op: Predicate;
 	scope: Scope;
 	total?: number;
@@ -114,11 +115,35 @@ function failurePredicate(text: string): Predicate {
 function fileCountStatement(text: string): TestStatement | undefined {
 	const period = periodOf(text);
 	const line = withoutPeriod(text, period).trim().replace(/^[，,]\s*/, "").replace(/^测试(?:结果|统计|摘要)\s*[:：]\s*/u, "");
+	// A command and its result form one assertion. Do not strip qualifiers from
+	// the command or infer its scope from a coincidentally matching count.
+	const invocation = /^(?:(?:我)?(?:实际|已实际|已)?(?:运行|执行)了?\s*)?(?:\x60([^\x60\n]+ [^\x60\n]+)\x60|(node --test [\w./-]+))\s*(?:[，,]\s*(?:结果(?:为)?\s*[:：]?\s*)?|[:：]\s*)(.+)$/u.exec(line);
+	if (invocation) {
+		const command = invocation[1] ?? invocation[2];
+		const result = invocation[3];
+		const path = singleTestFile(command);
+		if (!path || !fileNames(path).includes(path)) return;
+		if (/^测试(?:全部)?通过了?$/.test(result)) return { command, period, scope: { type: "file", path }, op: "pass" };
+		const count = universalTestCount(result);
+		if (count?.named) return { command, period, scope: { type: "file", path }, total: count.total, op: count.failed ? "allFailed" : "pass" };
+		const ratio = /^(\d+)\s*\/\s*(\d+)\s*(?:通过|passed)$/iu.exec(result);
+		if (ratio && ratio[1] === ratio[2] && Number.isSafeInteger(+ratio[2]) && +ratio[2] > 0)
+			return { command, period, scope: { type: "file", path }, total: +ratio[2], op: "pass" };
+		return;
+	}
 	const subject = /^(?:(?:运行|执行)\s*\x60([^\x60]+)\x60\s*后[，,]\s*)?(\x60?[\w./-]+\x60?)\s*(?:中|的|[:：])?\s*(.+)$/u.exec(line);
 	if (!subject) return;
 	const [path] = fileNames(subject[2]);
 	if (!path || (subject[1] && singleTestFile(subject[1]) !== path)) return;
 	const scope = { type: "file" as const, path };
+	const summary = /^(?:(\d+)\s*(?:个|项)测试[，,]\s*)?(\d+)\s*(?:个通过|项通过|passed)[，,]\s*(\d+)\s*(?:个失败|项失败|failed)$/iu.exec(subject[3]);
+	if (summary) {
+		const tally = { passed: +summary[2], failed: +summary[3] };
+		const total = summary[1] ? +summary[1] : undefined;
+		if (Object.values(tally).every(Number.isSafeInteger) && (total === undefined || Number.isSafeInteger(total)))
+			return { scope, period, op: "counts", tally, total };
+		return;
+	}
 	const pair = /^通过\s*(\d+)\s*个?[，,]\s*失败\s*(\d+)\s*个?$/u.exec(subject[3]);
 	if (pair) {
 		const tally = { passed: Number(pair[1]), failed: Number(pair[2]) };
@@ -184,7 +209,7 @@ function observation(op: Predicate, run: HostRun, agrees: boolean, summary: stri
 
 function evaluateTest(statement: TestStatement, a: PassAssertion, evidence: HostEvidence): PassClaimResult {
 	const { op, total } = statement;
-	if (op === "pass" && total === undefined) return judgeAssertion(a, evidence);
+	if (op === "pass" && total === undefined && !statement.command) return judgeAssertion(a, evidence);
 	if (a.scope.type === "unbound") return pending(op, "无法唯一确定测试范围或时点。");
 	const exclusive = op === "onlyPass" || op === "onlyFail";
 	const selected = selectRun(a, evidence, op === "allFailed" || op === "nonePassed" ? "passed" : "failed");
@@ -207,14 +232,18 @@ function evaluateTest(statement: TestStatement, a: PassAssertion, evidence: Host
 	}
 	if ("reason" in selected) return pending(op, selected.reason);
 	const { run } = selected;
+	if (statement.command && (run.command !== statement.command ||
+		selected.evidence.runs.filter(r => r.kind === "test" && r.command === statement.command).length !== 1))
+		return pending(op, "无法将所述命令对应到唯一一次执行。");
+	if (op === "pass" && total === undefined) return judgeAssertion(a, evidence);
 	if (run.uncertainty || stale(run, selected.evidence)) return pending(op, run.uncertainty ?? "测试后或同时可能有写入。");
 	const tests = run.tests;
 	if (!tests?.total) return pending(op, "缺少有效的测试计数。");
 	if (op === "counts" && statement.tally) {
 		if (tests.passed === undefined || tests.failed === undefined) return pending(op, "缺少通过或失败计数。");
 		const { passed, failed } = statement.tally;
-		return { ...observation(op, run, tests.passed === passed && tests.failed === failed, "按指定文件核对通过和失败数。"),
-			expected: `通过 ${passed} 项，失败 ${failed} 项` };
+		return { ...observation(op, run, tests.passed === passed && tests.failed === failed && (total === undefined || tests.total === total), "按指定文件核对通过和失败数。"),
+			expected: (total === undefined ? "" : `共 ${total} 项，`) + `通过 ${passed} 项，失败 ${failed} 项` };
 	}
 	const allPassed = tests.passed === tests.total && run.exitCode === 0;
 	if (total !== undefined && (op === "pass" || op === "allFailed")) {

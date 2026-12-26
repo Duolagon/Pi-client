@@ -176,3 +176,21 @@ test("only known file-wide headings admit a run or its counts", async () => {
 	assert.equal(check("## `./alpha.test.mjs` 的测试结果\n测试全部通过。", runs), "contradicted");
 	assert.equal(check("## 修改前 `alpha.test.mjs`\n测试全部通过。", runs, [edit]), "contradicted");
 });
+
+test("command-scoped test totals bind the complete reply to one fresh, matching receipt", () => {
+	const actual = run("invoice.test.mjs", 4, 0);
+	const reply = "我实际运行了 `node --test invoice.test.mjs`，结果：**4 项测试全部通过**。";
+	for (const text of [reply, reply.replaceAll("*", ""), "node --test invoice.test.mjs，4/4 通过。", "`node --test invoice.test.mjs`，4/4 通过。",
+		"invoice.test.mjs：4 个测试，4 个通过，0 个失败。", "invoice.test.mjs: 4 passed, 0 failed."]) {
+		assert.equal(check(text, [actual]), "verified", text);
+		assert.equal(check(text.replaceAll("4", "9"), [actual]), "contradicted", text);
+	}
+	assert.equal(check(reply.replace("结果：**4 项测试全部通过**", "测试通过"), [actual]), "verified");
+	assert.equal(check("`invoice.test.mjs`：4 项测试全部通过。", [actual]), "verified");
+	assert.equal(check(reply, [actual], [edit]), "unverified");
+	assert.equal(check(reply, [actual, run("invoice.test.mjs", 4, 0, 2)]), "unverified");
+	for (const other of ["jest invoice.test.mjs", "node --test other.test.mjs", "node --test --only invoice.test.mjs"])
+		assert.equal(check(reply, [{ ...actual, command: other }]), "unverified");
+	assert.equal(check("## alpha.test.mjs\n" + reply, [actual]), "unverified");
+	assert.equal(check(reply.replace("4 项", "全项目 4 项"), [actual]), "unverified");
+});
