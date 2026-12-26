@@ -364,7 +364,7 @@ interface SessionRuntime {
 	revokePermit?: () => void;
 	goalReceipts?: { id: string; entries: Set<string> };
 	releaseCostReservation?: () => Promise<void>;
-	checkpointUserAnchor?: { previousEntryId: string | null; observedPrompt: boolean };
+	checkpointUserAnchor?: { previousEntryId: string | null; observedPrompt: boolean; reviewEnabled: boolean };
 	settling?: Promise<void>;
 	userQueue?: QueuedPrompts;
 	loading?: Promise<void>;
@@ -8656,7 +8656,12 @@ export class DesktopService {
 		if (trackPrompt) {
 			const before = await runtime.agent?.request<{ messages: { entryId: string }[] }>({ type: "get_fork_messages" })
 				.catch(() => undefined);
-			if (before) runtime.checkpointUserAnchor = { previousEntryId: before.messages.at(-1)?.entryId ?? null, observedPrompt: false };
+			if (before) {
+				// A later opt-in must never submit an earlier prompt for a paid review.
+				const reviewEnabled = this.store.settings.werewolfEnabled === true &&
+					await this.werewolf.state(conversation.id).then(state => state.enabled, () => false);
+				runtime.checkpointUserAnchor = { previousEntryId: before.messages.at(-1)?.entryId ?? null, observedPrompt: false, reviewEnabled };
+			}
 		}
 		const task = this.store.tasks.find((item) => item.conversationId === conversation.id);
 		if (task) task.checkpointId = checkpoint.id;
@@ -8798,6 +8803,7 @@ export class DesktopService {
 			await this.writeCodingTier(runtime).catch(() => {});
 		try {
 			let sealedCheckpoint: GitCheckpoint | undefined;
+			const reviewEnabledAtStart = runtime.checkpointUserAnchor?.reviewEnabled;
 			if (runtime.checkpointId) {
 				const checkpointId = runtime.checkpointId;
 				const anchor = runtime.checkpointUserAnchor;
@@ -8825,7 +8831,7 @@ export class DesktopService {
 			}
 			await this.syncState(runtime).catch(() => {});
 			await this.saveSessionLeaf(runtime).catch(() => {});
-			if (sealedCheckpoint && !handled && !aborted && (!error || truncated) && !this.cancellingRun(runtime) && runtime.workingTurn?.active === false)
+			if (reviewEnabledAtStart && sealedCheckpoint && !handled && !aborted && (!error || truncated) && !this.cancellingRun(runtime) && runtime.workingTurn?.active === false)
 				await this.startWerewolfReview(runtime, sealedCheckpoint, truncated).catch((cause) =>
 					this.diagnostic("warn", "werewolf.capture.failed", runtime.conversationId, cause instanceof Error ? cause.message : String(cause)));
 			this.conversation(runtime.conversationId).updatedAt = Date.now();

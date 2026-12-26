@@ -39,6 +39,7 @@ export async function verifyWerewolf(executable, screenshot, inspect = false) {
 			right: { literal: 2 },
 		} }, { requirement: missingRequirement, description: "商品币种没有核验记录" }],
 	});
+	const oldReply = Promise.withResolvers();
 	let releaseReview;
 	const reviewGate = new Promise((resolve) => { releaseReview = resolve; });
 	let endpoint;
@@ -78,7 +79,9 @@ export async function verifyWerewolf(executable, screenshot, inspect = false) {
 				await writeFile(join(project, "math.mjs"), "export function price(x) { return x; }\n");
 				return "已按要求修复。";
 			}
-			return prompt.includes(requirement) ? falseReply : "旧轮已记录。";
+			if (prompt.includes(requirement)) return falseReply;
+			await oldReply.promise;
+			return "旧轮已记录。";
 		});
 		await mkdir(project, { recursive: true });
 		await mkdir(agentDir, { recursive: true });
@@ -147,10 +150,16 @@ export async function verifyWerewolf(executable, screenshot, inspect = false) {
 		await page.reload();
 		assert.equal((await page.evaluate((id) => window.pi.werewolf.state(id), conversationId)).enabled, false);
 		await submit(oldMessage);
-		await page.locator("article.cl-msg-ai").getByText("旧轮已记录。", { exact: true }).waitFor();
-		await waitFor(() => page.evaluate(async () => !(await window.pi.snapshot()).state?.isStreaming), "the unsupervised reply to finish");
+		// Opt in while the previous response is deliberately still in flight.
+		await waitFor(() => endpoint.requests.some(({ body }) => JSON.stringify(body.messages).includes(oldMessage)), "the opted-out request");
 		await toggle();
 		await waitFor(() => page.evaluate(async (id) => (await window.pi.werewolf.state(id)).enabled, conversationId), "werewolf opt-in");
+		oldReply.resolve();
+		await page.locator("article.cl-msg-ai").getByText("旧轮已记录。", { exact: true }).waitFor();
+		await waitFor(() => page.evaluate(async (id) => {
+			const snapshot = await window.pi.snapshot();
+			return !snapshot.state?.isStreaming && !snapshot.activity?.[id];
+		}, conversationId), "the unsupervised reply to finish");
 		await submit(requirement);
 		const currentReply = page.locator("article.cl-msg-ai").filter({ hasText: falseReply });
 		await currentReply.getByRole("button", { name: "声明核验中", exact: true }).waitFor();
@@ -311,6 +320,7 @@ export async function verifyWerewolf(executable, screenshot, inspect = false) {
 		}), conversationId).catch(() => undefined);
 		throw new Error(`Werewolf packaged smoke failed. Footers ${JSON.stringify(footers)}; review states ${JSON.stringify(reviewStates)}.`, { cause });
 	} finally {
+		oldReply.resolve();
 		releaseReview();
 		try { await application?.close(); }
 		finally {
