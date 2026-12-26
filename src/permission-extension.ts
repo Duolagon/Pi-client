@@ -1,5 +1,7 @@
 import { secretEnv } from "./env-secrets.ts";
-import { nativeControllerProvider } from "./multi-controller-provider.ts";
+import { CHATGPT_PROVIDER, subscriptionSettings } from "./chatgpt-types.ts";
+import { runCodexController } from "./multi-codex-controller.ts";
+import { nativeControllerProvider, subscriptionProvider } from "./multi-controller-provider.ts";
 import { CODEX_CONTROLLER } from "./multi-agent.ts";
 import { memoryLimit, projectMemoryContext, projectMemoryHeading, projectReferenceContext, userMemoryContext } from "./project-memory.ts";
 import { staleTodoReminder } from "./todo-reminder.ts";
@@ -16,7 +18,7 @@ import type { ExtensionAPI, ExtensionContext, ModelRegistry, ProviderModelConfig
 import type { ConnectionMode, ConnectionProtocol, Provider } from "./shared.ts";
 import { connectionDefaults, connectionMode } from "./model-connections.ts";
 import { providerModels } from "./provider-presets.ts";
-import { registerSpendingGuard } from "./model-spending.ts";
+import { registerSpendingGuard, subscriptionPermit } from "./model-spending.ts";
 import { registerProviderMetrics } from "./provider-metrics.ts";
 import { createTurnRouter } from "./turn-router.ts";
 import { registerSummaryRequests } from "./summary-requests.ts";
@@ -869,6 +871,26 @@ export default function permissions(pi: ExtensionAPI) {
 	}
 	for (const [provider, connection] of Object.entries(connections))
 		registerConnection(provider as Provider, connection);
+	const native = JSON.parse(secretEnv("PI_DESKTOP_CHATGPT") ?? "null");
+	const subscription = subscriptionSettings(native);
+	if (!connectionTest && subscription) {
+		const registered = [...subscription.models, ...(subscription.retired ?? []).map(id => ({ id, efforts: [] }))];
+		pi.registerProvider(CHATGPT_PROVIDER, subscriptionProvider(registered, async (_path, body, signal) => {
+			if (!subscription.enabled || !native.executable)
+				throw new Error("ChatGPT 订阅未连接，请在设置中重新连接或手动选择其他模型。");
+			const model = subscription.models.find(m => m.id === body.model);
+			if (!model || typeof body.transcript !== "string") throw new Error("请重新选择订阅模型。");
+			const effort = typeof body.effort === "string" && model.efforts.includes(body.effort) ? body.effort : undefined;
+			const ref = { provider: CHATGPT_PROVIDER, id: model.id };
+			try {
+				return await runCodexController(native.executable, model.id, effort, body.transcript, process.env,
+					signal ?? new AbortController().signal, true, usage => subscriptionPermit({ ...ref, usage }));
+			} catch (error) {
+				if (!signal?.aborted) await subscriptionPermit(ref).catch(() => {});
+				throw error;
+			}
+		}));
+	}
 	registerOutputStyle(pi, process.env.PI_DESKTOP_OUTPUT_STYLE_FILE);
 	const memoryRoot = process.env.PI_DESKTOP_MEMORY_ROOT;
 	const canonicalMemoryRoot = memoryRoot ? realpath(memoryRoot).catch(() => memoryRoot) : undefined;
@@ -1124,7 +1146,7 @@ export default function permissions(pi: ExtensionAPI) {
 			if (escalatedThisRun || !editedThisRun || consecutiveVerifyFailures < 2 ||
 				(maxTurns > 0 && turnCount >= maxTurns) || ctx.signal?.aborted) return;
 			const current = turnRouter.physical(ctx.model);
-			if (!current) return;
+			if (!current || current.provider === CHATGPT_PROVIDER) return;
 			const configured = escalationFile ? escalationModels(await readFile(escalationFile, "utf8").catch(() => "")) : escalations;
 			if (ctx.signal?.aborted) return;
 			for (const ref of configured) {
@@ -1210,7 +1232,7 @@ export default function permissions(pi: ExtensionAPI) {
 			const reason = fallbackReason(lastError);
 			if (!reason) return;
 			const current = turnRouter.physical(ctx.model);
-			if (!current || (current.provider === fallback.provider && current.id === fallback.id)) return;
+			if (!current || current.provider === CHATGPT_PROVIDER || (current.provider === fallback.provider && current.id === fallback.id)) return;
 			const recent = event.context.contextMessages.slice(-4) as Array<{ role?: string; customType?: string }>;
 			if (recent.some((m) => m.role === "custom" && (m.customType === "desktop_max_cost" || m.customType === "desktop_min_balance")))
 				return;

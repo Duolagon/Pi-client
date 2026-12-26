@@ -7,6 +7,7 @@ import {
 } from "@earendil-works/pi-ai";
 import type { ProviderConfig } from "@earendil-works/pi-coding-agent";
 import { controllerArgumentsRetry, controllerTranscript, parseControllerArguments, type ControllerBlock, type ControllerMessage } from "./multi-controller-input.ts";
+import { CHATGPT_PROVIDER, type SubscriptionModel } from "./chatgpt-types.ts";
 import { CODEX_CONTROLLER } from "./multi-agent.ts";
 
 type Invoke = (
@@ -20,30 +21,45 @@ function tokenCount(value: unknown): number {
 }
 
 export function nativeControllerProvider(id: string, nativeEffort: string | undefined, invoke: Invoke): ProviderConfig {
-	const api = "pi-desktop-codex-controller";
+	return cliProvider([{ id, efforts: [] }], nativeEffort, invoke, false);
+}
+
+export function subscriptionProvider(models: SubscriptionModel[], invoke: Invoke): ProviderConfig {
+	return cliProvider(models, undefined, invoke, true);
+}
+
+function cliProvider(models: SubscriptionModel[], nativeEffort: string | undefined, invoke: Invoke, subscription: boolean): ProviderConfig {
+	const api = subscription ? "pi-desktop-chatgpt" : "pi-desktop-codex-controller";
 	return {
 		api,
 		apiKey: "local-cli",
 		baseUrl: "local:codex",
-		models: [
-			{
-				id,
-				name: id + " · Codex CLI",
-				reasoning: true,
-				input: ["text"],
-				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-				contextWindow: 128000,
-				maxTokens: 16384,
-			},
-		],
+		models: models.map(({ id, efforts }) => ({
+			id,
+			name: subscription ? "订阅 · " + id : id + " · Codex CLI",
+			reasoning: !subscription || efforts.some(level => level !== "none" && level !== "ultra"),
+			thinkingLevelMap: subscription ? Object.fromEntries(
+				["off", "minimal", "low", "medium", "high", "xhigh", "max"].map(level => {
+					const native = level === "off" ? "none" : level;
+					return [level, efforts.includes(native) ? native : null];
+				}),
+			) : undefined,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 128000,
+			maxTokens: 16384,
+		})),
 		streamSimple(model, context, options) {
 			const stream = createAssistantMessageEventStream();
+			const levels = models.find(m => m.id === model.id)?.efforts ?? [];
+			const requested = options?.reasoning ?? "none";
+			const effort = subscription ? (levels.includes(requested) ? requested : undefined) : nativeEffort;
 			const message: AssistantMessage = {
 				role: "assistant",
 				api,
-				provider: CODEX_CONTROLLER,
+				provider: subscription ? CHATGPT_PROVIDER : CODEX_CONTROLLER,
 				model: model.id,
-				providerThinkingLevel: nativeEffort,
+				providerThinkingLevel: effort,
 				content: [],
 				timestamp: Date.now(),
 				stopReason: "stop",
@@ -68,7 +84,7 @@ export function nativeControllerProvider(id: string, nativeEffort: string | unde
 									: m.content.flatMap<ControllerBlock>((block) => {
 											if (block.type === "image")
 												throw new Error(
-													"Codex CLI 主控仅支持文本，请切换到支持图片的 Pi 主控。",
+													subscription ? "ChatGPT 订阅通道目前仅支持文本。请移除图片或切换模型。" : "Codex CLI 主控仅支持文本，请切换到支持图片的 Pi 主控。",
 												);
 											if (block.type === "text")
 												return [{ type: "text", text: block.text }];
@@ -93,11 +109,15 @@ export function nativeControllerProvider(id: string, nativeEffort: string | unde
 						});
 					stream.push({ type: "start", partial: message });
 					const ask = async (history: ControllerMessage[]) => {
+						if (subscription) {
+							await options?.onPayload?.({ system: getCurrentSystemPrompt(context.messages), tools, messages: history }, model);
+							options?.signal?.throwIfAborted();
+						}
 						const result = await invoke(
-							"/multi-controller",
+							subscription ? "/chatgpt" : "/multi-controller",
 							{
 								model: model.id,
-								effort: nativeEffort,
+								effort,
 								transcript: controllerTranscript(getCurrentSystemPrompt(context.messages), tools, history),
 							},
 							options?.signal,

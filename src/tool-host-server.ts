@@ -148,7 +148,7 @@ export class ToolHostServer {
 		try {
 			const chunks: Buffer[] = [];
 			// A controller code point can occupy four UTF-8 bytes on the loopback wire.
-			const maxBytes = permit ? 512 : request.url === "/multi-controller" ? 4 * controllerMaxChars : 3 * 1024 * 1024;
+			const maxBytes = permit ? 4096 : request.url === "/multi-controller" ? 4 * controllerMaxChars : 3 * 1024 * 1024;
 			let bytes = 0;
 			for await (const chunk of request) {
 				bytes += chunk.length;

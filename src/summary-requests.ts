@@ -44,6 +44,7 @@ function summaryRequests(pi: ExtensionAPI, ctx: ExtensionContext, guard: Spendin
 				const entry = manager.getLeafEntry();
 				if (entry?.type !== "usage" || entry.id === previous || entry.kind !== kind ||
 					entry.provider !== message.provider || entry.model !== modelId) throw new SummaryStop();
+				await guard.recordModel?.(message);
 				if (usage.cost?.total) await guard.recordSummary?.(entry.id, usage.cost.total);
 			} catch {
 				throw new SummaryStop("摘要用量未能保存，已停止后续请求。请检查会话目录。");

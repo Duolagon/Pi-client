@@ -1,0 +1,133 @@
+import assert from "node:assert/strict";
+import { chmod, cp, readFile, rm, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { test } from "node:test";
+import { DesktopService } from "../src/backend.ts";
+import { subscriptionEnvironment } from "../src/chatgpt-account.ts";
+import { CHATGPT_PROVIDER } from "../src/chatgpt-types.ts";
+import { createCoreFixture } from "./fixtures/core-fixture.ts";
+
+async function prompt(service: DesktopService, message: string) {
+	const { promise, resolve } = Promise.withResolvers<void>();
+	const unsubscribe = service.subscribe(({ event }) => { if (event.type === "agent_settled") resolve(); });
+	const signal = AbortSignal.timeout(20000);
+	signal.addEventListener("abort", () => resolve(), { once: true });
+	try {
+		await service.command({ type: "prompt", message });
+		await promise;
+		signal.throwIfAborted();
+		return (await service.snapshot()).messages.at(-1);
+	} finally { unsubscribe(); }
+}
+
+test("ordinary ChatGPT subscription uses Pi tools, survives restart and never falls back to API", { timeout: 90000 }, async t => {
+	const fixture = await createCoreFixture();
+	const executable = join(fixture.root, "codex.mjs");
+	await cp(resolve(import.meta.dirname, "fixtures/chatgpt-codex.mjs"), executable);
+	await chmod(executable, 0o755);
+	const create = () => new DesktopService({
+		dataDir: fixture.dataDir, executable: process.execPath, entry: fixture.entry,
+		permissionExtension: resolve(import.meta.dirname, "../src/permission-extension.ts"),
+		env: { ...fixture.env, HOME: fixture.root, CODEX_HOME: fixture.root }, initialProject: fixture.project,
+	});
+	let service = create();
+	t.after(async () => { try { await service.close(); } finally { await fixture.cleanup(); } });
+	await service.initialize();
+	await service.configureExternal({ id: "codex", executable, enabled: true });
+	assert.equal((await service.chatgptStatus()).state, "apiKey");
+	const settings = { permission: "ask", theme: "light", chatgptModel: "gpt-fixture" } as const;
+	await assert.rejects(service.saveSettings(settings), /订阅登录/);
+	const status = await service.chatgptStatus(true);
+	assert.equal(status.state, "ready");
+	assert.doesNotMatch(JSON.stringify(status), /private/);
+	assert.deepEqual(status.models, [{ id: "gpt-fixture", efforts: ["high"] }, { id: "gpt-fixture-2", efforts: [] }]);
+	assert.deepEqual(status.limits, [{ remaining: 76, minutes: 300, resetsAt: 1900000000000 }]);
+	const api = { provider: "desktop-test", id: "desktop-test-1" };
+	const saved = await service.saveSettings({ ...settings, fallbackModel: api, autoRoute: true, modelRouting: { explore: api } });
+	assert.equal(saved.state?.model?.provider, CHATGPT_PROVIDER, saved.engineError);
+	assert.deepEqual(saved.models.find(m => m.id === "gpt-fixture")?.thinkingLevels, ["high"]);
+	const read = await prompt(service, "查看 READ_SEED");
+	assert.match(JSON.stringify(read), /SUB_READ_OK/);
+	assert.ok(read?.role === "assistant");
+	assert.equal(read.provider, CHATGPT_PROVIDER);
+	assert.equal(read?.usage?.totalTokens, 45);
+	assert.equal(read?.usage?.cost?.total, 0);
+	assert.equal(await readFile(join(fixture.root, "quota-count"), "utf8"), "x");
+	assert.equal((await service.snapshot()).modelUsage?.[0]?.tokens, 90);
+	await service.close();
+	service = create();
+	assert.equal((await service.initialize()).state?.model?.provider, CHATGPT_PROVIDER);
+	assert.match(JSON.stringify(await service.askBtw("hello")), /SUB_REPLY_OK/);
+	const policy = { provider: CHATGPT_PROVIDER, id: "gpt-fixture", rates: { input: 2, cacheRead: 0.2, output: 10 } };
+	const configure = (rule: { usd?: number; tokens?: number }) =>
+		service.saveSettings({ permission: "ask", theme: "light", modelBudgets: [{ ...policy, ...rule }] });
+	const snapshot = await configure({ tokens: 135 });
+	assert.equal(snapshot.modelUsage?.[0].tokens, 135);
+	assert.equal(snapshot.modelUsage?.[0].equivalent, 0.000336);
+	assert.equal(snapshot.modelUsage?.[0].cost, 0);
+	assert.equal((await service.usageStats()).subscription?.tokens, 135);
+	assert.equal((await prompt(service, "past token limit"))?.stopReason, "aborted");
+	await configure({ usd: 0.000336 });
+	assert.equal((await prompt(service, "past dollar limit"))?.stopReason, "aborted");
+	assert.equal(await readFile(join(fixture.root, "exec-count"), "utf8"), "xxx");
+	await configure({});
+	const exhausted = await prompt(service, "EXHAUSTED");
+	assert.match(JSON.stringify(exhausted), /额度不足/);
+	assert.doesNotMatch(JSON.stringify(exhausted), /private/);
+	await writeFile(join(fixture.root, "login-mode"), "blocked");
+	const warnings: string[] = [];
+	service.subscribe(({event}) => {
+		if (event.type === "extension_ui_request" && event.method === "notify") warnings.push(event.message);
+	});
+	await prompt(service, "no extra credits");
+	assert.match(warnings.join(" "), /普通订阅额度不可用/);
+	await writeFile(join(fixture.root, "login-mode"), "apiKey");
+	await service.chatgptStatus(false, true);
+	await prompt(service, "expired");
+	assert.match(warnings.join(" "), /未检测到 ChatGPT 登录/);
+	assert.equal(await readFile(join(fixture.root, "exec-count"), "utf8"), "xxxx");
+	const off = await service.saveSettings({ ...settings, chatgptModel: null });
+	assert.equal(off.models.some(m => m.provider === CHATGPT_PROVIDER), false);
+});
+
+test("subscription subprocesses inherit no API credentials or Pi internals", () => {
+	const keep = { HOME: "/test", CODEX_HOME: "/codex", PATH: "/bin", HTTPS_PROXY: "http://localhost:8080" };
+	assert.deepEqual(subscriptionEnvironment({ ...keep, OPENAI_API_KEY: "secret", CODEX_API_KEY: "secret",
+		OPENAI_BASE_URL: "invalid", GH_TOKEN: "secret", PI_DESKTOP_HOST_TOKEN: "secret",
+		NODE_OPTIONS: "invalid", LANGFUSE_SECRET_KEY: "secret" }), keep);
+});
+
+test("first connection needs no API provider and withdrawn subscription models cannot fall back on resume", { timeout: 60000 }, async t => {
+	const fixture = await createCoreFixture();
+	await rm(join(fixture.agentDir, "extensions"), { recursive: true });
+	await rm(join(fixture.agentDir, "settings.json"));
+	const executable = join(fixture.root, "codex.mjs");
+	await cp(resolve(import.meta.dirname, "fixtures/chatgpt-codex.mjs"), executable);
+	await chmod(executable, 0o755);
+	const service = new DesktopService({
+		dataDir: fixture.dataDir, executable: process.execPath, entry: fixture.entry,
+		permissionExtension: resolve(import.meta.dirname, "../src/permission-extension.ts"),
+		env: { ...fixture.env, HOME: fixture.root, CODEX_HOME: fixture.root }, initialProject: fixture.project,
+	});
+	t.after(async () => { try { await service.close(); } finally { await fixture.cleanup(); } });
+	assert.equal((await service.initialize()).models.length, 0);
+	await service.configureExternal({ id: "codex", executable, enabled: true });
+	await writeFile(join(fixture.root, "login-mode"), "none");
+	assert.equal((await service.chatgptStatus()).state, "login");
+	await service.chatgptStatus(true);
+	const settings = { permission: "ask", theme: "light", chatgptModel: "gpt-fixture" } as const;
+	const start = await service.saveSettings(settings);
+	const first = start.active!.id;
+	assert.equal(start.state?.model?.provider, CHATGPT_PROVIDER);
+	assert.match(JSON.stringify(await prompt(service, "first")), /SUB_REPLY_OK/);
+	const second = await service.newConversation();
+	assert.equal(second.state?.model?.provider, CHATGPT_PROVIDER);
+	await writeFile(join(fixture.root, "login-mode"), "retired");
+	await service.chatgptStatus(false, true);
+	const updated = await service.saveSettings({ ...settings, chatgptModel: "gpt-fixture-2" });
+	assert.deepEqual(updated.models.map(m => m.id), ["gpt-fixture-2"]);
+	const resumed = await service.selectConversation(first);
+	assert.equal(resumed.state?.model?.id, "gpt-fixture");
+	assert.match(JSON.stringify(await prompt(service, "retired")), /aborted|重新选择订阅模型/);
+	assert.equal(await readFile(join(fixture.root, "exec-count"), "utf8"), "x");
+});

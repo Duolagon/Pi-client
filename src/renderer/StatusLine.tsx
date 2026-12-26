@@ -1,3 +1,5 @@
+import { findModel, subscriptionSummary } from "../model-budget.ts";
+import { CHATGPT_PROVIDER } from "../chatgpt-types.ts";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Archive, BarChart3, Layers } from "lucide-react";
 import type { Provider, ProviderBalanceResult, Snapshot } from "../shared.ts";
@@ -185,6 +187,11 @@ export function StatusLine({
 	const contextPct = contextUsage?.percent ?? undefined;
 	const contextPending = contextUsage?.tokens === null;
 	const model = snapshot.state?.model;
+	const sub = subscriptionSummary(snapshot.modelUsage);
+	const current = model && findModel(snapshot.modelUsage, model);
+	const limit = model && findModel(snapshot.settings.modelBudgets, model);
+	const value = model?.provider === CHATGPT_PROVIDER ? current?.equivalent : current?.cost;
+	const equivalent = sub && (sub.unpriced === sub.tokens ? "暂无报价" : sessionDollars(sub.equivalent) + (sub.unpriced ? "（部分）" : ""));
 	const contextWindow = contextUsage?.contextWindow ?? model?.contextWindow;
 	const provider = desktopProvider(model?.provider);
 	const balanceEnabled =
@@ -226,6 +233,9 @@ export function StatusLine({
 					<span className="cc-status-item">
 						累计 {tokens.total < 1000 ? tokens.total : Math.round(tokens.total / 1000) + "k"} tok
 					</span>
+				)}
+				{sub && model?.provider === CHATGPT_PROVIDER && (
+					<span className="cc-status-item" title="本会话订阅 Token 按 API 报价折算，不计入费用">折算 {equivalent}</span>
 				)}
 				{recordedCost > 0 && (
 					<span className="cc-status-item" title="会话估算费用，含子任务、独立核验、鉴定、侧问和提交说明">
@@ -286,6 +296,15 @@ export function StatusLine({
 								<strong>{stats || recordedCost > 0 ? sessionDollars(recordedCost) : "暂无记录"}</strong>
 							</div>
 						</div>
+						{sub && <div className="cc-model-usage">
+							<strong>订阅 {sub.tokens.toLocaleString()} Token · API 折算 {equivalent}</strong>
+							<small>折算不计入会话费用。{sub.unpriced > 0 && sub.unpriced.toLocaleString() + " Token 缺少报价。"}</small>
+						</div>}
+						{limit && (limit.tokens || limit.usd) && <div className="cc-model-usage">
+							<strong>{limit.id} · 本会话限额</strong>
+							{limit.tokens && <span>{(current?.tokens ?? 0).toLocaleString()} / {limit.tokens.toLocaleString()} Token</span>}
+							{limit.usd && <span>{model?.provider === CHATGPT_PROVIDER ? "API 折算" : "费用"} {sessionDollars(value ?? 0)} / ${limit.usd}</span>}
+						</div>}
 						{reviewCosts && (reviewCosts.werewolf > 0 || reviewCosts.grail > 0 || reviewCosts.pending) && (
 							<p className="cc-telemetry-balance">
 								主会话 {stats ? sessionDollars(stats.cost) : "待更新"} · 核验 {sessionDollars(reviewCosts.werewolf)} · 鉴定 {sessionDollars(reviewCosts.grail)}

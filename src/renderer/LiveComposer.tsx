@@ -1,3 +1,4 @@
+import { CHATGPT_PROVIDER } from "../chatgpt-types.ts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ultracodeKeywordRanges } from "../coding-tier.ts";
 import { ArrowUp, Brain, Eye, File, Folder, Paperclip, ShieldCheck, Square, X } from "lucide-react";
@@ -305,7 +306,8 @@ export function LiveComposer({
 	const fileInput = useRef<HTMLInputElement>(null);
 	const textarea = useRef<HTMLTextAreaElement>(null);
 	const composer = useRef<HTMLDivElement>(null);
-	const hasModel = snapshot.models.length > 0 && Boolean(snapshot.state?.model);
+	const selected = snapshot.models.find(m => m.provider === snapshot.state?.model?.provider && m.id === snapshot.state?.model?.id);
+	const hasModel = Boolean(selected);
 	const permissionMode = snapshot.active?.permissionMode ?? snapshot.settings.permission;
 	const disabled = changing || sending || snapshot.engineStatus !== "ready" || !snapshot.active || !hasModel;
 	const attach = async (files: File[]) => {
@@ -536,11 +538,6 @@ export function LiveComposer({
 			setSending(false);
 		}
 	};
-	const selected =
-		snapshot.state?.model &&
-		snapshot.models.some((m) => m.provider === snapshot.state?.model?.provider && m.id === snapshot.state?.model?.id)
-			? snapshot.state.model
-			: undefined;
 	const slashMatch = !slashDismissed ? /^\/([^\s\n]*)$/.exec(draft) : null;
 	const slashQuery = slashMatch ? slashMatch[1].toLowerCase() : "";
 	const visibleBuiltins = BUILTIN_SLASH_COMMANDS.filter(c => c.name !== "grail" || snapshot.settings.grailEnabled);
@@ -1152,6 +1149,7 @@ export function LiveComposer({
 							options={snapshot.models.map((model) => ({
 								value: `${model.provider}\0${model.id}`,
 								label: model.name || model.id,
+								hint: model.provider === CHATGPT_PROVIDER ? "ChatGPT 订阅" : undefined,
 							}))}
 							onChange={(val) => {
 								const [provider, modelId] = val.split("\0");

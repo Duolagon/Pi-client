@@ -1,3 +1,4 @@
+import { subscriptionSummary } from "../model-budget.ts";
 import { presentGoals } from "./transcript-presentation.ts";
 import "../prototype/style.css";
 import "./style.css";
@@ -1346,9 +1347,12 @@ function Desktop({ api }: { api: DesktopAPI }) {
 			openPreview();
 		} else if (action === "cost") {
 			const { tokens, cost, reviewCosts } = usage;
+			const sub = subscriptionSummary(snapshot?.modelUsage);
 			if (snapshot?.stats || tokens.total || cost) {
 				app.setNotice(
 					`会话统计 · 输入 ${tokens.input} · 输出 ${tokens.output} · 缓存 ${tokens.cacheRead + tokens.cacheWrite} · 总计 ${tokens.total} tokens · 费用 ${sessionDollars(cost)}` +
+					(sub ? " · 订阅 " + sub.tokens + " Token · API 折算 " + (sub.unpriced === sub.tokens ? "暂无报价" :
+						sessionDollars(sub.equivalent) + (sub.unpriced ? "（部分）" : "")) : "") +
 					(reviewCosts.pending ? " · 评审进行中" : ""),
 				);
 			} else {
@@ -3609,6 +3613,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 					settings={snapshot.settings}
 					presets={snapshot.providerPresets}
 					models={snapshot.models}
+					modelUsage={snapshot.modelUsage}
 					sessionModel={snapshot.state?.model ? { provider: snapshot.state.model.provider, id: snapshot.state.model.id } : undefined}
 					busy={blocked}
 					connectionOnly={connecting}

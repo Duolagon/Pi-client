@@ -1,3 +1,4 @@
+import { CHATGPT_PROVIDER } from "../chatgpt-types.ts";
 import { useEffect, useState, type CSSProperties } from "react";
 import { RefreshCw } from "lucide-react";
 import { Modal } from "../prototype/ui.tsx";
@@ -40,7 +41,9 @@ function UsageTable({ rows, label, bar }: { rows: UsageBucket[]; label: string; 
 						<td>
 							{tokens(row.cacheRead)} / {tokens(row.cacheWrite)}
 						</td>
-						<td>{cost(row.cost)}</td>
+						<td>{row.key.startsWith(CHATGPT_PROVIDER + "/")
+							? row.equivalent === undefined ? "暂无报价" : "折算 " + cost(row.equivalent)
+							: cost(row.cost)}</td>
 						{bar && (
 							<td className="cc-usage-bar-cell">
 								<span
@@ -112,6 +115,12 @@ export function UsageStatsDialog({ close }: { close: () => void }) {
 								<dd>{totals.messages}</dd>
 							</div>
 						</dl>
+						{report.subscription && <div className="cc-model-usage">
+							<strong>ChatGPT 订阅 · {report.subscription.tokens.toLocaleString()} Token · API 折算 {report.subscription.tokens === report.subscription.unpriced
+								? "暂无报价" : cost(report.subscription.equivalent)}</strong>
+							<small>按当前报价估算，不计入已记录费用。{report.subscription.unpriced > 0 &&
+								report.subscription.unpriced.toLocaleString() + " Token 缺少报价，未折算。"}</small>
+						</div>}
 						{report.reviewCosts && (report.reviewCosts.werewolf > 0 || report.reviewCosts.grail > 0) && (
 							<p className="subtle-note">
 								总费用中，狼人核验 {cost(report.reviewCosts.werewolf)} · 圣杯鉴定 {cost(report.reviewCosts.grail)}

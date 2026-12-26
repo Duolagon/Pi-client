@@ -1,3 +1,6 @@
+import { CHATGPT_PROVIDER } from "./chatgpt-types.ts";
+import type { MeterEvent } from "./model-budget.ts";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { readFile } from "node:fs/promises";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { BALANCE_PROVIDER_NAMES, balanceFor, fetchBalance, formatBalance, validBalanceTarget } from "./provider-balance.ts";
@@ -16,6 +19,7 @@ interface GuardOptions {
 
 export interface SpendingGuard {
 	(ctx: ExtensionContext, at: Exclude<Boundary, "summary_receipt">, anticipated?: number): Promise<SpendingStop | undefined>;
+	recordModel?(message: AssistantMessage): Promise<void>;
 	recordSummary?(entryId: string, amount: number): Promise<void>;
 }
 
@@ -34,6 +38,14 @@ function hostPermit() {
 		if (!result.stop || typeof result.stop.content !== "string" || !result.stop.content) throw new Error("模型请求授权响应异常。");
 		return result.stop;
 	};
+}
+
+/** The Codex adapter can issue a corrective call within a single assistant message. */
+export async function subscriptionPermit(meter: MeterEvent) {
+	const permit = hostPermit();
+	if (!permit) throw new Error("订阅请求缺少额度检查，已暂停。");
+	const stop = await permit({ at: "model", spent: 0, anticipated: 0, meter });
+	if (stop) throw new Error(stop.content);
 }
 
 /**
@@ -122,7 +134,12 @@ export function registerSpendingGuard(pi: ExtensionAPI, options: GuardOptions): 
 			// Never reuse permission to spend. A previous balance lookup can be shared,
 			// but the host checks the current goal, cancellation and sibling reservations again.
 			const current = hasFloor && hasCap ? sessionCost(ctx.sessionManager.getEntries()) : spent;
-			if (permit) return await permit({ at, spent: current, anticipated });
+			if (permit) {
+				const model = options.physicalModel?.(ctx.model) ?? ctx.model;
+				const meter = model?.id && model.provider && (at === "request" || at === "summary" || at === "cache")
+					? { provider: model.provider, id: model.id } : undefined;
+				return await permit({ at, spent: current, anticipated, ...(meter ? { meter } : {}) });
+			}
 			if (hasFloor && costFile) {
 				const updated = await checkCost(current, anticipated);
 				if (updated) return { customType: "desktop_max_cost", content: updated };
@@ -134,6 +151,15 @@ export function registerSpendingGuard(pi: ExtensionAPI, options: GuardOptions): 
 	};
 	if (permit) check.recordSummary = async (entryId, spent) => {
 		const stop = await permit({ at: "summary_receipt", entryId, spent, anticipated: 0 });
+		if (stop) throw new Error(stop.content);
+	};
+	if (permit) check.recordModel = async message => {
+		if (message.provider === CHATGPT_PROVIDER || !message.usage || !message.provider || !message.model) return;
+		const { input, output, cacheRead, cacheWrite, cost } = message.usage;
+		if (!(input || output || cacheRead || cacheWrite || cost?.total)) return;
+		const stop = await permit({ at: "model", spent: 0, anticipated: 0, meter: {
+			provider: message.provider, id: message.model, usage: { input, output, cacheRead, cacheWrite, cost: cost?.total ?? 0 },
+		} });
 		if (stop) throw new Error(stop.content);
 	};
 	let stopped = false;
@@ -148,10 +174,16 @@ export function registerSpendingGuard(pi: ExtensionAPI, options: GuardOptions): 
 	// this run as headroom, without charging estimates or leaking them into a new prompt.
 	let peak = 0;
 	pi.on("before_agent_start", () => { stopped = false; peak = 0; });
-	pi.on("message_end", event => {
+	pi.on("message_end", async (event, ctx) => {
 		if (event.message.role !== "assistant") return;
 		const cost = event.message.usage?.cost?.total;
 		if (Number.isFinite(cost) && cost > peak) peak = cost;
+		try { await check.recordModel?.(event.message); }
+		catch {
+			stopped = true;
+			ctx.abort();
+			ctx.ui.notify("未能保存模型用量，已暂停后续请求。", "warning");
+		}
 	});
 	pi.on("tool_call", async (_event, ctx) => {
 		// A tool proposed by a response that exhausted the budget must not

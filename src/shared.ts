@@ -206,6 +206,7 @@ export interface ProviderPreset {
 	models: ProviderModelPreset[];
 }
 export interface Model {
+	subscriptionRates?: import("./model-budget.ts").Rates;
 	thinkingLevels?: ThinkingLevel[];
 	cost?: { input: number; output: number };
 	id: string;
@@ -215,6 +216,7 @@ export interface Model {
 	reasoning: boolean;
 }
 export interface Conversation {
+	modelMeters?: import("./model-budget.ts").ModelMeter[];
 	id: string;
 	title: string;
 	project: string;
@@ -285,6 +287,8 @@ export interface Project {
 	blockLocalCompute?: boolean;
 }
 export interface Settings {
+	modelBudgets?: import("./model-budget.ts").ModelBudget[];
+	chatgpt?: import("./chatgpt-types.ts").SubscriptionSettings;
 	agentDir?: string;
 	defaultModel?: { provider: string; id: string };
 	permission: PermissionMode;
@@ -400,6 +404,7 @@ export interface SandboxStatus {
 }
 /** Token and cost totals of one day, one model or the whole range (/stats). */
 export interface UsageBucket {
+	equivalent?: number;
 	/** Local day "YYYY-MM-DD", "provider/model", or "total". */
 	key: string;
 	input: number;
@@ -422,6 +427,7 @@ export interface AuxiliaryCosts {
 	delegated?: number;
 }
 export interface UsageStatsReport {
+	subscription?: { tokens: number; equivalent: number; unpriced: number };
 	generatedAt: number;
 	rangeDays: number;
 	/** First local day included, "YYYY-MM-DD". */
@@ -754,6 +760,7 @@ export interface RetryWait {
 }
 
 export interface Snapshot {
+	modelUsage?: import("./model-budget.ts").MeterView[];
 	retryWait?: RetryWait;
 	/** Newest first. Kept in memory for this conversation's current Pi runtime only. */
 	recentRequests?: import("./provider-metrics.ts").ProviderMetrics[];
@@ -880,6 +887,7 @@ export interface DesktopWorkflowAPI {
 }
 export interface DesktopAPI {
 	externalAgents: DesktopExternalAgentsAPI;
+	chatgptStatus(login?: boolean, refresh?: boolean): Promise<import("./chatgpt-types.ts").SubscriptionStatus>;
 	multiCatalog(mode?: "auto" | "refresh"): Promise<import("./multi-profiles.ts").MultiCatalog>;
 	verifyMultiResource(key: string): Promise<import("./multi-profiles.ts").ModelAccess>;
 	updateMultiProfile(action: import("./multi-profiles.ts").ProfileAction): Promise<Snapshot>;
@@ -983,6 +991,8 @@ export interface DesktopAPI {
 	importClaudePermissions(): Promise<ClaudePermissionsSyncResult>;
 	exportClaudePermissions(): Promise<ClaudePermissionsSyncResult>;
 	saveSettings(settings: {
+		modelBudgets?: import("./model-budget.ts").ModelBudget[];
+		chatgptModel?: string | null;
 		agentDir?: string;
 		permission: PermissionMode;
 		theme: Settings["theme"];

@@ -1,3 +1,7 @@
+import { ModelBudgetEditor } from "./ModelBudgetEditor.tsx";
+import { parseBudgets } from "../model-budget.ts";
+import { ChatGPTConnection } from "./ChatGPTConnection.tsx";
+import { CHATGPT_PROVIDER } from "../chatgpt-types.ts";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { editorErrorMessage as settingsErrorMessage } from "./useEditorGuard.ts";
 import { Bell, BookOpen, Bot, Globe, Plug, Route, Search, ShieldCheck, SlidersHorizontal, Wrench } from "lucide-react";
@@ -88,6 +92,7 @@ const searchFields: Record<Section, SearchField[]> = {
 		})),
 	],
 	budget: [
+		{ label: "限额模型", keywords: "模型限额 模型预算 token 折算 api 报价 单价" },
 		{ label: "单个会话费用上限", keywords: "cost budget 预算" },
 		{ label: "账户余额底线", keywords: "balance" },
 		{ label: "状态栏显示账户余额" },
@@ -185,6 +190,7 @@ export function SettingsDialog({
 	settings,
 	presets,
 	models = [],
+	modelUsage,
 	sessionModel,
 	connectionOnly = false,
 	busy,
@@ -196,7 +202,8 @@ export function SettingsDialog({
 	settings: Settings;
 	presets: ProviderPreset[];
 	/** Models the active conversation can reach; routing choices are limited to these. */
-	models?: Array<{ provider: string; id: string; name: string }>;
+	models?: Array<Pick<Snapshot["models"][number], "provider" | "id" | "name" | "subscriptionRates" | "cost">>;
+	modelUsage?: Snapshot["modelUsage"];
 	/** Model the active conversation writes code with; reviews fall back to it. */
 	sessionModel?: { provider: string; id: string };
 	busy: boolean;
@@ -258,6 +265,8 @@ export function SettingsDialog({
 	const [keyCommand, setKeyCommand] = useState(initial.keyCommand);
 	const [headerText, setHeaderText] = useState("");
 	const [clearHeaders, setClearHeaders] = useState(false);
+	const [modelBudgets, setModelBudgets] = useState(settings.modelBudgets ?? []);
+	const budgetsEdited = JSON.stringify(modelBudgets) !== JSON.stringify(settings.modelBudgets ?? []);
 	const [maxCostText, setMaxCostText] = useState(settings.maxCostUsd ? String(settings.maxCostUsd) : "");
 	const [disableAllHooks, setDisableAllHooks] = useState(settings.disableAllHooks === true);
 	const [statusBalance, setStatusBalance] = useState(settings.statusBalance !== false);
@@ -283,6 +292,7 @@ export function SettingsDialog({
 	const [testResult, setTestResult] = useState<ConnectionTestResult | null>(null);
 	const [makeDefault, setMakeDefault] = useState(false);
 	const [savedMessage, setSavedMessage] = useState("");
+	const [subscriptionTab, setSubscriptionTab] = useState(settings.defaultModel?.provider === CHATGPT_PROVIDER);
 	const [section, setSection] = useState<Section>("connection");
 	const [navFilter, setNavFilter] = useState("");
 	const connectionDrafts = useRef(new Map<Provider, ConnectionDraft>());
@@ -343,7 +353,7 @@ export function SettingsDialog({
 			grailModel !== initialGrailModel ||
 			grailCostText.trim() !== initialGrailCost ||
 			grailTimeoutText.trim() !== initialGrailTimeout,
-		budget: notifications !== (settings.notifications !== false) ||
+		budget: budgetsEdited || notifications !== (settings.notifications !== false) ||
 			maxCostText.trim() !== (settings.maxCostUsd ? String(settings.maxCostUsd) : "") ||
 			minBalanceText.trim() !== (settings.minBalance ? String(settings.minBalance) : "") ||
 			statusBalance !== (settings.statusBalance !== false),
@@ -408,7 +418,8 @@ export function SettingsDialog({
 	const [multiDirty, setMultiDirty] = useState(false);
 	const otherDrafts = presets.filter((item) => connectionDrafts.current.has(item.provider));
 	const activeSection = connectionOnly ? "connection" : section;
-	const saveBlocked = pending || (busy && connectionChanged);
+	const showChatGPT = activeSection === "connection" && subscriptionTab;
+	const saveBlocked = showChatGPT || pending || (busy && connectionChanged);
 	const fieldProps = (label: string) => ({
 		"aria-label": label,
 		"aria-invalid": invalidField === label || undefined,
@@ -416,6 +427,7 @@ export function SettingsDialog({
 	});
 	const reveal = (target: Section, field?: SearchField) => {
 		setSection(target);
+		if (target === "connection" && field) setSubscriptionTab(field.label === "ChatGPT 订阅");
 		if (field?.advanced) setAdvanced(true);
 		setFocusRequest({ label: field?.label });
 	};
@@ -497,6 +509,30 @@ export function SettingsDialog({
 		setApi(preset.api);
 		clearResult();
 	};
+	const saveSubscription = async (chatgptModel: string | null) => {
+		if (pending || busy) return;
+		if (!chatgptModel && !await confirm({
+			title: "断开 ChatGPT 订阅？",
+			message: "本机 Codex 将保持登录。订阅模型会从列表移除，请在发送下一条消息前确认所选模型。",
+			confirmLabel: "断开订阅",
+		})) return;
+		clearResult();
+		setSaving(true);
+		try {
+			const next = await window.pi.saveSettings({ permission: settings.permission, theme: settings.theme, chatgptModel });
+			apply(next);
+			if (next.engineError) {
+				setError(next.engineError);
+				return;
+			}
+			if (chatgptModel) onSaved?.();
+			close();
+		} catch (error) {
+			setError(settingsErrorMessage(error));
+		} finally {
+			setSaving(false);
+		}
+	};
 	const save = async () => {
 		if (saveBlocked) return;
 		clearResult();
@@ -542,6 +578,10 @@ export function SettingsDialog({
 			reportField("agents", "前台子 Agent 最长等待", "前台子 Agent 等待时长需为 0–1440 分钟的整数。");
 			return;
 		}
+		if (budgetsEdited) {
+			try { parseBudgets(modelBudgets); }
+			catch (error) { reportField("budget", "限额模型", settingsErrorMessage(error)); return; }
+		}
 		const maxCost = maxCostText.trim() ? Number(maxCostText.trim()) : null;
 		if (maxCost !== null && (!Number.isFinite(maxCost) || maxCost < 0.01 || maxCost > 100000)) {
 			reportField("budget", "单个会话费用上限", "费用上限需为 0.01–100000 美元，留空表示不限制。");
@@ -584,6 +624,7 @@ export function SettingsDialog({
 				...(maxConcurrentText.trim() !== String(settings.maxConcurrentSubagents ?? 8) ? { maxConcurrentSubagents: concurrentNum } : {}),
 				cronEnabled,
 				agentTeams,
+				...(budgetsEdited && { modelBudgets }),
 				...(maxCostText.trim() !== (settings.maxCostUsd ? String(settings.maxCostUsd) : "") ? { maxCostUsd: maxCost } : {}),
 				...(disableAllHooks !== (settings.disableAllHooks === true) ? { disableAllHooks } : {}),
 				...(outputStyle !== initialOutputStyle ? { outputStyle: outputStyle === "default" ? null : outputStyle } : {}),
@@ -662,7 +703,7 @@ export function SettingsDialog({
 		}
 	};
 	const navItems = [
-		{ id: "connection" as const, label: "连接与模型", keywords: "", icon: Plug },
+		{ id: "connection" as const, label: "连接与模型", keywords: "chatgpt gpt 订阅 codex", icon: Plug },
 		{ id: "appearance" as const, label: "权限与外观", keywords: "", icon: ShieldCheck },
 		{ id: "agents" as const, label: "Agent 与自动化", keywords: "", icon: Bot },
 		{ id: "multi" as const, label: "Multi 协作方案", keywords: "multi 模型 方案 主控 实现 审查 codex claude kimi deepseek 强度", icon: Bot },
@@ -697,6 +738,7 @@ export function SettingsDialog({
 		searchRef.current?.focus();
 	};
 	const openResult = (target: Section) => {
+		if (target === "connection" && /gpt|订阅|codex|chat/.test(navQuery)) return reveal(target, { label: "ChatGPT 订阅" });
 		const field = searchField(target, navQuery);
 		// A search should never enable a setting as a side effect.
 		if (target === "connection" && mode === "custom" && /协议|api 地址|接口地址|base url|模型 id/.test(navQuery)) {
@@ -871,6 +913,17 @@ export function SettingsDialog({
 					}}>
 				{activeSection === "connection" && (
 				<>
+				<div className="cc-connection-switch" role="group" aria-label="连接方式">
+					<button type="button" disabled={pending} aria-pressed={!subscriptionTab} onClick={() => { clearResult(); setSubscriptionTab(false); }}>API Key</button>
+					<button type="button" disabled={pending} aria-label="ChatGPT 订阅" aria-pressed={subscriptionTab} onClick={() => { clearResult(); setSubscriptionTab(true); }}>ChatGPT 订阅</button>
+				</div>
+				{showChatGPT ? <ChatGPTConnection
+					connected={!!settings.chatgpt?.enabled}
+					current={settings.defaultModel?.provider === CHATGPT_PROVIDER ? settings.defaultModel.id : undefined}
+					blocked={pending ? "正在保存…" : busy ? "请等当前任务结束后再切换连接。" :
+						hasUnsavedSettings ? "请先保存或放弃其他设置更改，再切换订阅连接。" : undefined}
+					save={saveSubscription}
+				/> : <>
 				<div className="live-settings-intro">
 					<h3>连接模型服务</h3>
 					<p className="subtle-note">选择服务商并填写 API Key，即可使用预设模型。已有 Pi 配置会自动读取。</p>
@@ -1138,6 +1191,7 @@ export function SettingsDialog({
 					</div>
 					</SmoothCollapse>
 				</div>
+				</>}
 				</>
 				)}
 				{activeSection === "network" && (
@@ -1364,8 +1418,10 @@ export function SettingsDialog({
 					<div className="cc-settings-card">
 						<div className="live-settings-intro">
 							<h3>费用预算与桌面通知</h3>
-							<p className="subtle-note">设置会话费用上限、账户余额底线和任务通知。</p>
+							<p className="subtle-note">设置模型限额、会话总费用上限和任务通知。</p>
 						</div>
+						<ModelBudgetEditor models={models} active={sessionModel} usage={modelUsage} budgets={modelBudgets}
+							change={setModelBudgets} disabled={pending || busy} />
 						<label className="live-setting-toggle">
 							<input
 								type="checkbox"
@@ -1715,7 +1771,7 @@ export function SettingsDialog({
 						</button>
 					)}
 					{multiDirty && activeSection !== "multi" && <button className="cc-mini-btn" type="button" onClick={() => { setNavFilter(""); setSection("multi"); }}>查看未保存的协作方案</button>}
-					{activeSection === "connection" && testResult && (
+					{activeSection === "connection" && !showChatGPT && testResult && (
 						<div
 							className={testResult.success ? "live-notice" : "live-error"}
 							role={testResult.success ? "status" : "alert"}
@@ -1727,7 +1783,7 @@ export function SettingsDialog({
 							</span>
 						</div>
 					)}
-					{activeSection === "connection" && balance && (
+					{activeSection === "connection" && !showChatGPT && balance && (
 						<div
 							className={balance.success ? "live-notice" : "live-error"}
 							role={balance.success ? "status" : "alert"}
@@ -1742,7 +1798,8 @@ export function SettingsDialog({
 						</div>
 					)}
 					<p className="subtle-note live-settings-security">
-						{activeSection === "multi"
+						{showChatGPT ? "登录凭据由 Codex 管理。刷新状态不会发送对话。"
+							: activeSection === "multi"
 							? "仅保存不会切换方案。保存并应用会让后续任务使用新方案。"
 							: activeSection === "connection"
 								? "密钥仅在本机加密保存。测试会发送一条模型请求，可能产生用量。"
@@ -1751,7 +1808,7 @@ export function SettingsDialog({
 									: generalSettingsChanged ? "标有圆点的分类中有未保存的更改。" : `${modifier}F 搜索设置 · ${modifier}S 保存`}
 					</p>
 					<div className="dialog-actions live-settings-actions">
-						{!connectionOnly && activeSection === "connection" && <>
+						{!connectionOnly && activeSection === "connection" && !showChatGPT && <>
 						<button
 							type="button"
 							className="secondary-button"
@@ -1774,7 +1831,7 @@ export function SettingsDialog({
 							取消
 						</button>
 						<div ref={setMultiActions} className="cc-profile-actions" />
-						{activeSection !== "multi" && (
+						{activeSection !== "multi" && !showChatGPT && (
 							<button
 								type="submit"
 								disabled={saveBlocked}

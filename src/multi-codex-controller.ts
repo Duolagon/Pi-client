@@ -1,8 +1,10 @@
+import type { MeterUsage } from "./model-budget.ts";
 import { controllerPrompt } from "./multi-controller-input.ts";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { subscriptionEnvironment } from "./chatgpt-account.ts";
 import { createInterface } from "node:readline";
 import { redactDiagnostic } from "./external-errors.ts";
 
@@ -32,6 +34,8 @@ export async function runCodexController(
 	transcript: string,
 	env: NodeJS.ProcessEnv,
 	signal: AbortSignal,
+	subscription = false,
+	record?: (usage: MeterUsage) => Promise<void>,
 ) {
 	signal.throwIfAborted();
 	const prompt = controllerPrompt(transcript);
@@ -62,6 +66,7 @@ export async function runCodexController(
 			'web_search="disabled"',
 			"-c",
 			'forced_login_method="chatgpt"',
+			...(subscription ? ["-c", 'model_provider="openai"'] : []),
 			"--model",
 			model,
 			...(effort ? ["-c", "model_reasoning_effort=" + JSON.stringify(effort)] : []),
@@ -72,7 +77,7 @@ export async function runCodexController(
 			output,
 			"-",
 		];
-		const clean = Object.fromEntries(
+		const clean = subscription ? subscriptionEnvironment(env) : Object.fromEntries(
 			Object.entries(env).filter(([key]) => !key.startsWith("PI_") && key !== "ELECTRON_RUN_AS_NODE"),
 		);
 		const proc = spawn(executable, args, {
@@ -99,9 +104,11 @@ export async function runCodexController(
 			try {
 				const event = JSON.parse(line);
 				if (event.type === "turn.completed" && event.usage) {
-					input = event.usage.input_tokens ?? 0;
-					cached = event.usage.cached_input_tokens ?? 0;
-					generated = event.usage.output_tokens ?? 0;
+					const count = (n: unknown) => typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? n : 0;
+					const tokens = count(event.usage.input_tokens);
+					input += tokens;
+					cached += Math.min(tokens, count(event.usage.cached_input_tokens));
+					generated += count(event.usage.output_tokens);
 				}
 				if (event.type === "error") tail = (tail + " " + String(event.message)).slice(-8000);
 			} catch {
@@ -113,7 +120,11 @@ export async function runCodexController(
 			proc.once("close", (code) =>
 				code === 0
 					? resolve()
-					: reject(new Error("Codex 主控调用失败：" + redactDiagnostic(tail, env).slice(-1000))),
+					: reject(new Error(subscription
+						? /usage.?limit|quota|rate.?limit|out of credits|429|exceeded your/i.test(tail)
+							? "ChatGPT 订阅额度不足或已限流。请查看订阅用量，稍后再试。未切换至 API。"
+							: "ChatGPT 订阅请求失败。请检查 Codex 登录、网络和所选模型，未切换至 API。"
+						: "Codex 主控调用失败：" + redactDiagnostic(tail, env).slice(-1000))),
 			);
 		});
 		proc.stdin.on("error", () => {}); // An early CLI exit is reported with its native diagnostic.
@@ -123,6 +134,7 @@ export async function runCodexController(
 		} finally {
 			deadline.removeEventListener("abort", abort);
 			lines.close();
+			if (record && (input || generated)) await record({ input: input - cached, cacheRead: cached, output: generated, cacheWrite: 0, cost: 0 });
 		}
 		deadline.throwIfAborted();
 		return { reply: JSON.parse(await readFile(output, "utf8")), input, cached, generated };

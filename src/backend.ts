@@ -1,8 +1,12 @@
+import { budgetStop, findModel, loadMeters, meterView, parseBudgets, type MeterEvent, type ModelBudget } from "./model-budget.ts";
+import { catalogRates, priceSubscriptions, subscriptionRates } from "./subscription-pricing.ts";
 import { compareTestRuns } from "./grail-evidence.ts";
 import { MultiScan } from "./multi-scan.ts";
 import { PiModelAdapter } from "./multi-pi-adapter.ts";
 import { probePiRoute } from "./multi-pi-probe.ts";
 import { classifyExternalError } from "./external-errors.ts";
+import { CHATGPT_PROVIDER, subscriptionSettings, type SubscriptionStatus } from "./chatgpt-types.ts";
+import { subscriptionAccount, SubscriptionCache } from "./chatgpt-account.ts";
 import { runCodexController } from "./multi-codex-controller.ts";
 import { CODEX_CONTROLLER } from "./multi-agent.ts";
 import type { Api, Model as PiNativeModel } from "@earendil-works/pi-ai";
@@ -951,6 +955,7 @@ export class DesktopService {
 				environment: async (keysDir) => {
 					const env = {...process.env, ...options.env, ...networkEnvironment(this.store.settings)};
 					env.PI_CODING_AGENT_DIR = this.store.settings.agentDir ?? options.env?.PI_CODING_AGENT_DIR ?? this.defaultAgentDir();
+					await this.attachSubscription(env);
 					env.PI_DESKTOP_CONNECTIONS = JSON.stringify(await this.connectionEnvironment(true, keysDir));
 					return env;
 				},
@@ -1111,10 +1116,61 @@ export class DesktopService {
 		goal.spentUsd += amount;
 	}
 
+	// Evaluate ceilings when receipts arrive or settings change, not on every provider call.
+	private modelStops = new WeakMap<Conversation, Map<string, string>>();
+	private stopsFor(owner: Conversation, changed?: MeterEvent) {
+		const rules = this.store.settings.modelBudgets;
+		if (!rules?.length) return;
+		const cached = this.modelStops.get(owner);
+		if (cached && !changed) return cached;
+		const stops = cached ?? new Map<string, string>();
+		for (const rule of rules) {
+			if (cached && changed && (rule.provider !== changed.provider || rule.id !== changed.id)) continue;
+			const reason = budgetStop(rule, findModel(owner.modelMeters, rule),
+				rule.provider === CHATGPT_PROVIDER ? subscriptionRates(rule.id, [rule]) : undefined);
+			const key = rule.provider + "\0" + rule.id;
+			if (reason) stops.set(key, reason);
+			else stops.delete(key);
+		}
+		this.modelStops.set(owner, stops);
+		return stops;
+	}
+
+	/** Only direct provider receipts are added. A child and its parent share one model limit. */
+	private async modelPermit(id: string, event: MeterEvent): Promise<SpendingStop | undefined> {
+		const owner = this.conversation(this.rootConversationId(id, false));
+		const { provider, id: modelId, usage } = event;
+		if (!usage) {
+			const reason = this.stopsFor(owner)?.get(provider + "\0" + modelId);
+			if (reason) return { customType: "desktop_max_cost", content: reason };
+			if (provider === CHATGPT_PROVIDER) {
+				const account = await this.chatgptStatus();
+				if (account.state !== "ready") return { customType: "desktop_max_cost", content: "未检测到 ChatGPT 登录。请刷新订阅状态，未切换至 API。" };
+				if (account.blocked) return { customType: "desktop_max_cost", content: "ChatGPT 普通订阅额度不可用，已暂停。未切换至 API。" };
+				if (!account.models.some(m => m.id === modelId)) return { customType: "desktop_max_cost", content: "请重新选择订阅模型。" };
+			}
+			return;
+		}
+		// No await between reading and incrementing, even when two workers finish together.
+		let row = findModel(owner.modelMeters, event);
+		if (!row) {
+			row = { provider, id: modelId, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, cost: 0 };
+			(owner.modelMeters ??= []).push(row);
+		}
+		for (const field of ["input", "cacheRead", "cacheWrite", "output", "cost"] as const) row[field] += usage[field];
+		this.stopsFor(owner, event);
+		await this.persist();
+	}
+
 	/** Revalidate the live root and caller immediately before a provider dispatch. Never RPC back into the caller. */
 	private async sessionPermit(runtime: SessionRuntime, check: PermitCheck): Promise<SpendingStop | undefined> {
 		const id = runtime.conversationId;
 		if (this.runtimes.get(id) !== runtime) return cancelledStop;
+		if (check.at === "model" && check.meter) {
+			if (check.meter.usage) return this.modelPermit(id, check.meter);
+			if (check.meter.provider === CHATGPT_PROVIDER) this.subscriptionCache.invalidate();
+			return;
+		}
 		const task = this.store.tasks.find(item => item.conversationId === id);
 		if (check.at === "summary_receipt") {
 			this.chargeGoal(runtime, check.spent, check.entryId);
@@ -1150,6 +1206,7 @@ export class DesktopService {
 			return stop;
 		}
 		if (overSession) return sessionStop;
+		if (check.meter) return this.modelPermit(id, check.meter);
 	}
 
 	/** Review and side workers hold a reservation, not a permanent right to use it. */
@@ -1157,7 +1214,9 @@ export class DesktopService {
 		const priorStages = budget.spent;
 		const cancelled = () => signal.aborted || this.closed || budget.canDispatch?.() === false;
 		return this.toolHost.bindPermit(env, id, async check => {
+			if (check.at === "model" && check.meter?.usage) return this.modelPermit(id, check.meter);
 			if (cancelled()) return cancelledStop;
+			if (check.at === "model") { this.subscriptionCache.invalidate(); return; }
 			if (check.at === "summary_receipt") return sessionStop;
 			// The SDK's usage can arrive before its message_end is processed over stdout.
 			const spent = Math.max(budget.spent, priorStages + check.spent);
@@ -1168,6 +1227,7 @@ export class DesktopService {
 			}
 			if (cancelled()) return cancelledStop;
 			if (budget.max !== Infinity && !canSpend(budget.max, spent, check.anticipated)) return sessionStop;
+			if (check.meter) return this.modelPermit(id, check.meter);
 		});
 	}
 
@@ -2295,6 +2355,7 @@ export class DesktopService {
 		const collect = async (files: string[]) => {
 			const reviews = await readReviewUsage(this.options.dataDir, new Set(this.store.conversations.map(item => item.id)));
 			const report = await this.usage.collect(files, input, [...this.external.usageRecords(), ...reviews.records]);
+			priceSubscriptions(report, this.store.settings?.modelBudgets);
 			const today = localDay(report.generatedAt);
 			const costs = { grail: 0, werewolf: 0, legacy: 0, skipped: reviews.skipped };
 			const auxiliaryCosts: AuxiliaryCosts = { btw: 0, commit: 0 };
@@ -4028,6 +4089,40 @@ export class DesktopService {
 	}
 
 	subscribeExternal(listener: (event: ExternalEvent) => void): () => void { return this.external.subscribe(listener); }
+	private chatgptLogin?: AbortController;
+	private readonly subscriptionCache = new SubscriptionCache();
+
+	async chatgptStatus(login = false, refresh = false): Promise<SubscriptionStatus> {
+		const cached = this.subscriptionCache.peek();
+		if (!login && !refresh && cached) return cached;
+		const codex = (await this.externalExecutors()).find(item => item.id === "codex");
+		if (!codex?.available || !codex.executable) return { state: "missing", models: [] };
+		if (!codex.enabled) return { state: "disabled", models: [] };
+		if (login && this.chatgptLogin) throw new Error("正在等待 ChatGPT 登录，请在浏览器中完成。");
+		const controller = login ? new AbortController() : undefined;
+		if (controller) {
+			this.subscriptionCache.invalidate();
+			this.chatgptLogin = controller;
+		}
+		try {
+			const executable = codex.executable;
+			return await this.subscriptionCache.read(executable,
+				() => subscriptionAccount(executable, this.externalDiscoveryOptions().env, { login, signal: controller?.signal }), refresh);
+		} finally {
+			if (controller) this.chatgptLogin = undefined;
+		}
+	}
+
+	private async attachSubscription(env: NodeJS.ProcessEnv) {
+		delete env.PI_DESKTOP_CHATGPT;
+		const config = this.store.settings.chatgpt;
+		if (!config?.models.length) return;
+		const codex = config.enabled && (await this.externalExecutors()).find(item => item.id === "codex" && item.enabled && item.available);
+		// Keep the provider registered for old sessions, even offline. A missing
+		// login must never resolve to Pi's default API provider on resume.
+		env.PI_DESKTOP_CHATGPT = JSON.stringify({ ...config, executable: codex ? codex.executable : undefined });
+	}
+
 	async externalExecutors(options?: { verifyCompatibility?: boolean }) { return (await this.external.executors(options)).filter(item => item.id !== "pi-model"); }
 	async externalModels(executor: ExternalProvider, owner: string) {
 		const pinned = this.effectiveTier(owner) === "multi" ? this.multiSettingsFor(owner)?.executors?.[executor]?.model : undefined;
@@ -4067,6 +4162,7 @@ export class DesktopService {
 			try {
 				const env: NodeJS.ProcessEnv = {...process.env, ...this.options.env, ...networkEnvironment(this.store.settings),
 					PI_CODING_AGENT_DIR: this.store.settings.agentDir ?? this.options.env?.PI_CODING_AGENT_DIR ?? this.defaultAgentDir()};
+				await this.attachSubscription(env);
 				env.PI_DESKTOP_CONNECTIONS = JSON.stringify(await this.connectionEnvironment(false, join(cwd, "keys")));
 				agent = new AgentProcess({cwd, env, executable:this.options.executable,
 					entry:this.options.entry ?? join(runtimeDir,"dist/bundle/rpc-entry.js"),
@@ -4079,7 +4175,7 @@ export class DesktopService {
 			finally { await agent?.stop(); await rm(cwd,{recursive:true,force:true}); }
 		}
 		const sources = await discoverMultiSources(await this.external.executors({multiInventory:true}), this.external.list(), this.externalDiscoveryOptions());
-		return { controllers: controllers.filter(m => m.provider !== CODEX_CONTROLLER), sources, observations: this.store.settings.multiProfiles?.observations };
+		return { controllers: controllers.filter(m => m.provider !== CODEX_CONTROLLER && m.provider !== CHATGPT_PROVIDER), sources, observations: this.store.settings.multiProfiles?.observations };
 	}
 
 	/** Manual recheck shares a pending automatic request for this exact route. */
@@ -4210,7 +4306,11 @@ export class DesktopService {
 	}
 
 	async configureExternal(input: ExternalExecutorInput) {
+		if (input.id === "codex" && this.store.settings.chatgpt?.enabled &&
+			(input.enabled === false || input.executable !== undefined))
+			throw new Error("请先在模型连接里断开 ChatGPT 订阅，再修改 Codex 执行器。");
 		const executors = await this.external.configure(input);
+		if (input.id === "codex") this.subscriptionCache.invalidate();
 		await this.serialize(async () => {
 			this.invalidateMultiChecks(this.store.settings, input.id);
 			await this.persist();
@@ -5179,6 +5279,8 @@ export class DesktopService {
 	}
 
 	saveSettings(settings: {
+		modelBudgets?: ModelBudget[];
+		chatgptModel?: string | null;
 		permission: PermissionMode;
 		theme: Settings["theme"];
 		sandbox?: boolean;
@@ -5229,6 +5331,27 @@ export class DesktopService {
 				settings: this.store.settings, keys: this.store.keys,
 				headerKeys: this.store.headerKeys, webSearchApiKey: this.store.webSearchApiKey,
 			});
+			if (settings.chatgptModel !== undefined) {
+				if (settings.provider || (settings.chatgptModel !== null && typeof settings.chatgptModel !== "string"))
+					throw new Error("一次只能选择一种模型连接。");
+				this.assertIdle();
+				if (settings.chatgptModel === null) {
+					if (next.settings.chatgpt) next.settings.chatgpt.enabled = false;
+					if (next.settings.defaultModel?.provider === CHATGPT_PROVIDER) next.settings.defaultModel = undefined;
+				} else {
+					const status = await this.chatgptStatus();
+					if (status.state !== "ready" || !status.models.some(m => m.id === settings.chatgptModel))
+						throw new Error("订阅登录或模型列表已变化，请刷新后重试。");
+					if (status.blocked) throw new Error("当前账号暂时无法使用普通订阅额度。");
+					const old = next.settings.chatgpt;
+					// Pi restores historical sessions by model ID. Keep retired IDs resolvable but unusable
+					// so a catalog change cannot cause Pi to select a different, paid default.
+					const retired = [...new Set([...(old?.retired ?? []), ...(old?.models.map(m => m.id) ?? [])])]
+						.filter(id => !status.models.some(m => m.id === id));
+					next.settings.chatgpt = { enabled: true, models: status.models, retired };
+					next.settings.defaultModel = { provider: CHATGPT_PROVIDER, id: settings.chatgptModel };
+				}
+			}
 			next.settings.permission = settings.permission;
 			next.settings.theme = settings.theme;
 			if (settings.sandbox !== undefined) next.settings.sandbox = settings.sandbox;
@@ -5289,6 +5412,14 @@ export class DesktopService {
 			if (settings.autoRoute !== undefined) {
 				if (typeof settings.autoRoute !== "boolean") throw new Error("智能路由开关格式错误。");
 				next.settings.autoRoute = settings.autoRoute;
+			}
+			if (settings.modelBudgets !== undefined) {
+				const budgets = parseBudgets(settings.modelBudgets);
+				for (const policy of budgets) {
+					if (policy.usd && policy.provider === CHATGPT_PROVIDER && !subscriptionRates(policy.id, budgets))
+						throw new Error(policy.id + " 没有同名 API 报价，请先填写单价或仅设置 Token 限额。");
+				}
+				next.settings.modelBudgets = budgets;
 			}
 			if (settings.maxCostUsd !== undefined) {
 				const value = settings.maxCostUsd;
@@ -5470,6 +5601,7 @@ export class DesktopService {
 				fallbackKey(next.settings.modelRouting?.plan) !== fallbackKey(this.store.settings.modelRouting?.plan) ||
 				fallbackKey(next.settings.modelRouting?.review) !== fallbackKey(this.store.settings.modelRouting?.review);
 			const needsRestart =
+				settings.chatgptModel !== undefined ||
 				Boolean(next.settings.sandbox) !== Boolean(this.store.settings.sandbox) ||
 				Boolean(next.settings.sandboxOffline) !== Boolean(this.store.settings.sandboxOffline) ||
 				(next.settings.webSearchEnabled !== false) !== (this.store.settings.webSearchEnabled !== false) ||
@@ -5493,6 +5625,7 @@ export class DesktopService {
 			else if (provider && (JSON.stringify(next.settings.connections[provider]) !== JSON.stringify(this.store.settings.connections[provider]) || next.keys[provider] !== this.store.keys[provider]))
 				this.invalidateMultiChecks(next.settings, "desktop-" + provider);
 			Object.assign(this.store, next);
+			if (settings.modelBudgets !== undefined) this.modelStops = new WeakMap();
 			if (settings.werewolfEnabled === false) this.werewolf.cancelAll();
 			if (settings.grailEnabled === false)
 				for (const run of this.grailRuns.values())
@@ -5515,6 +5648,12 @@ export class DesktopService {
 				if (active) await this.activate(active);
 				const connection = settings.provider && this.store.settings.connections[settings.provider];
 				const runtime = active && this.runtimes.get(active.id);
+				if (settings.chatgptModel && runtime?.agent) {
+					await runtime.agent.request({ type: "set_model", provider: CHATGPT_PROVIDER, modelId: settings.chatgptModel });
+					await this.syncState(runtime);
+					await this.saveSessionLeaf(runtime);
+					await this.persist();
+				}
 				if (settings.provider && settings.useAsDefault !== false && connection?.modelId && this.providerAuthenticated(settings.provider) && runtime?.agent) {
 					await runtime.agent.request({
 						type: "set_model",
@@ -6527,6 +6666,7 @@ export class DesktopService {
 		let revokePermit: (() => void) | undefined;
 		try {
 			revokePermit = await this.bindReviewPermit(env, conversationId, budget, signal);
+			await this.attachSubscription(env);
 			env.PI_DESKTOP_CONNECTIONS = JSON.stringify(await this.connectionEnvironment(false, join(controls, "keys")));
 			env.PI_DESKTOP_POLICY_FILE = join(controls, "permission.json");
 			await this.atomicJson(env.PI_DESKTOP_POLICY_FILE, {
@@ -6606,7 +6746,9 @@ export class DesktopService {
 				const catalogModel = provider && providerModels[provider].find((item) => item.id === model.id);
 				const connection = provider && this.store.settings.connections[provider];
 				const custom = model.provider.startsWith("desktop-") && provider && connection && connectionMode({ ...connection, provider }) === "custom";
-				const freeCatalogModel = !custom && catalogModel && priceFields.every((field) => catalogModel.cost[field] === 0);
+				const freeCatalogModel = (!custom && catalogModel && priceFields.every((field) => catalogModel.cost[field] === 0)) ||
+					(model.provider === CHATGPT_PROVIDER && this.store.settings.chatgpt?.enabled &&
+						this.store.settings.chatgpt.models.some(item => item.id === model.id));
 				if (!activePricing || !priceFields.every((field) => Number.isFinite(activePricing[field]) && activePricing[field] >= 0)
 					|| (!freeCatalogModel && priceFields.every((field) => activePricing[field] === 0)))
 					throw new Error("评审模型缺少可核算的价格，无法执行费用上限。请选择有价格信息的模型。");
@@ -6677,6 +6819,7 @@ export class DesktopService {
 			temporary = await mkdtemp(join(tmpdir(), "pi-auxiliary-"));
 			const env = this.modelWorkerEnvironment("auxiliary", charge.maxBudgetUsd);
 			revokePermit = await this.bindReviewPermit(env, conv.id, charge.budget, signal);
+			await this.attachSubscription(env);
 			env.PI_DESKTOP_CONNECTIONS = JSON.stringify(await this.connectionEnvironment(false, join(temporary, "keys")));
 			signal.throwIfAborted();
 			const runtimeDir = this.options.runtimeDir ?? dirname(dirname(dirname(this.options.entry!)));
@@ -8459,6 +8602,7 @@ export class DesktopService {
 	}
 
 	async close(): Promise<void> {
+		this.chatgptLogin?.abort();
 		this.closed = true;
 		const auxiliary = [...this.auxiliaryRuns.values()];
 		for (const run of auxiliary) run.controller.abort(new Error("桌面服务已关闭，辅助请求已取消。"));
@@ -9282,6 +9426,7 @@ export class DesktopService {
 			const env = this.modelWorkerEnvironment("session");
 			runtime.revokePermit = await this.toolHost.bindPermit(env, conversation.id, check => this.sessionPermit(runtime, check));
 			runtime.keyDir = join(this.options.dataDir, `keys-${conversation.id}-${randomBytes(8).toString("hex")}`);
+			await this.attachSubscription(env);
 			env.PI_DESKTOP_CONNECTIONS = JSON.stringify(await this.connectionEnvironment(true, runtime.keyDir));
 			delete env.PI_DESKTOP_FALLBACK_MODEL;
 			delete env.PI_DESKTOP_ESCALATION_MODEL;
@@ -9473,7 +9618,9 @@ export class DesktopService {
 			runtime.agent = agent;
 			await this.syncState(runtime);
 			const result = await agent.request<{ models: PiNativeModel<Api>[] }>({ type: "get_available_models" });
-			runtime.models = result.models.map(model => ({
+			runtime.models = result.models.filter(m => m.provider !== CHATGPT_PROVIDER ||
+				(this.store.settings.chatgpt?.enabled && this.store.settings.chatgpt.models.some(row => row.id === m.id))).map(model => ({
+				...(model.provider === CHATGPT_PROVIDER && { subscriptionRates: catalogRates(model.id) }),
 				thinkingLevels: getSupportedThinkingLevels(model),
 				...(model.cost ? { cost: { input: model.cost.input, output: model.cost.output } } : {}),
 				id: model.id, name: model.name, provider: model.provider, contextWindow: model.contextWindow, reasoning: model.reasoning,
@@ -10123,6 +10270,8 @@ export class DesktopService {
 			active: conversationId ? annotateConversation(this.conversation(conversationId)) : undefined,
 			state: runtime?.state && runtime.engineStatus === "error"
 				? { ...runtime.state, isStreaming: false, isCompacting: false } : runtime?.state,
+			modelUsage: conversationId ? this.conversation(this.rootConversationId(conversationId, false)).modelMeters?.map(row =>
+				meterView(row, row.provider === CHATGPT_PROVIDER ? subscriptionRates(row.id, this.store.settings.modelBudgets) : undefined)) : undefined,
 			models: runtime ? runtime.models : [],
 			providerPresets,
 			settings: {
@@ -10371,6 +10520,7 @@ function validateStore(input: unknown, promptDir?: string): { state: StoredState
 		})),
 		conversations: value.conversations.map((conversation) => ({
 			...conversation,
+			modelMeters: loadMeters(conversation.modelMeters),
 			permissionMode: permissionModes.has(conversation.permissionMode) ? conversation.permissionMode : undefined,
 			codingTier: conversation.codingTier === "ultracode" || conversation.codingTier === "multi" ? conversation.codingTier : undefined,
 			ultracodeTurns: Array.isArray(conversation.ultracodeTurns)
@@ -10450,6 +10600,8 @@ function validateStore(input: unknown, promptDir?: string): { state: StoredState
 			noProxy: storedText(value.settings.noProxy, 4096),
 			caFile: storedText(value.settings.caFile, 4096, true),
 			allowProxyFakeIp: value.settings.allowProxyFakeIp === true ? true : undefined,
+			modelBudgets: value.settings.modelBudgets === undefined ? undefined : parseBudgets(value.settings.modelBudgets),
+			chatgpt: subscriptionSettings(value.settings.chatgpt),
 			defaultModel: value.settings.defaultModel,
 			connections: value.settings.connections ?? {},
 			agentDir: value.settings.agentDir,

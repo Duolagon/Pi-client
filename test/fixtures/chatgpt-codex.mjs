@@ -1,0 +1,56 @@
+#!/usr/bin/env node
+import { createInterface } from "node:readline";
+import { readFileSync, writeFileSync, appendFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import assert from "node:assert/strict";
+
+const args = process.argv.slice(2);
+const root = dirname(process.argv[1]);
+const account = join(root, "login-mode");
+let mode;
+try { mode = readFileSync(account, "utf8"); } catch { mode = "apiKey"; }
+if (args[0] === "--version") console.log("codex-cli 0.140.0");
+else if (args[0] === "login") {
+	if (!args[1]) writeFileSync(account, "chatgpt");
+	else console.error(mode === "chatgpt" ? "Logged in using ChatGPT" : "Logged in using an API key");
+} else if (args.includes("--help")) {
+	console.log("--ignore-user-config --ignore-rules --ephemeral --output-schema --listen stdio://");
+} else if (args[0] === "app-server") {
+	for await (const line of createInterface({ input: process.stdin })) {
+		const { id, method } = JSON.parse(line);
+		if (id == null) continue;
+		if (method === "account/rateLimits/read") appendFileSync(join(root, "quota-count"), "x");
+		const result = {
+			initialize: {},
+			"account/read": { account: mode === "none" ? null : { type: ["blocked", "retired"].includes(mode) ? "chatgpt" : mode, email: "private@example.invalid" } },
+			"model/list": { data: [
+				{ model: "gpt-fixture", hidden: mode === "retired", isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: "high" }] },
+				{ model: "gpt-hidden", hidden: true }, { id: "bad id" }, { id: "gpt-fixture-2" },
+			] },
+			"account/rateLimits/read": { ordinaryUsageAllowed: mode !== "blocked", rateLimits: { primary: { usedPercent: 24, windowDurationMins: 300, resetsAt: 1900000000 } } },
+		}[method] ?? {};
+		console.log(JSON.stringify({ id, result }));
+	}
+} else if (args[0] === "exec") {
+	appendFileSync(join(root, "exec-count"), "x");
+	assert.equal(mode, "chatgpt");
+	assert.equal(process.env.OPENAI_API_KEY, undefined);
+	assert.equal(process.env.PI_DESKTOP_CONNECTIONS, undefined);
+	for (const arg of ['forced_login_method="chatgpt"', 'model_provider="openai"', "--ephemeral", "read-only", "--ignore-user-config", "shell_tool", "gpt-fixture"])
+		assert.ok(args.includes(arg), arg);
+	let input = "";
+	process.stdin.setEncoding("utf8");
+	for await (const part of process.stdin) input += part;
+	const { messages, tools } = JSON.parse(input.slice(input.indexOf("\n") + 1));
+	const last = messages.at(-1);
+	if (JSON.stringify(last).includes("EXHAUSTED")) {
+		console.error("usage limit private@example.invalid");
+		process.exit(1);
+	}
+	const read = tools.length > 0 && JSON.stringify(last).includes("READ_SEED");
+	writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({
+		text: read ? "" : last.role === "toolResult" && JSON.stringify(last).includes("seed-content") ? "SUB_READ_OK" : "SUB_REPLY_OK",
+		calls: read ? [{ name: "read", arguments: JSON.stringify({ path: "seed.txt" }) }] : [],
+	}));
+	console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 40, cached_input_tokens: 10, output_tokens: 5 } }));
+} else process.exit(2);

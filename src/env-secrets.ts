@@ -5,6 +5,7 @@
 // per process — whichever bundle initializes first does the capture.
 const secretNames = new Set([
 	"PI_DESKTOP_CONNECTIONS",
+	"PI_DESKTOP_CHATGPT",
 	"PI_DESKTOP_HOST_URL",
 	"PI_DESKTOP_HOST_TOKEN",
 	"PI_DESKTOP_PERMIT_URL",

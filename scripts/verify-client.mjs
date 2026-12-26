@@ -285,6 +285,63 @@ async function verifyClient() {
 		await idle();
 		checks.push("the packaged Multi controller sends the current request, system and tools through codex exec after a 1,186,247-character history");
 	};
+	if (process.argv.includes("--subscription-smoke")) {
+		const binary = join(root, "subscription-fixture.mjs");
+		await cp(join(repo, "test/fixtures/chatgpt-codex.mjs"), binary);
+		await chmod(binary, 0o700);
+		await page.evaluate(executable => window.pi.externalAgents.configure({ id: "codex", executable, enabled: true }), binary);
+		const button = name => page.getByRole("button", { name, exact: true });
+		await button("设置").click();
+		await button("ChatGPT 订阅").click();
+		await button("登录 ChatGPT").click();
+		await page.getByText("5 小时剩余 76%", { exact: true }).waitFor();
+		assert.equal(await selectControl("订阅模型").innerText(), "gpt-fixture");
+		if (process.env.PI_SUB_SCREENSHOT) await page.getByRole("dialog").screenshot({ path: process.env.PI_SUB_SCREENSHOT, scale: "css" });
+		await button("连接并使用").click();
+		await page.getByRole("dialog").waitFor({ state: "hidden" });
+		assert.equal((await snapshot()).state.model.provider, "desktop-chatgpt");
+		await submit("subscription smoke");
+		await page.getByText("SUB_REPLY_OK", { exact: true }).waitFor();
+		await idle();
+		await page.reload();
+		await button("设置").click();
+		await button("设为默认并使用").waitFor();
+		assert.equal(await readFile(join(root, "quota-count"), "utf8"), "x");
+		await button("刷新状态").click();
+		await until(async () => (await readFile(join(root, "quota-count"), "utf8")) === "xx", "manual quota refresh");
+		await page.getByText("预算与通知", { exact: true }).click();
+		for (const [label, value] of [["模型 Token 上限", "90"], ["模型金额上限", "0.01"],
+			["折算输入单价", "2"], ["折算缓存读取单价", "0.2"], ["折算输出单价", "10"]]) {
+			await page.getByLabel(label, { exact: true }).fill(value);
+		}
+		if (process.env.PI_BUDGET_SCREENSHOT) await page.getByRole("dialog").screenshot({ path: process.env.PI_BUDGET_SCREENSHOT, scale: "css" });
+		await button("保存设置").click();
+		await page.getByRole("dialog").waitFor({ state: "hidden" });
+		const metered = (await snapshot()).modelUsage.find(m => m.provider === "desktop-chatgpt");
+		assert.equal(metered.tokens, 45);
+		assert.equal(metered.cost, 0);
+		assert.equal(metered.equivalent, 0.000112);
+		await page.getByText("折算 $0.000112", { exact: true }).waitFor();
+		await button("设置").click();
+		await button("API Key").click();
+		await selectControl("模型服务商").waitFor();
+		await button("取消").click();
+		const picker = selectControl("选择模型");
+		assert.match(await picker.innerText(), /订阅 · gpt-fixture/);
+		const list = await selectListbox(picker);
+		await list.getByRole("option").filter({ hasText: "gpt-fixture-2" }).click();
+		await until(async () => (await snapshot()).state.model.id === "gpt-fixture-2", "ordinary subscription model switch");
+		await button("设置").click();
+		await button("断开订阅").click();
+		await page.getByRole("dialog", { name: "断开 ChatGPT 订阅？" }).getByRole("button", { name: "断开订阅" }).click();
+		await page.getByRole("dialog").waitFor({ state: "hidden" });
+		assert.ok(!(await snapshot()).models.some(m => m.provider === "desktop-chatgpt"));
+		assert.equal(await readFile(join(root, "login-mode"), "utf8"), "chatgpt");
+		assert.deepEqual(pageErrors, []);
+		checks.push("ChatGPT login, limits, ordinary turn, persistence, separate API settings, model switch and disconnect without logout");
+		console.log(JSON.stringify({ passed: checks }, null, 2));
+		return;
+	}
 	if (process.argv.includes("--multi-smoke")) {
 		checks.push(...await verifyMultiRoles({ page, repo, root, project }));
 		assert.deepEqual(pageErrors, []);

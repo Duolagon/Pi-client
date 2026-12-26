@@ -389,6 +389,7 @@ function installHandlers() {
 			window.focus();
 		});
 	});
+	handle("pi:chatgpt:status", (login, refresh) => service.chatgptStatus(login === true, refresh === true));
 	handle("pi:multi:catalog", mode => service.multiCatalog(mode === "auto" || mode === "refresh" ? mode : undefined));
 	handle("pi:multi:verify", key => service.verifyMultiResource(String(key)));
 	handle("pi:multi:profile", (action) => service.updateMultiProfile(action as import("./multi-profiles.ts").ProfileAction));

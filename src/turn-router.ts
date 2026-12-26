@@ -1,3 +1,4 @@
+import { CHATGPT_PROVIDER } from "./chatgpt-types.ts";
 import type { ExtensionAPI, ExtensionContext, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import type { ModelRouting, ModelRoutingRole } from "./agent-types.ts";
 import { promptRole, ROUTER_MODEL, ROUTER_PROVIDER } from "./model-routing.ts";
@@ -26,7 +27,7 @@ export function createTurnRouter(pi: ExtensionAPI) {
 			const current = ctx.model;
 			const role = promptRole(prompt);
 			const ref = role && routes[role];
-			if (!current || current.api === "pi-virtual" || !role || !ref || ctx.signal?.aborted ||
+			if (!current || current.provider === CHATGPT_PROVIDER || current.api === "pi-virtual" || !role || !ref || ctx.signal?.aborted ||
 				(current.provider === ref.provider && current.id === ref.id)) return;
 			const model = ctx.modelRegistry.find(ref.provider, ref.id);
 			if (!model || model.api === "pi-virtual" || !ctx.modelRegistry.hasConfiguredAuth(model) ||
