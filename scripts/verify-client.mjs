@@ -601,6 +601,12 @@ async function verifyClient() {
 
 	await submit("审批拒绝验证");
 	await page.getByRole("region", { name: "允许写入文件？", exact: true }).waitFor();
+	await page.waitForFunction(() => {
+		const action = [...document.querySelectorAll(".cc-active-request button")].find(b => b.textContent.trim() === "拒绝");
+		if (!action) return false;
+		const { left, top, width, height } = action.getBoundingClientRect();
+		return action.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+	}, undefined, { timeout: 5000 });
 	await page.getByRole("button", { name: "拒绝", exact: true }).click();
 	await page.getByText("写入已按你的选择取消。", { exact: true }).waitFor();
 	await idle();

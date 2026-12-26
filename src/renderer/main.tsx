@@ -487,7 +487,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		if (hasTranscript && stickToEnd.current && scroll.current) {
 			scroll.current.scrollTop = scroll.current.scrollHeight;
 		}
-	}, [hasTranscript, history, running]);
+	}, [hasTranscript, history, running, app.requests[0]?.id, deferredApproval]);
 	const [activeWerewolfReportId, setActiveWerewolfReportId] = useState<string>();
 	useEffect(() => {
 		setActiveWerewolfReportId(undefined);
