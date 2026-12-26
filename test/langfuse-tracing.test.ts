@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 import { createServer, type IncomingMessage } from "node:http";
 import { resolve } from "node:path";
 import { test } from "node:test";
@@ -33,7 +35,7 @@ async function requestBody(request: IncomingMessage): Promise<string> {
 	return (request.headers["content-encoding"] === "gzip" ? gunzipSync(body) : body).toString("utf8");
 }
 
-async function createEndpoint(failOnRequest?: number) {
+async function createEndpoint(failOnRequest?: number, answer?: (body: string) => string | { name: string; arguments: string }) {
 	const traces: { body: string; authorization?: string; spans: WireSpan[] }[] = [];
 	const modelRequests: string[] = [];
 	const errors: unknown[] = [];
@@ -55,9 +57,11 @@ async function createEndpoint(failOnRequest?: number) {
 					.end(JSON.stringify({ error: { message: errorMarker, type: "authentication_error" } }));
 				return;
 			}
-			const useTool = modelRequests.length === 1;
+			const responsePart = answer?.(body) ?? (modelRequests.length === 1 ?
+				{ name: "read", arguments: JSON.stringify({ path: "seed.txt" }) } : outputMarker);
+			const useTool = typeof responsePart !== "string";
 			const delta = useTool ? { tool_calls: [{ index: 0, id: "call-local-fixture", type: "function",
-				function: { name: "read", arguments: JSON.stringify({ path: "seed.txt" }) } }] } : { content: outputMarker };
+				function: responsePart }] } : { content: responsePart };
 			const id = `local-model-response-${modelRequests.length}`;
 			const chunk = (value: Record<string, unknown>) => response.write(`data: ${JSON.stringify({ id, ...value })}\n\n`);
 			response.writeHead(200, { "content-type": "text/event-stream" });
@@ -155,6 +159,9 @@ test("DesktopService exports related turn, generation, and tool spans with usage
 		const sessionId = saved.active?.id;
 		assert.ok(sessionId);
 		await prompt(service, userMarker);
+		const shape = (await service.snapshot()).recentRequests?.at(-1)?.shape;
+		assert.ok(shape?.core.includes("read"));
+		assert.equal(shape?.tools, JSON.parse(endpoint.modelRequests[0]).tools.length);
 		await prompt(service, `${userMarker} second turn`);
 		await service.close();
 		assert.deepEqual(endpoint.errors, []);
@@ -186,6 +193,8 @@ test("DesktopService exports related turn, generation, and tool spans with usage
 			assert.ok(BigInt(span.endTimeUnixNano) > BigInt(span.startTimeUnixNano));
 		}
 		for (const span of generation) {
+			const shape = JSON.parse(String(attribute(span, "langfuse.observation.metadata.request_shape")));
+			assert.ok(shape.core.includes("read"));
 			assert.equal(attribute(span, "langfuse.observation.type"), "generation");
 			assert.equal(attribute(span, "gen_ai.provider.name"), "desktop-deepseek");
 			assert.equal(attribute(span, "gen_ai.response.model"), "deepseek-flash");
@@ -254,4 +263,100 @@ test("DesktopService sends side question history to the model and exports only t
 		assert.equal(attribute(span, "langfuse.observation.output"), JSON.stringify([{ role: "assistant", content: outputMarker }]));
 		assert.ok(!JSON.stringify(span).includes(userMarker));
 	}
+});
+
+test("automatic Werewolf plans are billed exactly once and linked to the originating RPC turn", { timeout: 30_000 }, async t => {
+	const fixture = await createCoreFixture();
+	t.after(fixture.cleanup);
+	const env = { ...fixture.env, HOME: fixture.root, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+	takeLangfuseEnvironment(env);
+	const git = (...args: string[]) => execFileSync("git", args, { cwd: fixture.project, env });
+	git("init", "-q");
+	git("add", "seed.txt");
+	git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture");
+	const planner = "你是独立的编码验收工程师";
+	const endpoint = await createEndpoint(undefined, body => body.includes(planner) ? '{"claims":[]}' :
+		body.includes("第二次") ? "我已经完成了修改，测试全部通过。" : "本次会话未提供工具，未修改任何文件，未运行测试。");
+	t.after(endpoint.close);
+	const tracing = createPiTracing({ LANGFUSE_PUBLIC_KEY: publicKey, LANGFUSE_SECRET_KEY: secretKey,
+		LANGFUSE_BASE_URL: endpoint.baseUrl, LANGFUSE_CAPTURE_CONTENT: "1" }, () => assert.fail("test tracing"));
+	assert.ok(tracing);
+	const service = new DesktopService({
+		dataDir: fixture.dataDir, executable: process.execPath, entry: fixture.entry,
+		permissionExtension: resolve(import.meta.dirname, "../src/permission-extension.ts"), env, initialProject: fixture.project,
+		providerBaseUrls: { deepseek: endpoint.baseUrl }, tracing,
+		encrypt: v => Buffer.from(v).toString("base64"), decrypt: v => Buffer.from(v, "base64").toString(),
+	});
+	try {
+		const id = (await service.initialize()).active!.id;
+		await service.setProjectTrust({ project: fixture.project, decision: "trusted" });
+		await service.saveSettings({ permission: "ask", theme: "light", provider: "deepseek", apiKey: modelKey, werewolfEnabled: true });
+		await service.setWerewolfEnabled(id, true);
+		await prompt(service, "请用 read 读取 seed.txt");
+		await prompt(service, "第二次：请用 edit 修改 seed.txt");
+		let state = await service.werewolfState(id);
+		for (let i = 0; i < 150 && !state.reviews.some(r => r.status !== "pending"); i++) {
+			await delay(70);
+			state = await service.werewolfState(id);
+		}
+		assert.equal(state.reviews.length, 1);
+		const [review] = state.reviews;
+		assert.equal(review.usage?.messages, 1, review.error);
+		assert.equal(endpoint.modelRequests.length, 3);
+		await service.close();
+		const spans = endpoint.traces.flatMap(t => t.spans);
+		const roots = spans.filter(r => r.name === "pi.agent-turn");
+		assert.equal(roots.length, 2);
+		assert.ok(roots.every(r => attribute(r, "pi.outcome") === "not_executed"));
+		const judge = spans.filter(s => s.name === "pi.werewolf");
+		assert.equal(judge.length, 1);
+		const origin = roots.find(r => String(attribute(r, "langfuse.observation.input")).includes("第二次"));
+		assert.ok(origin);
+		assert.equal(attribute(judge[0], "langfuse.observation.metadata.origin_trace_id"), origin.traceId);
+		const calls = spans.filter(s => s.parentSpanId === judge[0].spanId && s.name === "pi.model-call");
+		assert.equal(calls.length, 1);
+		assert.equal(Number(attribute(calls[0], "gen_ai.usage.cost")), review.costUsd);
+		assert.ok(!JSON.stringify(spans).includes(planner));
+	} finally { await service.close(); }
+});
+
+test("RPC refusal separates approval wait from tool time without reporting an execution failure", { timeout: 25_000 }, async t => {
+	const fixture = await createCoreFixture();
+	t.after(fixture.cleanup);
+	let attempt = 0;
+	const endpoint = await createEndpoint(undefined, () => attempt++ ? "写入被拒绝。" :
+		{ name: "write", arguments: JSON.stringify({ path: "denied.txt", content: "no-write" }) });
+	t.after(endpoint.close);
+	const tracing = createPiTracing({ LANGFUSE_PUBLIC_KEY: publicKey, LANGFUSE_SECRET_KEY: secretKey,
+		LANGFUSE_BASE_URL: endpoint.baseUrl }, () => assert.fail("test tracing"));
+	assert.ok(tracing);
+	const env = { ...fixture.env, HOME: fixture.root };
+	takeLangfuseEnvironment(env);
+	const service = new DesktopService({
+		dataDir: fixture.dataDir, executable: process.execPath, entry: fixture.entry,
+		permissionExtension: resolve(import.meta.dirname, "../src/permission-extension.ts"), env, initialProject: fixture.project,
+		providerBaseUrls: { deepseek: endpoint.baseUrl }, tracing,
+		encrypt: v => Buffer.from(v).toString("base64"), decrypt: v => Buffer.from(v, "base64").toString(),
+	});
+	try {
+		await service.initialize();
+		await service.saveSettings({ permission: "ask", theme: "light", provider: "deepseek", apiKey: modelKey });
+		let reply: Promise<void> | undefined;
+		service.subscribe(({ event }) => {
+			if (event.type === "extension_ui_request" && event.method === "confirm")
+				reply = delay(80).then(() => service.respond({ type: "extension_ui_response", id: event.id, confirmed: false }));
+		});
+		await prompt(service, "请用 write 写入 denied.txt");
+		assert.ok(reply);
+		await reply;
+		await service.close();
+		const spans = endpoint.traces.flatMap(t => t.spans);
+		const tool = spans.find(s => s.name === "pi.tool.write")!;
+		assert.equal(attribute(tool, "pi.approval"), "denied");
+		assert.ok(Number(attribute(tool, "pi.approval_wait_ms")) >= 60);
+		assert.ok(Number(attribute(tool, "pi.non_approval_ms")) >= 0);
+		assert.equal(attribute(tool, "pi.outcome"), "aborted");
+		assert.ok(spans.some(s => attribute(s, "langfuse.observation.metadata.execution") === "approval_declined"));
+		assert.equal(attempt, 2);
+	} finally { await service.close(); }
 });

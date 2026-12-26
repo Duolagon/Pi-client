@@ -26,6 +26,7 @@ import type { WerewolfReview } from "../werewolf-types.ts";
 import { WerewolfBadge, WerewolfBrief, WerewolfCalloutStrip, WerewolfReportDialog, type DisputeWerewolfClaim, type JumpToWerewolf, type ReplayWerewolfClaim } from "./WerewolfReport.tsx";
 import { replyAnchors, werewolfReviewForReply } from "./werewolf-view.ts";
 import { OmenGlyph } from "./GrailIcons.tsx";
+import { expectsToolUse } from "../execution-status.ts";
 import { isDesktopWorkspaceContext } from "../file-references.ts";
 import { toolOutputReference } from "../tool-output-types.ts";
 import { ArchivedToolOutput } from "./ArchivedToolOutput.tsx";
@@ -783,6 +784,9 @@ export function TranscriptView({
 				}
 				const verdict: QualityVerdict | null = isStreaming || firstIndex < 0 || last.stopReason === "toolUse"
 					? null : scoreTurn(state.messages.slice(firstIndex, end), verificationEvidence);
+				const request = state.messages[firstIndex - 1];
+				const missingExecution = !isStreaming && last.stopReason === "stop" && request?.role === "user" &&
+					!unit.messages.some(m => m.content.some(part => part.type === "toolCall")) && expectsToolUse(promptText(request));
 				const turnText = unit.messages
 					.flatMap((m) => m.content)
 					.filter((b): b is Extract<typeof b, { type: "text" }> => b.type === "text")
@@ -822,6 +826,17 @@ export function TranscriptView({
 							),
 							isLatestTurn,
 							expand,
+						)}
+						{missingExecution && (
+							<div className="cc-output-limit" role="status">
+								<div><CircleAlert size={16} aria-hidden="true" />本轮未调用工具，没有本地执行记录。</div>
+								{index === allUnits.length - 1 && onContinueDraft && (
+									<button type="button" className="cc-mini-btn" title="仅填入草稿，发送后可能产生费用"
+										onClick={() => onContinueDraft("请重新核对当前可用工具，按上一条请求执行。遵守原有范围和审批要求，报告实际结果或具体阻碍。")}>
+										填入重试请求
+									</button>
+								)}
+							</div>
 						)}
 						{errorMessage && !aborted && (
 							<div className="cl-msg-error" role="alert">

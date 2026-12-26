@@ -5,6 +5,8 @@ import { LangfuseSpanProcessor } from "@langfuse/otel";
 import type { AssistantMessage, UserMessage } from "@earendil-works/pi-ai";
 import { redactLogText } from "./desktop-log.ts";
 import { langfuseTransportAllowed } from "./langfuse-local-config.ts";
+import { expectsToolUse } from "./execution-status.ts";
+import { parseRequestShape, REQUEST_SHAPE_KEY, type RequestShape } from "./request-shape.ts";
 import { visiblePromptText } from "./file-references.ts";
 import type { DesktopEvent } from "./shared.ts";
 
@@ -36,12 +38,13 @@ function identifier(value: unknown): string {
 }
 
 type Outcome = "success" | "error" | "aborted";
-type Source = "agent" | "btw" | "grail" | "setup";
+type Source = "agent" | "btw" | "grail" | "werewolf" | "setup";
 type Generation = { span: Span; firstOutput?: number };
 type MessageText = { role: "user" | "assistant" | "tool"; content: string; tool_call_id?: string;
 	tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[] };
 type ConversationText = { context: MessageText[]; firstUser?: MessageText; latestUser?: MessageText; latestReply?: MessageText };
-type Run = { root: Span; attributes: Attributes; source: Source; generation?: Generation; tools: Map<string, Span>; text?: ConversationText };
+type Tool = { span: Span; name: string; started: number; approval?: { id: string; since: number; wait?: number; decision?: "approved" | "denied" | "cancelled" } };
+type Run = { expected?: boolean; calls: number; denied: number; failed: number; root: Span; attributes: Attributes; source: Source; generation?: Generation; tools: Map<string, Tool>; text?: ConversationText };
 
 function traceText(text: string): string {
 	const redacted = redactLogText(visiblePromptText(text)).replace(
@@ -98,6 +101,18 @@ export class PiTracing {
 				}
 				break;
 			}
+			case "extension_ui_request": {
+				if (event.method === "setStatus" && event.statusKey === REQUEST_SHAPE_KEY)
+					this.requestShape(id, parseRequestShape(event.statusText));
+				if (event.method === "confirm") {
+					const name = /^允许执行\s+([^\s？?（]+)/.exec(event.title)?.[1];
+					const tools = this.runs.get(id)?.tools;
+					// Pi prepares each call immediately after its start event, even in a parallel batch.
+					const tool = tools && [...tools.values()].findLast(t => t.name === name && !t.approval);
+					if (tool) tool.approval = { id: event.id, since: performance.now() };
+				}
+				break;
+			}
 			case "tool_execution_start": this.startTool(id, event.toolCallId, event.toolName); break;
 			case "tool_execution_end": this.finishTool(id, event.toolCallId, event.isError); break;
 			case "agent_settled": this.finishRun(id, event.aborted ? "aborted" : failed ? "error" : "success"); break;
@@ -121,10 +136,34 @@ export class PiTracing {
 		const root = this.tracer.startSpan(name, {
 			attributes: { ...attributes, "langfuse.observation.type": "agent" },
 		}, parent ? trace.setSpan(ROOT_CONTEXT, parent.root) : ROOT_CONTEXT);
-		const run: Run = { root, attributes, source, tools: new Map(), text: captureText ? { context: [] } : undefined };
+		const run: Run = { calls: 0, denied: 0, failed: 0, root, attributes, source, tools: new Map(), text: captureText ? { context: [] } : undefined };
 		this.runs.set(id, run);
 		if (source === "btw" && sideQuestion) this.captureUserMessage(run, sideQuestion);
 		return root.spanContext().traceId;
+	}
+
+	traceId(id: string): string | undefined {
+		return this.runs.get(id)?.root.spanContext().traceId;
+	}
+
+	linkReview(id: string, origin?: string): void {
+		if (origin && /^[a-f0-9]{32}$/.test(origin))
+			this.runs.get(id)?.root.setAttribute("langfuse.observation.metadata.origin_trace_id", origin);
+	}
+
+	requestShape(id: string, shape?: RequestShape): void {
+		const generation = this.runs.get(id)?.generation;
+		if (generation && shape) generation.span.setAttribute("langfuse.observation.metadata.request_shape", JSON.stringify(shape));
+	}
+
+	approvalResponse(id: string, requestId: string, decision: "approved" | "denied" | "cancelled"): void {
+		const run = this.runs.get(id);
+		if (!run) return;
+		for (const { approval } of run.tools.values()) {
+			if (!approval || approval.id !== requestId || approval.decision) continue;
+			approval.wait = Math.max(0, Math.round(performance.now() - approval.since));
+			approval.decision = decision;
+		}
 	}
 
 	startGeneration(id: string): void {
@@ -184,24 +223,33 @@ export class PiTracing {
 	startTool(id: string, callId: string, name: string): void {
 		const run = this.runs.get(id);
 		if (!run || run.tools.has(callId)) return;
+		run.calls++;
 		// The child execution supplies its own agent observation.
 		if (name === "Agent" || name === "AgentTeams") return;
 		const span = this.child(run, `pi.tool.${identifier(name)}`, "tool");
 		if (run.text) span.setAttribute("langfuse.observation.input", JSON.stringify({ tool: identifier(name) }));
-		run.tools.set(callId, span);
+		run.tools.set(callId, { span, name, started: performance.now() });
 	}
 
 	finishTool(id: string, callId: string, isError: boolean): void {
 		const run = this.runs.get(id);
-		const span = run?.tools.get(callId);
-		if (run?.text) {
-			const content = isError ? "error" : "success";
+		const tool = run?.tools.get(callId);
+		if (!run || !tool) return;
+		const { span, approval } = tool;
+		const refused = isError && (approval?.decision === "denied" || approval?.decision === "cancelled");
+		const content = refused ? approval.decision! : isError ? "error" : "success";
+		if (refused) run.denied++;
+		else if (isError) run.failed++;
+		if (approval?.wait !== undefined) span.setAttributes({
+			"pi.approval": approval.decision!, "pi.approval_wait_ms": approval.wait,
+			"pi.non_approval_ms": Math.max(0, Math.round(performance.now() - tool.started) - approval.wait),
+		});
+		if (run.text) {
 			appendContext(run.text, { role: "tool", content, tool_call_id: this.toolId(callId) });
-			span?.setAttribute("langfuse.observation.output", JSON.stringify({ status: content }));
+			span.setAttribute("langfuse.observation.output", JSON.stringify({ status: content }));
 		}
-		if (!span || !run) return;
 		run.tools.delete(callId);
-		end(span, isError ? "error" : "success");
+		end(span, refused ? "aborted" : isError ? "error" : "success");
 	}
 
 	finishRun(id: string, outcome: Outcome): void {
@@ -210,13 +258,29 @@ export class PiTracing {
 		this.runs.delete(id);
 		if (run.text?.latestReply) run.root.setAttribute("langfuse.observation.output", JSON.stringify([run.text.latestReply]));
 		if (run.generation) end(run.generation.span, outcome === "success" ? "aborted" : outcome);
-		for (const span of run.tools.values()) end(span, outcome === "success" ? "aborted" : outcome);
+		for (const { span } of run.tools.values()) end(span, outcome === "success" ? "aborted" : outcome);
+		if (run.source === "agent") {
+			const missing = outcome === "success" && run.expected && !run.calls;
+			const execution = outcome !== "success" ? outcome : missing ? "not_executed" :
+				run.denied ? "approval_declined" : run.failed ? "tool_errors" : run.calls ? "tools_used" : "reply_only";
+			run.root.setAttributes({ "langfuse.observation.metadata.execution": execution, "pi.tool_calls": run.calls,
+				"pi.tool_errors": run.failed, "pi.approvals_declined": run.denied });
+			if (missing) {
+				run.root.setAttribute("langfuse.observation.level", "WARNING");
+				run.root.setAttribute("pi.outcome", "not_executed");
+				run.root.end();
+				return;
+			}
+		}
 		end(run.root, outcome);
 	}
 
 	private captureUserMessage(run: Run, content: UserMessage["content"]): void {
+		const visible = typeof content === "string" ? visiblePromptText(content) :
+			content.flatMap(part => part.type === "text" ? [visiblePromptText(part.text)] : []).join("\n");
+		if (run.source === "agent") run.expected ||= expectsToolUse(visible);
 		if (!run.text) return;
-		const message: MessageText = { role: "user", content: visibleMessageText(content) };
+		const message: MessageText = { role: "user", content: traceText(visible) };
 		if (!message.content) return;
 		run.text.firstUser ??= message;
 		run.text.latestUser = message;

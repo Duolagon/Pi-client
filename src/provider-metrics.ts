@@ -1,3 +1,4 @@
+import { REQUEST_SHAPE_KEY, summarizeRequest, type RequestShape } from "./request-shape.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 /** Sent only over RPC's status channel. Never put requests, URLs or headers in session history. */
@@ -6,6 +7,7 @@ const MAX_STATUSES = 8;
 const outcomes = ["stop", "length", "toolUse", "aborted", "error", "pending", "deferred"] as const;
 
 export interface ProviderMetrics {
+	shape?: RequestShape;
 	elapsedMs: number;
 	firstDeltaMs?: number;
 	responseCount: number;
@@ -56,9 +58,11 @@ export function registerProviderMetrics(pi: ExtensionAPI) {
 		turnStart = performance.now();
 		run = undefined;
 	});
-	pi.on("before_provider_request", (_, ctx) => {
+	pi.on("before_provider_request", ({ payload }, ctx) => {
 		if (ctx.signal?.aborted) return;
 		run ??= { start: performance.now(), responseCount: 0, statuses: [] };
+		const shape = summarizeRequest(payload);
+		if (shape) ctx.ui.setStatus(REQUEST_SHAPE_KEY, JSON.stringify(shape));
 	});
 	pi.on("after_provider_response", ({ status }) => {
 		// Custom providers may only expose onResponse. Include turn preparation in that case.

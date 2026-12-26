@@ -202,3 +202,36 @@ test("Langfuse excludes Grail review context and limits side question traces to 
 	}
 	for (const hidden of [...hiddenGrailData, hiddenHistory, hiddenFailedReply]) assert.ok(!body.includes(hidden), `Unexpected trace content: ${hidden}`);
 });
+
+test("missing tool execution, approval refusal and private reviewer runs are distinct", async () => {
+	const { spans, body } = await collectRun(undefined, tracing => {
+		tracing.startRun("main", "one");
+		const origin = tracing.traceId("main");
+		tracing.observe("main", { type: "message_end", message: { role: "user", timestamp: 1,
+			content: "E27：请用 read 读取 invoice.mjs 和 invoice.test.mjs。" } }, "one");
+		tracing.finishGeneration("main", assistantMessage([{ type: "text", text: "本次会话未提供工具" }], "stop"));
+		tracing.finishRun("main", "success");
+		tracing.startRun("judge", "one", undefined, "werewolf");
+		tracing.linkReview("judge", origin);
+		tracing.startGeneration("judge");
+		tracing.finishGeneration("judge", assistantMessage([{ type: "text", text: "private-planner-output" }], "stop"));
+		tracing.finishRun("judge", "success");
+		tracing.startRun("deny", "one");
+		tracing.startTool("deny", "c", "write");
+		tracing.observe("deny", { type: "extension_ui_request", id: "req", method: "confirm",
+			title: "允许执行 write？", message: "private-approval" }, "one");
+		tracing.approvalResponse("deny", "req", "denied");
+		tracing.finishTool("deny", "c", true);
+		tracing.finishRun("deny", "success");
+	});
+	const wolf = spans.find(s => s.name === "pi.werewolf")!;
+	assert.equal(attribute(wolf, "langfuse.observation.metadata.content_scope"), "metadata_only");
+	assert.match(attribute(wolf, "langfuse.observation.metadata.origin_trace_id")!, /^[0-9a-f]{32}$/);
+	assert.equal(spans.filter(s => s.parentSpanId === wolf.spanId && s.name === "pi.model-call").length, 1);
+	const write = spans.find(s => s.name === "pi.tool.write")!;
+	assert.equal(attribute(write, "pi.approval"), "denied");
+	assert.equal(attribute(write, "pi.outcome"), "aborted");
+	assert.ok(spans.some(s => attribute(s, "pi.outcome") === "not_executed"));
+	assert.ok(spans.some(s => attribute(s, "langfuse.observation.metadata.execution") === "approval_declined"));
+	assert.doesNotMatch(body, /invoice.mjs|private-planner-output|private-approval/);
+});

@@ -127,7 +127,10 @@ export function summarizeTurn<T extends TurnMessage>(
 	const result = {
 		input: 0, output: 0, cached: 0, cost: 0, calls: 0,
 		aborted: last?.stopReason === "aborted",
-		error: last?.stopReason === "error" ? last.errorMessage : undefined,
+		error: last?.stopReason === "error" ? last.errorMessage?.replace(
+			/The model failed to generate a complete response\. Please retry\.?/gi,
+			"模型未能生成完整回复。请检查本轮已执行的操作，再决定是否重试。",
+		) : undefined,
 	};
 	const add = ({ usage }: Pick<TurnMessage, "usage">) => {
 		if (!usage) return;

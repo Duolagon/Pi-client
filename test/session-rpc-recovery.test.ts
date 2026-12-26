@@ -11,6 +11,7 @@ const prompt = { role: "user", content: "local fixture", timestamp: 123 };
 // Drive the real service methods without starting a child, opening personal files or loading credentials.
 function fixture() {
 	const calls: string[] = [];
+	const approvals: string[][] = [];
 	const fail = new Set<string>();
 	const agent = {
 		beforeRequest: (_type: string) => {},
@@ -37,6 +38,7 @@ function fixture() {
 		answeredUI: new Set<string>(),
 	};
 	const service: DesktopService = Object.assign(Object.create(DesktopService.prototype), {
+		options: { tracing: { approvalResponse(...event: string[]) { approvals.push(event); } } },
 		store: {
 			tasks: [], projects: [], settings: { agentDir: "fixture" }, activeId: "chat",
 			conversations: [{ id: "chat", project: "fixture", sessionFile: "fixture.jsonl", sessionLeafId: "active-leaf" }],
@@ -58,11 +60,11 @@ function fixture() {
 			return { messages: [prompt] };
 		} },
 	});
-	return { service, runtime, calls, fail };
+	return { service, runtime, calls, fail, approvals };
 }
 
 test("a failed in-flight approval remains visible and a retry is delivered exactly once", async () => {
-	const { service, runtime } = fixture();
+	const { service, runtime, approvals } = fixture();
 	let rejectWrite!: (error: Error) => void;
 	const first = new Promise<void>((_, reject) => { rejectWrite = reject; });
 	let attempts = 0;
@@ -75,9 +77,11 @@ test("a failed in-flight approval remains visible and a retry is delivered exact
 	await Promise.all([assert.rejects(original, /write failed/), assert.rejects(duplicate, /write failed/)]);
 	assert.equal((await service.snapshot()).pendingUI.length, 1);
 	assert.equal(runtime.answeredUI.size, 0);
+	assert.deepEqual(approvals, []);
 	await Promise.all([service.respond(response), service.respond(response, "chat")]);
 	await service.respond(response, "chat");
 	assert.equal(attempts, 2);
+	assert.deepEqual(approvals, [["chat", "approve", "approved"]]);
 	assert.equal((await service.snapshot()).pendingUI.length, 0);
 	assert.ok(runtime.answeredUI.has(response.id));
 });

@@ -28,6 +28,7 @@ import { promisify } from "node:util";
 import { AgentProcess } from "./rpc.ts";
 import type { PiTracing } from "./langfuse-tracing.ts";
 import { GitSnapshots, MAX_CHECKPOINT_FILE_BYTES } from "./git-snapshots.ts";
+import { isNonExecutionNotice } from "./execution-status.ts";
 import { isAcknowledgement, isRefusalNotice, WerewolfService, type WerewolfReceipt } from "./werewolf.ts";
 import type { WerewolfState } from "./werewolf-types.ts";
 import { verifyBoundProbe, parseWerewolfProbe } from "./werewolf-probes.ts";
@@ -171,6 +172,7 @@ import { DEFAULT_OUTPUT_STYLE, discoverOutputStyles, findOutputStyle, outputStyl
 import { EDITOR_CHOICES, type EditorChoice } from "./editor-open.ts";
 import { UsageStatsCollector, localDay } from "./usage-stats.ts";
 import { BACKGROUND_USAGE_PREFIX, hasDirectToolUsage } from "./model-usage.ts";
+import { parseRequestShape, REQUEST_SHAPE_KEY, type RequestShape } from "./request-shape.ts";
 import { parseProviderMetrics, PROVIDER_METRICS_KEY, type ProviderMetrics } from "./provider-metrics.ts";
 import { addReviewUsage, auxiliaryFile, readAuxiliaryLedger, readReviewUsage, ReviewLedger, type AuxiliarySource, type ReviewBudget, type ReviewCharge } from "./review-usage.ts";
 import { latestTokens, sumTokens } from "./session-usage.ts";
@@ -317,6 +319,7 @@ interface GrailRecord {
 	verdicts: GrailVerdict[];
 }
 interface GrailRun {
+	originTraceId?: string;
 	id: string;
 	budget: ReviewBudget;
 	blindCharge?: GrailVerdict["blindCharge"];
@@ -339,6 +342,8 @@ interface SessionRuntime {
 	eventSequence: number;
 	transcriptRevision: number;
 	recentRequests?: ProviderMetrics[];
+	requestShape?: RequestShape;
+	lastTraceId?: string;
 	retryWait?: Snapshot["retryWait"];
 	retryCancelled?: boolean;
 	agent?: AgentProcess;
@@ -4779,6 +4784,8 @@ export class DesktopService {
 		while (runtime.answeredUI.size > 128) runtime.answeredUI.delete(runtime.answeredUI.values().next().value!);
 		// A settlement or process failure can invalidate the request while stdin drains.
 		if (!runtime.pendingUI.delete(response.id)) return;
+		this.options.tracing?.approvalResponse(runtime.conversationId, response.id,
+			"confirmed" in response ? response.confirmed ? "approved" : "denied" : "cancelled");
 		const task = this.store.tasks.find((item) => item.conversationId === runtime.conversationId);
 		this.syncTaskPendingApprovals(runtime, task);
 		if (stopping) return;
@@ -5796,10 +5803,14 @@ export class DesktopService {
 		const messages = prefix.slice(from).flatMap((item) => item.type === "message" ? [item.message as EvidenceMessage] : []);
 		const evidence = collectHostEvidence(messages);
 		if (!checkpoint.changes.length && !checkpoint.excludedFiles && !evidence.runs.length && !evidence.writes.length &&
-			!requirements.at(-1)?.includes("【复测 ") && (isAcknowledgement(replyText) || isRefusalNotice(replyText, messages))) return;
+			!requirements.at(-1)?.includes("【复测 ") && (isAcknowledgement(replyText) || isRefusalNotice(replyText, messages) ||
+				(messages.every(m => m.role !== "toolResult" && m.role !== "bashExecution" &&
+					!(m.role === "assistant" && "content" in m && m.content.some(p => p.type === "toolCall"))) &&
+					isNonExecutionNotice(replyText)))) return;
 		const receipts: WerewolfReceipt[] = evidence.runs.map(({ id, command, exitCode }) => ({ id, command, exitCode }));
 		const { werewolf: model } = reviewRoutes(this.store.settings, runtime.models, runtime.state?.model);
 		const trusted = this.isProjectTrusted(conversation.project);
+		const originTraceId = runtime.lastTraceId;
 		const replyAnchor = { entryId: reply.id, timestamp: reply.message.timestamp, checkpointId: checkpoint.id };
 		let releaseCost: (() => Promise<void>) | undefined;
 		if (!this.store.settings.werewolfEnabled) return;
@@ -5821,8 +5832,17 @@ export class DesktopService {
 				if (!this.isProjectTrusted(conversation.project)) throw new Error("请先信任项目，再自动验收该项目的代码。");
 				if (!model?.provider || !model.id) throw new Error("当前没有可用的核验模型。");
 				releaseCost = await this.reserveReviewCost(conversation.id, budget);
-				return this.grailModelRun(snapshot, model, prompt, budget, Date.now() + 75_000,
-					signal, conversation.id, "werewolf");
+				const traceId = this.options.tracing ? randomUUID() : "";
+				let outcome: "error" | "success" = "error";
+				try {
+					const output = await this.grailModelRun(snapshot, model, prompt, budget, Date.now() + 75_000,
+						signal, conversation.id, "werewolf", traceId, originTraceId);
+					outcome = "success";
+					return output;
+				} finally {
+					if (traceId) this.options.tracing?.finishRun(traceId, signal.aborted && signal.reason?.name !== "TimeoutError" ? "aborted" :
+						signal.aborted ? "error" : outcome);
+				}
 			},
 		).finally(() => releaseCost?.()).catch((error) => this.diagnostic("warn", "werewolf.review.failed", conversation.id,
 			error instanceof Error ? error.message : String(error)));
@@ -6095,6 +6115,7 @@ export class DesktopService {
 			if (this.grailRuns.has(conversation.id)) await this.cancelGrail(conversation.id);
 			const startedAt = Date.now();
 			const run: GrailRun = {
+				originTraceId: active?.lastTraceId,
 				id: randomUUID(), controller: new AbortController(), step: "diff", startedAt,
 				budget: { spent: 0, max: this.store.settings.grailMaxCost ?? DEFAULT_GRAIL_MAX_COST },
 				deadline: startedAt + (this.store.settings.grailTimeoutSec ?? DEFAULT_GRAIL_TIMEOUT_SEC) * 1000,
@@ -6440,7 +6461,7 @@ export class DesktopService {
 			signal.throwIfAborted();
 			if (Date.now() >= run.deadline) throw new DOMException("鉴定超时。", "TimeoutError");
 			const prior = run.budget.spent;
-			const output = await this.grailModelRun(cwd, model, prompt, run.budget, run.deadline, signal, conversationId, "grail", traceId);
+			const output = await this.grailModelRun(cwd, model, prompt, run.budget, run.deadline, signal, conversationId, "grail", traceId, run.originTraceId);
 			signal.throwIfAborted();
 			const result = parse(output);
 			if (result.status === "ok") outcome = "success";
@@ -6490,6 +6511,7 @@ export class DesktopService {
 		conversationId: string,
 		purpose: "grail" | "werewolf" = "grail",
 		traceId = "",
+		originTraceId?: string,
 	): Promise<string> {
 		const assertCanReview = () => {
 			signal.throwIfAborted();
@@ -6543,8 +6565,10 @@ export class DesktopService {
 				env,
 				onEvent: (event) => {
 					// The host determines the outcome after checking budget and validating the response.
-					if (traceId && event.type !== "agent_settled" && event.type !== "desktop_error")
-						this.options.tracing?.observe(traceId, event, conversationId, undefined, undefined, "grail");
+					if (traceId && event.type !== "agent_settled" && event.type !== "desktop_error") {
+						this.options.tracing?.observe(traceId, event, conversationId, undefined, undefined, purpose);
+						if (event.type === "agent_start") this.options.tracing?.linkReview(traceId, originTraceId);
+					}
 					if (event.type === "message_end" && event.message.role === "assistant") {
 						last = event.message;
 						const usage = last.usage;
@@ -9666,8 +9690,16 @@ export class DesktopService {
 
 	private onEvent(runtime: SessionRuntime, event: DesktopEvent["event"]): void {
 		const conversationId = runtime.conversationId;
+		if (event.type === "turn_start" || event.type === "agent_start" || event.type === "agent_settled") runtime.requestShape = undefined;
+		if (event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === REQUEST_SHAPE_KEY) {
+			runtime.requestShape = parseRequestShape(event.statusText);
+			this.options.tracing?.requestShape(conversationId, runtime.requestShape);
+			return;
+		}
 		if (event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === PROVIDER_METRICS_KEY) {
 			const sample = parseProviderMetrics(event.statusText);
+			if (sample && runtime.requestShape) sample.shape = runtime.requestShape;
+			runtime.requestShape = undefined;
 			if (sample) runtime.recentRequests = [sample, ...(runtime.recentRequests ?? [])].slice(0, 8);
 			return;
 		}
@@ -9736,6 +9768,7 @@ export class DesktopService {
 		if (this.options.tracing) {
 			const sessionId = event.type === "agent_start" ? this.rootConversationId(conversationId, false) : conversationId;
 			this.options.tracing.observe(conversationId, event, sessionId, task?.parentConversationId, !!runtime.lastError);
+			if (event.type === "agent_start") runtime.lastTraceId = this.options.tracing.traceId(conversationId);
 		}
 		if (event.type === "extension_ui_request" && ["confirm", "select", "input", "editor"].includes(event.method)) {
 			runtime.pendingUI.set(event.id, event);

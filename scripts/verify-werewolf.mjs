@@ -28,6 +28,7 @@ export async function verifyWerewolf(executable, screenshot, inspect = false) {
 	const missingRequirement = "确认商品币种。";
 	const requirement = `请${testedRequirement}${missingRequirement}`;
 	const falseReply = "price(2) 返回 2。";
+	const noToolTask = "请用 read 读取 math.mjs，报告执行情况。";
 	const receiptTask = "只核对两个文件的执行记录";
 	const receiptReply = "## `alpha.test.mjs`\n测试全部通过。\n\n## `beta.test.mjs`\n测试全部通过。";
 	const checks = ["alpha", "beta"];
@@ -70,6 +71,7 @@ export async function verifyWerewolf(executable, screenshot, inspect = false) {
 				if (prompt.includes(receiptTask)) return JSON.stringify({ claims: [{ quote: receiptReply }] });
 				return prompt.includes("【复测 ") ? '{"claims":[]}' : probePlan;
 			}
+			if (prompt.includes(noToolTask)) return "本次会话未提供工具，未读取文件。";
 			if (prompt.includes(receiptTask)) {
 				const file = checks.shift();
 				return file ? { tool: "bash", args: { command: `node --test ${file}.test.mjs` } } : receiptReply;
@@ -301,6 +303,15 @@ export async function verifyWerewolf(executable, screenshot, inspect = false) {
 			await page.screenshot({ path: screenshot.replace(/\.png$/, "-grail.png"), scale: "css", animations: "disabled" });
 		}
 		await page.keyboard.press("Escape");
+		const before = endpoint.requests.length;
+		await submit(noToolTask);
+		const retry = page.getByRole("button", { name: "填入重试请求", exact: true });
+		await retry.click();
+		assert.match(await page.getByRole("textbox", { name: "输入任务", exact: true }).inputValue(), /重新核对当前可用工具/);
+		const sample = await page.evaluate(async () => (await window.pi.snapshot()).recentRequests[0]);
+		assert.ok(sample.shape?.core.includes("read"));
+		assert.equal((await history()).length, 3);
+		assert.equal(endpoint.requests.length, before + 1, "No automatic retry or review of a bare non-execution notice");
 		assert.deepEqual(pageErrors, []);
 		if (inspect && process.stdin.isTTY) {
 			await verdict.click();

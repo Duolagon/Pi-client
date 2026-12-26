@@ -348,7 +348,7 @@ export function isVerificationBashCommand(command: unknown): boolean {
 }
 
 const CODING_DISCIPLINE_GUIDELINES = [
-	"Inspect target files and relevant call sites (`grep` or `LSP`) before editing; use `LSP` with `operation: \"workspaceOutline\"` to map unfamiliar directories in one step instead of reading many files blindly.",
+	"Inspect target files and relevant call sites (`grep` or `LSP`) before editing; use `LSP` with `operation: \"workspaceOutline\"` to map unfamiliar directories in one step instead of reading many files blindly. Check the actual tool list before reporting tools unavailable. Web search does not replace local tools. For requested actions, use the available authorized tool and report its observed result or denial.",
 	"Make minimal, surgical root-cause changes matching existing conventions; avoid speculative abstractions or unrelated refactors.",
 	"After modifying code, run the narrowest relevant test or typecheck command to verify before concluding, and never mask failures with `.skip`, `.only`, `@ts-ignore`, `as any`, or weakened assertions.",
 ] as const;

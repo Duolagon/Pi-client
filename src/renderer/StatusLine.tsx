@@ -113,6 +113,13 @@ function RequestHistory({ samples }: { samples: ProviderMetrics[] }) {
 									{cached !== undefined && ` · 缓存命中 ${cached.toFixed(1)}%`}</span>
 							) : <span>未收到用量</span>}
 							{sample.estimatedCostUsd !== undefined && <span> · 估算 {sessionDollars(sample.estimatedCostUsd)}</span>}
+							{sample.shape && (
+								<div className="cc-request-status">
+									{sample.shape.messages} 条消息 · {sample.shape.tools} 个工具
+									{sample.shape.core.length > 0 && "（" + sample.shape.core.join("、") + "）"}
+									<br />系统 {sample.shape.systemChars.toLocaleString()} · 消息 {sample.shape.historyChars.toLocaleString()} · 工具定义 {sample.shape.toolChars.toLocaleString()} 字符
+								</div>
+							)}
 							{sample.miss && <aside className="cc-request-miss">
 								约 {sample.miss.tokens.toLocaleString()} 个输入 Token 未复用
 								{sample.miss.extraUsd !== undefined && `，估计多花 ${sessionDollars(sample.miss.extraUsd)}`}
@@ -125,7 +132,7 @@ function RequestHistory({ samples }: { samples: ProviderMetrics[] }) {
 					);
 				})}
 			</ol>
-			<p>仅本次运行的当前对话，最多 8 条。首段含推理或工具参数。部分服务不返回 HTTP 状态。</p>
+			<p>仅本次运行的当前对话，最多 8 条。首段含推理或工具参数。字符数按请求构造时的 JSON 统计，非 Token 数。部分服务不返回 HTTP 状态。</p>
 			{samples.some(s => s.miss) && <p>未复用量按相邻请求的输入规模估算，可能包含提示词变化。费用差额已包含在请求估算中。</p>}
 		</details>
 	);
