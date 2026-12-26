@@ -81,7 +81,8 @@ export class SubscriptionCache {
 			return Promise.resolve(this.current.value);
 		if (this.pending?.executable === executable) return this.pending.task;
 		this.current = undefined;
-		const task = load().then(value => {
+		const task = load().then(result => {
+			const value = { ...result, checkedAt: Date.now() };
 			if (this.pending?.task === task) {
 				const ttl = value.state === "ready" ? 300000 : 15000;
 				this.current = { executable, expires: Date.now() + ttl, value };

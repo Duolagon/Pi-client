@@ -1,0 +1,64 @@
+.cl-composer .pi-sub-strip {
+	display: flex;
+	width: 100%;
+	align-items: center;
+	justify-content: flex-end;
+	flex-wrap: wrap;
+	padding: 6px 8px;
+	margin-bottom: 4px;
+	gap: 5px 14px;
+	color: var(--cl-2);
+	background: transparent;
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+	border: 0;
+	border-radius: 9px;
+	cursor: pointer;
+}
+.pi-sub-strip:hover, .pi-sub-strip:focus-visible { background: var(--cl-soft); }
+.pi-sub-strip .pi-sub-model {
+	display: flex;
+	align-items: center;
+	margin-right: auto;
+	gap: 6px;
+	max-width: 45%;
+	overflow: hidden;
+	white-space: nowrap;
+	font-weight: 600;
+}
+.pi-sub-strip strong, .pi-sub-model svg, .pi-sub-summary > div:nth-child(2) strong { color: var(--cl-clay); }
+.pi-sub-dashboard {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 10px;
+	font-size: 13px;
+	font-variant-numeric: tabular-nums;
+}
+.pi-sub-dashboard small { font-size: 12px; color: var(--cl-2); line-height: 1.55; }
+.pi-sub-quota {
+	display: grid;
+	gap: 9px;
+	padding: 14px 16px;
+	background: var(--cl-soft);
+	border-radius: 12px;
+}
+.pi-sub-quota progress::-webkit-progress-bar { background: var(--cl-line); }
+.pi-sub-summary {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
+	gap: 10px;
+	margin-top: 4px;
+}
+.pi-sub-summary strong { display: block; font-size: 20px; margin-top: 4px; overflow-wrap: anywhere; }
+.pi-sub-scopes { overflow-x: auto; }
+.pi-sub-scopes table { width: 100%; border-collapse: collapse; white-space: nowrap; }
+.pi-sub-scopes :is(td, th) { padding: 8px; text-align: right; border-bottom: 1px solid var(--cl-line-soft); }
+.pi-sub-scopes th:first-child { text-align: left; }
+.pi-sub-scopes thead th { font-weight: 500; color: var(--cl-2); background: var(--cl-soft); }
+.pi-sub-scopes tbody th { font-weight: 500; }
+.pi-sub-scopes tbody tr:nth-child(2) { color: var(--cl-clay); }
+@container conversation (max-width: 600px) {
+	.cl-composer .pi-sub-strip { gap: 4px 8px; justify-content: space-between; padding-inline: 2px; }
+	.pi-sub-strip .pi-sub-model { display: none; }
+	.pi-sub-strip > svg { display: none; }
+}

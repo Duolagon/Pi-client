@@ -1,3 +1,4 @@
+import { useSubscriptionAccount } from "./SubscriptionUsage.tsx";
 import { subscriptionSummary } from "../model-budget.ts";
 import { presentGoals } from "./transcript-presentation.ts";
 import "../prototype/style.css";
@@ -470,6 +471,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		if (event.conversationId === activeConversationId) setLastCosts(event);
 	}), [activeConversationId]);
 	const usage = sessionUsage(snapshot, lastCosts, grail, werewolf);
+	const subscriptionAccount = useSubscriptionAccount(snapshot, usageOpen);
 	const currentTurnData = turnData?.conversationId === activeConversationId ? turnData : undefined;
 	const hasContextEdits = useMemo(() => currentTurnData?.entries.entries.some(entry => entry.type === "context_edit"), [currentTurnData]);
 	const needsAssistantHistory = hasContextEdits || Boolean(werewolfEnabled && werewolf?.reviews.length);
@@ -3339,6 +3341,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 							</div>
 						)}
 						{snapshot.active && <LiveComposer
+							subscriptionAccount={subscriptionAccount}
 							key={snapshot.active.id}
 							snapshot={snapshot}
 							activeProject={project}
@@ -4049,7 +4052,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 					fail={app.fail}
 				/>
 			)}
-			{usageOpen && <UsageStatsDialog close={() => setUsageOpen(false)} />}
+			{usageOpen && <UsageStatsDialog snapshot={snapshot} fees={usage.cost} account={subscriptionAccount} close={() => setUsageOpen(false)} />}
 			{grailEnabled && grailReportVerdict && grail && (
 				<GrailReportDialog
 					verdict={grailReportVerdict}

@@ -146,7 +146,7 @@ export class UsageStatsCollector {
 	 * Aggregates usage of the given session files over the last `days` local days,
 	 * today included. Unreadable or vanished files are skipped.
 	 */
-	async collect(files: string[], options: { days?: number; now?: number } = {}, extraRecords: UsageRecord[] = []): Promise<UsageStatsReport> {
+	async collect(files: string[], options: { days?: number; now?: number; onCalendarRecord?: (record: UsageRecord) => void } = {}, extraRecords: UsageRecord[] = []): Promise<UsageStatsReport> {
 		const days = Math.min(MAX_USAGE_DAYS, Math.max(1, Math.floor(options.days ?? DEFAULT_USAGE_DAYS)));
 		const now = options.now ?? Date.now();
 		const start = new Date(now);
@@ -154,6 +154,9 @@ export class UsageStatsCollector {
 		start.setDate(start.getDate() - (days - 1));
 		const since = localDay(start.getTime());
 		const today = localDay(now);
+		// A calendar month can begin one day before the rolling 30-day view.
+		const earliest = options.onCalendarRecord ? [since, today.slice(0, 8) + "01",
+			localDay(new Date(now).setDate(new Date(now).getDate() - 6))].sort()[0] : since;
 		const unique = [...new Set(files)];
 		this.lastReads = 0;
 		let skipped = 0;
@@ -183,8 +186,10 @@ export class UsageStatsCollector {
 		const totals = emptyBucket();
 		for (const records of [...perFile, extraRecords]) {
 			for (const record of records) {
-				if (record.day < since || record.day > today || seen.has(record.key)) continue;
+				if (record.day < earliest || record.day > today || seen.has(record.key)) continue;
 				seen.add(record.key);
+				options.onCalendarRecord?.(record);
+				if (record.day < since) continue;
 				const day = byDay.get(record.day) ?? emptyBucket();
 				byDay.set(record.day, day);
 				add(day, record);

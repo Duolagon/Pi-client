@@ -1,5 +1,5 @@
 import { budgetStop, findModel, loadMeters, meterView, parseBudgets, type MeterEvent, type ModelBudget } from "./model-budget.ts";
-import { catalogRates, priceSubscriptions, subscriptionRates } from "./subscription-pricing.ts";
+import { calendarUsage, latestTaskUsage, catalogRates, priceSubscriptions, subscriptionRates } from "./subscription-pricing.ts";
 import { compareTestRuns } from "./grail-evidence.ts";
 import { MultiScan } from "./multi-scan.ts";
 import { PiModelAdapter } from "./multi-pi-adapter.ts";
@@ -2354,7 +2354,11 @@ export class DesktopService {
 		const canonicalDir = await realpath(sessionDir).catch(() => undefined);
 		const collect = async (files: string[]) => {
 			const reviews = await readReviewUsage(this.options.dataDir, new Set(this.store.conversations.map(item => item.id)));
-			const report = await this.usage.collect(files, input, [...this.external.usageRecords(), ...reviews.records]);
+			const now = Date.now();
+			const calendar = calendarUsage(now, this.store.settings?.modelBudgets);
+			const report = await this.usage.collect(files, { ...input, now, onCalendarRecord: calendar.add },
+				[...this.external.usageRecords(), ...reviews.records]);
+			report.calendar = calendar.periods;
 			priceSubscriptions(report, this.store.settings?.modelBudgets);
 			const today = localDay(report.generatedAt);
 			const costs = { grail: 0, werewolf: 0, legacy: 0, skipped: reviews.skipped };
@@ -10270,6 +10274,8 @@ export class DesktopService {
 			active: conversationId ? annotateConversation(this.conversation(conversationId)) : undefined,
 			state: runtime?.state && runtime.engineStatus === "error"
 				? { ...runtime.state, isStreaming: false, isCompacting: false } : runtime?.state,
+			subscriptionAccount: this.store.settings.chatgpt?.enabled ? this.subscriptionCache.peek() : undefined,
+			latestTaskUsage: this.store.settings.chatgpt ? latestTaskUsage(messages, this.store.settings.modelBudgets) : undefined,
 			modelUsage: conversationId ? this.conversation(this.rootConversationId(conversationId, false)).modelMeters?.map(row =>
 				meterView(row, row.provider === CHATGPT_PROVIDER ? subscriptionRates(row.id, this.store.settings.modelBudgets) : undefined)) : undefined,
 			models: runtime ? runtime.models : [],

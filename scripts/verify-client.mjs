@@ -294,7 +294,7 @@ async function verifyClient() {
 		await button("设置").click();
 		await button("ChatGPT 订阅").click();
 		await button("登录 ChatGPT").click();
-		await page.getByText("5 小时剩余 76%", { exact: true }).waitFor();
+		await page.getByText("每周剩余 76%", { exact: true }).waitFor();
 		assert.equal(await selectControl("订阅模型").innerText(), "gpt-fixture");
 		if (process.env.PI_SUB_SCREENSHOT) await page.getByRole("dialog").screenshot({ path: process.env.PI_SUB_SCREENSHOT, scale: "css" });
 		await button("连接并使用").click();
@@ -321,7 +321,37 @@ async function verifyClient() {
 		assert.equal(metered.tokens, 45);
 		assert.equal(metered.cost, 0);
 		assert.equal(metered.equivalent, 0.000112);
-		await page.getByText("折算 $0.000112", { exact: true }).waitFor();
+		const strip = button("查看订阅用量");
+		await strip.getByText("API 等值 $0.000112", { exact: true }).waitFor();
+		assert.match(await strip.innerText(), /周额度剩余 76%/);
+		assert.match(await strip.innerText(), /本会话 45 Token/);
+		if (process.env.PI_SUB_STRIP_SCREENSHOT) await page.locator(".cl-composer").screenshot({ path: process.env.PI_SUB_STRIP_SCREENSHOT, scale: "css" });
+		await strip.click();
+		const usageDialog = page.getByRole("dialog", { name: "用量统计" });
+		const scopeTable = usageDialog.getByRole("table", { name: "按范围统计订阅用量" });
+		await scopeTable.getByRole("row").filter({ hasText: "本月" }).getByText("$0.000112", { exact: true }).waitFor();
+		for (const label of ["本次任务", "当前会话", "今天", "本周", "本月"]) {
+			const cells = await scopeTable.getByRole("row").filter({ hasText: label }).getByRole("cell").allTextContents();
+			assert.equal(cells[0], "45", label);
+			assert.equal(cells[1], "$0.000112", label);
+		}
+		assert.equal(await readFile(join(root, "quota-count"), "utf8"), "xx");
+		await usageDialog.getByText("缓存命中率 25.0%", { exact: true }).waitFor();
+		await usageDialog.getByText(/周额度已用 24%/).waitFor();
+		assert.doesNotMatch(await usageDialog.innerText(), /5\s*小时/);
+		if (process.env.PI_SUB_DASH_SCREENSHOT) {
+			await usageDialog.evaluate(el => Promise.all(el.getAnimations({ subtree: true })
+				.filter(a => a.effect?.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => {}))));
+			await usageDialog.screenshot({ path: process.env.PI_SUB_DASH_SCREENSHOT, scale: "css", animations: "disabled" });
+		}
+		await button("刷新额度和用量").click();
+		await until(async () => (await readFile(join(root, "quota-count"), "utf8")) === "xxx", "refresh account limits once from dashboard");
+		await button("全部用量 · 30 天").click();
+		await usageDialog.getByText("按模型", { exact: true }).waitFor();
+		await button("订阅用量").click();
+		await usageDialog.getByRole("button", { name: "关闭", exact: true }).last().click();
+		await usageDialog.waitFor({ state: "hidden" });
+		checks.push("subscription strip and usage dashboard show five scopes, share the quota cache, and expose the 30-day report");
 		await button("设置").click();
 		await button("API Key").click();
 		await selectControl("模型服务商").waitFor();

@@ -41,7 +41,9 @@ test("ordinary ChatGPT subscription uses Pi tools, survives restart and never fa
 	assert.equal(status.state, "ready");
 	assert.doesNotMatch(JSON.stringify(status), /private/);
 	assert.deepEqual(status.models, [{ id: "gpt-fixture", efforts: ["high"] }, { id: "gpt-fixture-2", efforts: [] }]);
-	assert.deepEqual(status.limits, [{ remaining: 76, minutes: 300, resetsAt: 1900000000000 }]);
+	const reset = status.limits?.[0]?.resetsAt;
+	assert.ok(reset && reset > Date.now() + 5 * 86400000 && reset <= Date.now() + 6 * 86400000);
+	assert.deepEqual(status.limits, [{ remaining: 76, minutes: 10080, resetsAt: reset }]);
 	const api = { provider: "desktop-test", id: "desktop-test-1" };
 	const saved = await service.saveSettings({ ...settings, fallbackModel: api, autoRoute: true, modelRouting: { explore: api } });
 	assert.equal(saved.state?.model?.provider, CHATGPT_PROVIDER, saved.engineError);
@@ -66,6 +68,9 @@ test("ordinary ChatGPT subscription uses Pi tools, survives restart and never fa
 	assert.equal(snapshot.modelUsage?.[0].equivalent, 0.000336);
 	assert.equal(snapshot.modelUsage?.[0].cost, 0);
 	assert.equal((await service.usageStats()).subscription?.tokens, 135);
+	assert.equal(snapshot.latestTaskUsage?.tokens, 90);
+	assert.equal(snapshot.latestTaskUsage?.equivalent, 0.000224);
+	assert.equal((await service.usageStats()).calendar?.today.tokens, 135);
 	assert.equal((await prompt(service, "past token limit"))?.stopReason, "aborted");
 	await configure({ usd: 0.000336 });
 	assert.equal((await prompt(service, "past dollar limit"))?.stopReason, "aborted");

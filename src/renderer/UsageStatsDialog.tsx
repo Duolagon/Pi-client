@@ -1,8 +1,9 @@
+import { SubscriptionDashboard, type AccountView } from "./SubscriptionUsage.tsx";
 import { CHATGPT_PROVIDER } from "../chatgpt-types.ts";
 import { useEffect, useState, type CSSProperties } from "react";
 import { RefreshCw } from "lucide-react";
 import { Modal } from "../prototype/ui.tsx";
-import type { UsageBucket, UsageStatsReport } from "../shared.ts";
+import type { Snapshot, UsageBucket, UsageStatsReport } from "../shared.ts";
 
 function tokens(value: number): string {
 	if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`;
@@ -60,7 +61,11 @@ function UsageTable({ rows, label, bar }: { rows: UsageBucket[]; label: string; 
 }
 
 /** /stats: token usage and cost by day and model across all local sessions. */
-export function UsageStatsDialog({ close }: { close: () => void }) {
+export function UsageStatsDialog({ close, snapshot, account, fees }: {
+	close: () => void; snapshot: Snapshot; account: AccountView; fees: number;
+}) {
+	const hasSubscription = !!snapshot.settings.chatgpt?.enabled || !!snapshot.modelUsage?.some(row => row.provider === CHATGPT_PROVIDER);
+	const [subscription, setSubscription] = useState(hasSubscription && snapshot.state?.model?.provider === CHATGPT_PROVIDER);
 	const [report, setReport] = useState<UsageStatsReport | null>(null);
 	const [error, setError] = useState("");
 	const [loading, setLoading] = useState(true);
@@ -78,16 +83,21 @@ export function UsageStatsDialog({ close }: { close: () => void }) {
 	return (
 		<Modal title="用量统计" close={close} wide>
 			<div className="simple-dialog cc-usage">
-				<p className="subtle-note">
+				{hasSubscription && <div className="cc-connection-switch" role="group" aria-label="用量视图">
+					<button type="button" aria-pressed={subscription} onClick={() => setSubscription(true)}>订阅用量</button>
+					<button type="button" aria-pressed={!subscription} onClick={() => setSubscription(false)}>全部用量 · 30 天</button>
+				</div>}
+				{subscription && <SubscriptionDashboard snapshot={snapshot} report={report} fees={fees} account={account} />}
+				{!subscription && <p className="subtle-note">
 					近 30 天的本地记录，含子 Agent、压缩、分支摘要及已保存的核验和鉴定。美元费用按模型报价估算，缺少报价或用量的部分未计入。
-				</p>
+				</p>}
 				{loading && !report && <p className="subtle-note cc-shimmer-text">正在统计…</p>}
 				{error && (
 					<div className="live-error" role="alert">
 						{error}
 					</div>
 				)}
-				{report && totals && (
+				{!subscription && report && totals && (
 					<>
 						<dl className="cc-usage-totals">
 							<div>
@@ -145,8 +155,11 @@ export function UsageStatsDialog({ close }: { close: () => void }) {
 					</>
 				)}
 				<div className="dialog-actions">
-					<button type="button" className="secondary-button" disabled={loading} onClick={run}>
-						<RefreshCw size={14} className={loading ? "cc-spin" : undefined} aria-hidden="true" /> {loading ? "正在统计…" : "刷新"}
+					<button type="button" className="secondary-button" disabled={loading || account.loading} onClick={() => {
+						run();
+						if (subscription) void account.refresh(true);
+					}}>
+						<RefreshCw size={14} className={loading ? "cc-spin" : undefined} aria-hidden="true" /> {loading || account.loading ? "正在统计…" : subscription ? "刷新额度和用量" : "刷新"}
 					</button>
 					<span />
 					<button type="button" className="primary-button" onClick={close}>

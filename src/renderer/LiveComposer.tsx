@@ -1,3 +1,4 @@
+import { SubscriptionStrip, type AccountView } from "./SubscriptionUsage.tsx";
 import { CHATGPT_PROVIDER } from "../chatgpt-types.ts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ultracodeKeywordRanges } from "../coding-tier.ts";
@@ -175,6 +176,7 @@ export function LiveComposer({
 	onBtw,
 	onLoop,
 	onFocusSubagentPanel,
+	subscriptionAccount,
 	inputRef,
 	gitBranch,
 	usage,
@@ -184,6 +186,7 @@ export function LiveComposer({
 	fail,
 }: {
 	snapshot: Snapshot;
+	subscriptionAccount: AccountView;
 	activeProject?: Project;
 	draft: string;
 	messages: readonly Message[];
@@ -835,6 +838,7 @@ export function LiveComposer({
 					</div>
 				)}
 			</SurfacePresence>
+			<SubscriptionStrip snapshot={snapshot} account={subscriptionAccount} open={() => onBuiltinSlash("stats")} />
 			<form
 				className={`cl-composer-box ${draggingFiles ? "is-dragging" : ""}`.trim()}
 				onSubmit={(event) => {

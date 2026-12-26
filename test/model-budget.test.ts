@@ -8,7 +8,7 @@ import { SubscriptionCache } from "../src/chatgpt-account.ts";
 import { CHATGPT_PROVIDER } from "../src/chatgpt-types.ts";
 import { budgetStop, equivalentUsd, meterView, parseBudgets, subscriptionSummary } from "../src/model-budget.ts";
 import { parsePermit } from "../src/request-authorization.ts";
-import { catalogRates, priceSubscriptions } from "../src/subscription-pricing.ts";
+import { calendarUsage, latestTaskUsage, catalogRates, priceSubscriptions } from "../src/subscription-pricing.ts";
 import { localDay, UsageStatsCollector } from "../src/usage-stats.ts";
 
 const sub = { provider: CHATGPT_PROVIDER, id: "gpt-fixture" };
@@ -91,4 +91,33 @@ test("API model receipts stop the next side request and clearing the rule restor
 	await service.saveSettings({ ...settings, modelBudgets: [] });
 	await service.askBtw("third");
 	assert.equal(endpoint.requests.length, 2);
+});
+
+test("calendar scopes include day 31, deduplicate copies and separate API costs from subscription estimates", async () => {
+	const now = new Date(2026, 11, 31, 12).getTime();
+	const calendar = calendarUsage(now, [{ ...sub, rates }]);
+	const row = { ...usage, key: "today", day: "2026-12-31", model: CHATGPT_PROVIDER + "/" + sub.id };
+	const report = await new UsageStatsCollector().collect([], { now, days: 30, onCalendarRecord: calendar.add }, [
+		row, row, { ...row, key: "paid", cost: 0.03, model: "other/model" },
+		{ ...row, key: "monday", day: "2026-12-28" }, { ...row, key: "sunday", day: "2026-12-27" },
+		{ ...row, key: "first", day: "2026-12-01" }, { ...row, key: "future", day: "2027-01-01" },
+	]);
+	assert.equal(report.since, "2026-12-02");
+	assert.equal(report.totals.tokens, 4 * 45);
+	assert.deepEqual(calendar.periods.today, { tokens: 45, equivalent: 0.000112, unpriced: 0, fees: 0.03 });
+	assert.equal(calendar.periods.week.tokens, 90);
+	assert.equal(calendar.periods.month.tokens, 180);
+	const newYear = calendarUsage(new Date(2027, 0, 1, 0, 1).getTime());
+	newYear.add(row);
+	assert.equal(newYear.periods.month.tokens, 0);
+	assert.equal(newYear.periods.week.unpriced, 45);
+});
+
+test("latest task starts at last user turn, includes all direct calls and ignores tool receipts", () => {
+	const turn = { role: "assistant", provider: sub.provider, model: sub.id, usage: { ...usage, cost: { total: 0 } } };
+	const messages = [turn, { role: "user" }, turn, { ...turn, role: "toolResult" }, turn,
+		{ ...turn, provider: "other", usage: { ...usage, cost: { total: 0.9 } } }];
+	assert.deepEqual(latestTaskUsage(messages as any, [{ ...sub, rates }]),
+		{ tokens: 90, equivalent: 0.000224, unpriced: 0, fees: 0.9 });
+	assert.equal(latestTaskUsage([]), undefined);
 });

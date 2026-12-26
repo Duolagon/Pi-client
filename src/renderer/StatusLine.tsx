@@ -234,9 +234,6 @@ export function StatusLine({
 						累计 {tokens.total < 1000 ? tokens.total : Math.round(tokens.total / 1000) + "k"} tok
 					</span>
 				)}
-				{sub && model?.provider === CHATGPT_PROVIDER && (
-					<span className="cc-status-item" title="本会话订阅 Token 按 API 报价折算，不计入费用">折算 {equivalent}</span>
-				)}
 				{recordedCost > 0 && (
 					<span className="cc-status-item" title="会话估算费用，含子任务、独立核验、鉴定、侧问和提交说明">
 						{sessionDollars(recordedCost)}

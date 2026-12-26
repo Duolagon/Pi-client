@@ -27,7 +27,7 @@ else if (args[0] === "login") {
 				{ model: "gpt-fixture", hidden: mode === "retired", isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: "high" }] },
 				{ model: "gpt-hidden", hidden: true }, { id: "bad id" }, { id: "gpt-fixture-2" },
 			] },
-			"account/rateLimits/read": { ordinaryUsageAllowed: mode !== "blocked", rateLimits: { primary: { usedPercent: 24, windowDurationMins: 300, resetsAt: 1900000000 } } },
+			"account/rateLimits/read": { ordinaryUsageAllowed: mode !== "blocked", rateLimits: { primary: { usedPercent: 24, windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 6 * 86400 } } },
 		}[method] ?? {};
 		console.log(JSON.stringify({ id, result }));
 	}

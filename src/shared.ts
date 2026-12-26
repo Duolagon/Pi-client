@@ -427,6 +427,7 @@ export interface AuxiliaryCosts {
 	delegated?: number;
 }
 export interface UsageStatsReport {
+	calendar?: Record<"today" | "week" | "month", import("./subscription-pricing.ts").UsageScope>;
 	subscription?: { tokens: number; equivalent: number; unpriced: number };
 	generatedAt: number;
 	rangeDays: number;
@@ -760,6 +761,8 @@ export interface RetryWait {
 }
 
 export interface Snapshot {
+	latestTaskUsage?: import("./subscription-pricing.ts").UsageScope;
+	subscriptionAccount?: import("./chatgpt-types.ts").SubscriptionStatus;
 	modelUsage?: import("./model-budget.ts").MeterView[];
 	retryWait?: RetryWait;
 	/** Newest first. Kept in memory for this conversation's current Pi runtime only. */

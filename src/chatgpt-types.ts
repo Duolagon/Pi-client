@@ -5,6 +5,7 @@ export type SubscriptionModel = { id: string; efforts: string[] };
 export type SubscriptionSettings = { enabled: boolean; models: SubscriptionModel[]; retired?: string[] };
 export type SubscriptionLimit = { remaining: number; minutes?: number; resetsAt?: number };
 export type SubscriptionStatus = {
+	checkedAt?: number;
 	state: "missing" | "disabled" | "login" | "apiKey" | "incompatible" | "unavailable" | "ready";
 	models: SubscriptionModel[];
 	preferred?: string;
