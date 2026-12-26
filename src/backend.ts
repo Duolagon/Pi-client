@@ -2139,6 +2139,18 @@ export class DesktopService {
 		return this.skills.list(resolved, resolved ? true : false);
 	}
 
+	async removedSkills(project?: string) {
+		await this.operation;
+		return this.skills.removed(project || this.active() ? await this.agentProject(project) : undefined);
+	}
+
+	restoreSkill(input: SkillRemoveInput & { archive: string }) {
+		return this.serialize(async () => {
+			const project = input.scope === "project" || input.project ? await this.agentProject(input.project) : undefined;
+			return this.skills.restore({ ...input, project });
+		});
+	}
+
 	saveSkill(input: SkillSaveInput): Promise<SkillDefinitionEntry[]> {
 		return this.serialize(async () => {
 			const project = input.scope === "project" || input.project ? await this.agentProject(input.project) : undefined;

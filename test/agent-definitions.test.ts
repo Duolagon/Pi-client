@@ -188,6 +188,7 @@ test("preserves unknown frontmatter when editing an existing agent", async () =>
 		const agents = await registry.list(f.project);
 		assert.equal(agents.find((agent) => agent.name === "custom")?.extra?.["allowed-tools"], "Read, Grep");
 		await registry.save(f.project, {
+			revision: agents.find((agent) => agent.name === "custom")!.revision,
 			name: "custom",
 			description: "custom",
 			prompt: "New prompt.",

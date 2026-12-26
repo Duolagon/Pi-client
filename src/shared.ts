@@ -655,6 +655,8 @@ export interface ClaudePermissionsSyncResult {
 	skipped?: string[];
 }
 export interface DesktopSkillsAPI {
+	removed(project?: string): Promise<import("./skill-registry.ts").RemovedSkill[]>;
+	restore(input: SkillRemoveInput & { archive: string }): Promise<SkillDefinitionEntry[]>;
 	list(project?: string): Promise<SkillDefinitionEntry[]>;
 	save(input: SkillSaveInput): Promise<SkillDefinitionEntry[]>;
 	remove(input: SkillRemoveInput): Promise<SkillDefinitionEntry[]>;

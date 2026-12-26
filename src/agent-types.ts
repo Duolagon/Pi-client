@@ -18,6 +18,7 @@ export const ROUTED_AGENT_TYPES: Readonly<Record<string, ModelRoutingRole>> = {
 
 /** A resolved subagent definition. Built-ins have no source path. */
 export interface AgentDefinition {
+	revision?: string;
 	name: string;
 	description: string;
 	prompt: string;
@@ -51,6 +52,7 @@ export interface AgentDefinition {
 }
 
 export interface AgentSaveInput {
+	revision?: string;
 	name: string;
 	description: string;
 	prompt: string;
@@ -73,6 +75,7 @@ export interface AgentSaveInput {
 }
 
 export interface AgentRemoveInput {
+	revision?: string;
 	name: string;
 	scope: "project" | "user";
 	project?: string;

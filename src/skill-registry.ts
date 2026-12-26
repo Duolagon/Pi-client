@@ -1,5 +1,6 @@
-import { managedDirectory, managedFile, writeManagedFile } from "./managed-path.ts";
-import { readFile, readdir, rm, stat } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { configRevision, readMatchingConfig, managedDirectory, managedFile, writeManagedFile } from "./managed-path.ts";
+import { readFile, readdir, rename, rm, lstat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 
@@ -7,6 +8,7 @@ export type SkillScope = "user" | "project";
 export type SkillEntryScope = SkillScope | "bundled";
 
 export interface SkillDefinitionEntry {
+	revision?: string;
 	id: string;
 	name: string;
 	description: string;
@@ -26,6 +28,7 @@ export interface SkillDefinitionEntry {
 }
 
 export interface SkillSaveInput {
+	revision?: string;
 	name: string;
 	description: string;
 	body: string;
@@ -36,11 +39,20 @@ export interface SkillSaveInput {
 }
 
 export interface SkillRemoveInput {
+	revision?: string;
 	name: string;
 	scope: SkillScope;
 	project?: string;
 }
 
+export interface RemovedSkill {
+	name: string;
+	scope: SkillScope;
+	archive: string;
+	removedAt: number;
+}
+
+const archivePattern = /^\.removed-(\d{13})-[a-f0-9-]{36}\.bak$/;
 const namePattern = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 /** Guides for WorkflowRun and worktree fan-out; delegated children cannot use either. */
@@ -386,9 +398,10 @@ async function scanSkillDirectory(
 			if (!item.isDirectory()) continue;
 			const skillFile = join(root, item.name, "SKILL.md");
 			try {
-				const info = await stat(skillFile);
+				const info = await lstat(skillFile);
 				if (!info.isFile()) continue;
-				const content = (await readFile(skillFile, "utf8")).slice(0, 256 * 1024);
+				const raw = await readFile(skillFile, "utf8");
+				const content = raw.slice(0, 256 * 1024);
 				const { data, body } = parseFrontmatter(content);
 				const name = (data.name || item.name).trim();
 				const description = (data.description || body.split("\n").find((l) => l.trim()) || name).trim().slice(0, 500);
@@ -404,7 +417,8 @@ async function scanSkillDirectory(
 					kind: "skill",
 					sourceDir: root,
 					filePath: skillFile,
-					editable,
+					revision: configRevision(raw),
+					editable: editable && name === item.name && namePattern.test(name) && content.length === raw.length,
 					estimatedTokens: estimateTokens(content),
 					...(disableModelInvocation ? { disableModelInvocation: true } : {}),
 					...(context ? { context } : {}),
@@ -514,11 +528,11 @@ export class SkillRegistry {
 		if (typeof input.description !== "string" || !input.description.trim() || input.description.length > 500)
 			throw new Error("Skill 描述不能为空且不超过 500 字符。");
 		if (typeof input.body !== "string" || !input.body.trim() || input.body.length > 128 * 1024)
-			throw new Error("Skill 指令正文不能为空。");
+			throw new Error("Skill 指令正文不能为空且不超过 131072 字符。");
 		if (input.scope !== "user" && input.scope !== "project") throw new Error("Skill 作用域无效。");
 		const { base, segments } = this.location(input.scope, input.project, name);
 		const file = (await managedFile(base, segments, "SKILL.md", true))!;
-		const frontmatter = [
+		let frontmatter = [
 			"---",
 			`name: ${name}`,
 			`description: ${JSON.stringify(input.description.trim().replace(/\r?\n/g, " "))}`,
@@ -529,7 +543,22 @@ export class SkillRegistry {
 			input.body.trim(),
 			"",
 		].join("\n");
-		await writeManagedFile(file, frontmatter);
+		if (input.revision) {
+			const raw = await readMatchingConfig(file, input.revision);
+			const header = /^---\r?\n([\s\S]*?)^---[ \t]*\r?$/m.exec(raw);
+			if (raw.startsWith("---") && (!header || header.index !== 0)) throw new Error("无法安全更新此 Skill 的元数据，请在文件中编辑。");
+			if (header?.index === 0) {
+				// Retain unknown fields (including nested blocks) instead of serializing a partial schema.
+				const description = "description: " + JSON.stringify(input.description.trim());
+				const fields = header[1];
+				if (/^description:.*\r?\n[ \t]+\S/m.test(fields) && parseFrontmatter(raw).data.description !== input.description.trim())
+					throw new Error("此 Skill 含多行描述，请在文件中修改描述。");
+				const updated = parseFrontmatter(raw).data.description === input.description.trim() ? fields :
+					/^description:/m.test(fields) ? fields.replace(/^description:[^\r\n]*/m, () => description) : fields + description + "\n";
+				frontmatter = "---\n" + updated + "---\n\n" + input.body.trim() + "\n";
+			}
+		}
+		await writeManagedFile(file, frontmatter, input.revision ?? null);
 		return this.list(input.project, true);
 	}
 
@@ -537,8 +566,46 @@ export class SkillRegistry {
 		const name = validateName(input.name);
 		if (input.scope !== "user" && input.scope !== "project") throw new Error("Skill 作用域无效。");
 		const { base, segments } = this.location(input.scope, input.project, name);
-		const directory = await managedDirectory(base, segments, false);
-		if (directory) await rm(directory, { recursive: true, force: true });
+		const file = await managedFile(base, segments, "SKILL.md", false);
+		if (!file) throw new Error("Skill 目录不存在。");
+		if (input.revision) await readMatchingConfig(file, input.revision);
+		const archive = await managedFile(base, segments, ".removed-" + Date.now() + "-" + randomUUID() + ".bak", false);
+		if (!archive) throw new Error("Skill 目录不存在。");
+		await rename(file, archive);
+		return this.list(input.project, true);
+	}
+
+	async removed(project?: string): Promise<RemovedSkill[]> {
+		const entries: RemovedSkill[] = [];
+		for (const scope of ["project", "user"] as const) {
+			if (scope === "project" && !project) continue;
+			const { base, segments } = this.location(scope, project, "");
+			const root = await managedDirectory(base, segments.slice(0, -1), false);
+			if (!root) continue;
+			for (const item of await readdir(root, { withFileTypes: true })) {
+				if (!item.isDirectory() || !namePattern.test(item.name)) continue;
+				const files = await readdir(join(root, item.name), { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+					if (error.code === "ENOENT" || error.code === "EACCES") return [];
+					throw error;
+				});
+				for (const file of files) {
+					const match = archivePattern.exec(file.name);
+					if (match && file.isFile()) entries.push({ scope, name: item.name, archive: file.name, removedAt: Number(match[1]) });
+				}
+			}
+		}
+		return entries.sort((a, b) => b.removedAt - a.removedAt);
+	}
+
+	async restore(input: SkillRemoveInput & { archive: string }): Promise<SkillDefinitionEntry[]> {
+		if (input.scope !== "user" && input.scope !== "project") throw new Error("Skill 作用域无效。");
+		if (!archivePattern.test(input.archive)) throw new Error("无效的 Skill 备份。");
+		const { base, segments } = this.location(input.scope, input.project, validateName(input.name));
+		const archive = await managedFile(base, segments, input.archive, false);
+		const target = await managedFile(base, segments, "SKILL.md", false);
+		if (!archive || !target) throw new Error("备份不存在。");
+		await writeManagedFile(target, await readFile(archive), null);
+		await rm(archive);
 		return this.list(input.project, true);
 	}
 

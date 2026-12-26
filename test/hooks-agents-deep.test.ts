@@ -409,6 +409,7 @@ test("AgentRegistry parses full Claude frontmatter, dontAsk policy, fork session
 		const keep = list.find((a) => a.name === "keep-hooks")!;
 		assert.deepEqual(keep.tools, ["read", "NotebookEdit"]);
 		await registry.save(project, {
+			revision: keep.revision,
 			name: "keep-hooks",
 			description: "Updated desc",
 			prompt: "Prompt 2",

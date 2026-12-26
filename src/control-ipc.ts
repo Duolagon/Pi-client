@@ -77,6 +77,7 @@ export function installControlHandlers(handle: Handle, service: DesktopService):
 			throw new Error("Agent omitClaudeMd 标志无效。");
 		const color = input.color === undefined ? undefined : text(input.color, 32);
 		const request: AgentSaveInput = {
+			revision: optionalText(input.revision, 64),
 			name: text(input.name, 64),
 			description: text(input.description, 500),
 			prompt: text(input.prompt, 64 * 1024),
@@ -102,6 +103,7 @@ export function installControlHandlers(handle: Handle, service: DesktopService):
 		const input = object(value);
 		if (input.scope !== "project" && input.scope !== "user") throw new Error("Agent 作用域无效。");
 		const request: AgentRemoveInput = {
+			revision: optionalText(input.revision, 64),
 			name: text(input.name, 64),
 			scope: input.scope,
 			project: optionalPath(input.project),
@@ -116,6 +118,7 @@ export function installControlHandlers(handle: Handle, service: DesktopService):
 		if (input.enabled !== undefined && typeof input.enabled !== "boolean") throw new Error("MCP enabled 格式错误。");
 		if (input.overrideOnly !== undefined && typeof input.overrideOnly !== "boolean") throw new Error("MCP overrideOnly 格式错误。");
 		const request: McpSaveInput = {
+			revision: optionalText(input.revision, 64),
 			name: text(input.name, 64),
 			scope: input.scope,
 			transport: input.transport,
@@ -133,6 +136,7 @@ export function installControlHandlers(handle: Handle, service: DesktopService):
 		const input = object(value);
 		if (input.scope !== "project" && input.scope !== "user") throw new Error("MCP 作用域无效。");
 		const request: McpRemoveInput = {
+			revision: optionalText(input.revision, 64),
 			name: text(input.name, 64),
 			scope: input.scope,
 			project: optionalPath(input.project),
@@ -208,6 +212,7 @@ export function installControlHandlers(handle: Handle, service: DesktopService):
 		const input = object(value);
 		if (input.scope !== "user" && input.scope !== "project") throw new Error("Skill 作用域无效。");
 		const request: SkillSaveInput = {
+			revision: optionalText(input.revision, 64),
 			name: text(input.name, 64),
 			description: text(input.description, 500),
 			body: text(input.body, 128 * 1024),
@@ -216,10 +221,17 @@ export function installControlHandlers(handle: Handle, service: DesktopService):
 		};
 		return service.saveSkill(request);
 	});
+	handle("pi:skills:removed", (project) => service.removedSkills(optionalPath(project)));
+	handle("pi:skills:restore", (value) => {
+		const input = object(value);
+		if (input.scope !== "user" && input.scope !== "project") throw new Error("Skill 作用域无效。");
+		return service.restoreSkill({ scope: input.scope, name: text(input.name, 64), archive: text(input.archive, 100), project: optionalPath(input.project) });
+	});
 	handle("pi:skills:remove", (value) => {
 		const input = object(value);
 		if (input.scope !== "user" && input.scope !== "project") throw new Error("Skill 作用域无效。");
 		const request: SkillRemoveInput = {
+			revision: optionalText(input.revision, 64),
 			name: text(input.name, 64),
 			scope: input.scope,
 			project: optionalPath(input.project),

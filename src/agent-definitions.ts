@@ -9,7 +9,7 @@ import {
 	MAX_AGENT_SKILLS,
 } from "./delegation-limits.ts";
 import { parseHooksMap } from "./hooks-service.ts";
-import { managedDirectory, writeManagedFile } from "./managed-path.ts";
+import { configRevision, checkRevision, readMatchingConfig, managedDirectory, writeManagedFile } from "./managed-path.ts";
 import type {
 	AgentDefinition,
 	AgentMemoryScope,
@@ -511,6 +511,7 @@ function parseAgent(content: string, file: string, scope: Exclude<AgentScope, "b
 		readOnly,
 		scope,
 		source: file,
+		revision: configRevision(content),
 		removable,
 		...(Object.keys(extra).length ? { extra } : {}),
 		...(definitionError ? { definitionError } : {}),
@@ -738,7 +739,9 @@ export class AgentRegistry {
 		try {
 			const info = await lstat(target);
 			if (info.isSymbolicLink()) throw new Error("Agent 配置文件不能是符号链接。");
-			const existing = splitFrontmatter(await readFile(target, "utf8"));
+			const content = await readFile(target, "utf8");
+			checkRevision(input.revision, configRevision(content));
+			const existing = splitFrontmatter(content);
 			preservedBlocks = existing.preservedBlocks;
 			for (const [key, val] of Object.entries(existing.parsed)) {
 				if (!knownFrontmatterKeys.has(key) && (typeof val === "string" || typeof val === "number" || typeof val === "boolean"))
@@ -765,6 +768,7 @@ export class AgentRegistry {
 				extra,
 				preservedBlocks,
 			),
+			input.revision ?? null,
 		);
 		return this.list(project, trusted);
 	}
@@ -783,6 +787,7 @@ export class AgentRegistry {
 		const target = join(directory, `${name}.md`);
 		if (!inside(directory, target)) throw new Error("Agent 路径越界。");
 		if ((await lstat(target)).isSymbolicLink()) throw new Error("Agent 配置文件不能是符号链接。");
+		if (input.revision) await readMatchingConfig(target, input.revision);
 		await rm(target);
 		return this.list(project, trusted);
 	}

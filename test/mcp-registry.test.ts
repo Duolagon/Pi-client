@@ -54,6 +54,7 @@ test("adds, lists and removes stdio and HTTP servers without dropping unrelated 
 		parsed.extra = "preserved";
 		await writeFile(userFile, JSON.stringify(parsed));
 		await registry.save(f.project, {
+			revision: servers.find((server) => server.name === "filesystem")!.revision,
 			name: "filesystem",
 			scope: "user",
 			transport: "stdio",
@@ -102,6 +103,7 @@ test("project override inherits the user transport and only changes enabled stat
 			url: "https://ignored.example/mcp",
 			enabled: true,
 			overrideOnly: true,
+			revision: figma.revision,
 		});
 		const enabled = updated.find((server) => server.name === "figma");
 		assert.equal(enabled?.enabled, true);

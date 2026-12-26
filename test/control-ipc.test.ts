@@ -68,7 +68,7 @@ test("control IPC lists real Pi tools, applies scoped overrides, and exposes fin
 		"pi:mcp:list", "pi:mcp:remove", "pi:mcp:save",
 		"pi:permissions:check", "pi:permissions:export-claude", "pi:permissions:import-claude",
 		"pi:permissions:list", "pi:permissions:local-compute", "pi:permissions:remove", "pi:permissions:set-mode", "pi:permissions:upsert",
-		"pi:skills:list", "pi:skills:remove", "pi:skills:save",
+		"pi:skills:list", "pi:skills:remove", "pi:skills:removed", "pi:skills:restore", "pi:skills:save",
 		"pi:task:result", "pi:tools:list", "pi:tools:set-enabled",
 	]);
 	let tools = await data.invoke<DesktopToolInfo[]>("pi:tools:list", data.id);

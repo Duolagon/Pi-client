@@ -46,6 +46,8 @@ const api: DesktopAPI = {
 		test: (input) => ipcRenderer.invoke("pi:hooks:test", input),
 	},
 	skills: {
+		removed: (project) => ipcRenderer.invoke("pi:skills:removed", project),
+		restore: (input) => ipcRenderer.invoke("pi:skills:restore", input),
 		list: (project) => ipcRenderer.invoke("pi:skills:list", project),
 		save: (input) => ipcRenderer.invoke("pi:skills:save", input),
 		remove: (input) => ipcRenderer.invoke("pi:skills:remove", input),

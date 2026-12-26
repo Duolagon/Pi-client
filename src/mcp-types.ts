@@ -2,6 +2,7 @@ export type McpScope = "user" | "project";
 export type McpTransport = "stdio" | "http";
 
 export interface McpServerInfo {
+	revision?: string;
 	name: string;
 	scope: McpScope;
 	transport: McpTransport;
@@ -17,6 +18,7 @@ export interface McpServerInfo {
 }
 
 export interface McpSaveInput {
+	revision?: string;
 	name: string;
 	scope: McpScope;
 	transport: McpTransport;
@@ -31,6 +33,7 @@ export interface McpSaveInput {
 }
 
 export interface McpRemoveInput {
+	revision?: string;
 	name: string;
 	scope: McpScope;
 	project?: string;

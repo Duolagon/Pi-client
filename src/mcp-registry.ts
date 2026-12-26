@@ -1,9 +1,10 @@
 import { readFile } from "node:fs/promises";
-import { managedFile, writeManagedFile } from "./managed-path.ts";
+import { configRevision, checkRevision, managedFile, writeManagedFile } from "./managed-path.ts";
 import type { McpRemoveInput, McpSaveInput, McpScope, McpServerInfo, McpTransport } from "./mcp-types.ts";
 
 type JsonObject = Record<string, unknown>;
 interface McpConfig {
+	fileRevision?: string;
 	data: JsonObject;
 	rejected?: JsonObject;
 	servers: Record<string, JsonObject>;
@@ -43,8 +44,10 @@ function transportOf(entry: JsonObject): McpTransport | undefined {
 
 async function readConfig(file: string): Promise<McpConfig> {
 	let parsed: unknown;
+	let raw: string;
 	try {
-		parsed = JSON.parse(await readFile(file, "utf8"));
+		raw = await readFile(file, "utf8");
+		parsed = JSON.parse(raw);
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return { data: {}, servers: Object.create(null) };
 		throw new Error(`无法读取 MCP 配置 ${file}：${error instanceof Error ? error.message : String(error)}`);
@@ -64,12 +67,12 @@ async function readConfig(file: string): Promise<McpConfig> {
 			rejected[name] = value;
 		}
 	}
-	return { data, servers: result, rejected };
+	return { data, servers: result, rejected, fileRevision: configRevision(raw) };
 }
 
 async function writeConfig(file: string, config: McpConfig): Promise<void> {
 	const output = { ...config.data, mcpServers: { ...config.rejected, ...config.servers } };
-	await writeManagedFile(file, JSON.stringify(output, null, 2) + "\n");
+	await writeManagedFile(file, JSON.stringify(output, null, 2) + "\n", config.fileRevision ?? null);
 }
 
 /** Manage the Pi-compatible mcp.json files without rewriting unrelated entries. */
@@ -96,6 +99,7 @@ export class McpRegistry {
 			const transport = transportOf(entry);
 			if (!transport) continue;
 			merged.set(name, {
+				revision: configRevision(JSON.stringify(entry)),
 				name,
 				scope: "user",
 				transport,
@@ -116,6 +120,7 @@ export class McpRegistry {
 			const source = inherits ? base!.source : projectPath!;
 			const effective = inherits ? { ...(base ?? {}), ...entry } : entry;
 			merged.set(name, {
+				revision: configRevision(JSON.stringify(entry)),
 				name,
 				scope: "project",
 				transport,
@@ -138,6 +143,8 @@ export class McpRegistry {
 		const file = await this.path(input.scope, project, true);
 		if (!file) throw new Error("无法创建 MCP 配置目录。");
 		const config = await readConfig(file);
+		const existingEntry = Object.hasOwn(config.servers, name) ? config.servers[name] : config.rejected?.[name];
+		checkRevision(input.revision, existingEntry === undefined ? undefined : configRevision(JSON.stringify(existingEntry)));
 		if (input.overrideOnly) {
 			const existing = config.servers[name];
 			if (!existing) throw new Error("项目覆盖条目不存在。");
@@ -189,6 +196,7 @@ export class McpRegistry {
 		if (!file) throw new Error("MCP 配置不存在。");
 		const config = await readConfig(file);
 		if (!config.servers[name]) throw new Error("MCP 服务器不存在于此作用域。");
+		if (input.revision) checkRevision(input.revision, configRevision(JSON.stringify(config.servers[name])));
 		delete config.servers[name];
 		await writeConfig(file, config);
 		return this.list(project);
