@@ -112,7 +112,7 @@ DeepSeek 默认使用 `deepseek-flash`，并提供 `deepseek-v4-pro`；模型与
   - **Claude 兼容 Hooks 引擎（`/hooks`）**：支持 `~/.claude/settings*.json`、`~/.pi/agent/hooks.json`、受信任项目内 `.claude/settings*.json` / `.pi/hooks.json` 以及 Agent frontmatter 作用域 hooks，涵盖 11 个事件（`PreToolUse`、`PostToolUse`、`PostToolUseFailure`、`PermissionRequest`、`UserPromptSubmit`、`Stop`、`SubagentStart`、`SubagentStop`、`PreCompact`、`SessionStart`、`Notification`），支持 `command` 与 `http`（`allowedEnvVars` Header 注入）handler、正则 matcher、`updatedInput`（带权限二次重验）、exit code `2` / JSON 决策拦截、防循环 Stop 阻断与测试触发。
   - **上下文分析、分层记忆与压缩控制（`/memory` / `/context` / `/status`）**：支持编辑根目录 `AGENTS.md` / `AGENTS.override.md` / `CLAUDE.md` / `CLAUDE.local.md` 与 `.claude/rules/*.md`（含 `paths:` 与 `@import` 解析）、`/init` 引导、分段上下文占用可视化、缓存命中率、`autoCompaction` / `autoRetry` 开关以及 `/compact [指令]`。
   - 项目记忆编辑器支持中文规则名。输入已存在的名称可打开原文件。草稿按文件保留，关闭弹窗再打开仍可继续编辑，重载或退出窗口前请先保存。
-  - **权限规则共享、Skills、侧问与效率工具**：支持将项目规则双向导入/导出 `.claude/settings.json`；`/skills` 支持查看与新建 `.pi/skills` / `.claude/skills`；支持 `/btw <问题>` 不污染主会话的独立侧问、`/preview` 本地网页预览（仅 `localhost`）、`⌘F` 会话内检索、`⌘P` 全局命令面板、窗口失焦桌面通知，以及设置中可选的 macOS `sandbox-exec`（Seatbelt）Bash 命令沙箱开关。
+  - **权限规则共享、Skills、侧问与效率工具**：支持将项目规则双向导入/导出 `.claude/settings.json`；`/skills` 可查看导入的 Claude Skills，也可新建、编辑和恢复 Pi Skills；支持 `/btw <问题>` 不污染主会话的独立侧问、`/preview` 本地网页预览（仅 `localhost`）、`⌘F` 会话内检索、`⌘P` 全局命令面板、窗口失焦桌面通知，以及设置中可选的 macOS `sandbox-exec`（Seatbelt）Bash 命令沙箱开关。
 
 新增后端能力通过 preload/IPC 提供给负责界面的开发者。完整接入契约、示例与限制见 [后端接口文档](docs/backend-api.md)。
 
@@ -153,9 +153,14 @@ macOS 上运行 `npm run verify:release` 可依次完成类型检查、打包、
 ```sh
 npm run package
 npm run verify:client
+npm run verify:editors
 # 同时重新生成上方的客户端截图：
 npm run verify:client -- --screenshots
 ```
+
+`npm run verify:editors` 在临时用户和项目目录中检查窄窗口、草稿保护、同名冲突和 Skill 恢复。加上 `-- --workspace-screenshots` 可将验收截图写入 `artifacts/workspace-regressions/`。
+
+新建 Agent、MCP 或 Skill 时，同一位置已有同名配置会阻止保存。编辑期间原文件有变化时，请先复制草稿再打开最新版本。移除 Skill 仅将 `SKILL.md` 改名为原目录下的隐藏备份 `.removed-*.bak`，脚本与参考资料会保留。可在「Skills → 已移除」恢复。项目备份可能出现在 Git 的未跟踪文件中，提交前请检查。
 
 用 `npm run verify:client -- --multi-smoke` 单独回放 Multi 的主控派发、工作树写入及只读补丁审查。它覆盖 Pi 和 Codex 主控、所有已注册的实现通道，以及 Pi、Codex 和 Claude 审查。五种桌面模型连接也会通过各自的 SDK 协议跑完三个角色。回放使用打包应用、本地模拟 CLI 和 HTTP 端点，不消耗模型额度。全量验证包含这些用例。
 

@@ -89,6 +89,12 @@ if (snapshot.trust?.required && !snapshot.trust.decision) {
 
 外部 Claude 会在每次启动或恢复会话时读取所属项目的信任决定。未决定及不信任的项目只启用 Claude 用户配置。项目已有活动 Claude 外部任务时，须先结束任务才能修改信任，因为 SDK 在创建会话时加载配置。
 
+## 编辑配置与恢复 Skill
+
+`window.pi.agents`、`window.pi.mcp` 和 `window.pi.skills` 的 `save` 在未传 `revision` 时执行新建。同一作用域的目标已存在时，新建会失败。更新时传入从 `list(project)` 读取的原条目 `revision`，删除时也可传入该值。若版本冲突，请保留草稿并重新读取条目，核对差异后再保存。
+
+桌面端的「Skills → 已移除」使用 `window.pi.skills.removed(project)` 列出备份。用户选择备份后，调用 `window.pi.skills.restore({ project, scope, name, archive })`，其中 `scope`、`name` 和 `archive` 均来自所选记录。恢复会拒绝覆盖现有 `SKILL.md`。界面仅支持编辑可写的 Pi Skill，导入的 Claude Skill 和内置 Skill 仍为只读。
+
 ## 自定义 Agent
 
 ```ts
