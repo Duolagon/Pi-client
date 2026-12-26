@@ -687,12 +687,11 @@ test("maxTurns stops a real Pi child after exactly N model requests with a compl
 		const stopText = await new Promise<string>((resolveFile, rejectFile) => {
 			const started = Date.now();
 			const check = async () => {
-				try {
-					resolveFile(await readFile(stopMarker, "utf8"));
-				} catch {
-					if (Date.now() - started > 5000) rejectFile(new Error("SubagentStop hook did not run"));
-					else setTimeout(check, 50);
-				}
+				// The hook opens the file before writing its first line.
+				const marker = await readFile(stopMarker, "utf8").catch(() => "");
+				if (marker) resolveFile(marker);
+				else if (Date.now() - started > 5000) rejectFile(new Error("SubagentStop hook did not run"));
+				else setTimeout(check, 50);
 			};
 			void check();
 		});

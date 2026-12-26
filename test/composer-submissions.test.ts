@@ -52,7 +52,10 @@ test("a real Pi boundary delivers only reordered and edited drafts, exactly once
 	const waitFor = async (type: "approval" | "idle") => {
 		for (let n = 0; n < 250; n++) {
 			const snapshot = await service.snapshot();
-			if (type === "approval" ? snapshot.pendingUI.length : !snapshot.state?.isStreaming) return snapshot;
+			// Streaming can pause between queued prompts before the turn settles.
+			if (type === "approval" ? snapshot.pendingUI.length :
+				!snapshot.state?.isStreaming && !snapshot.activity?.[id] && !snapshot.turn?.active && snapshot.snapshotWarning !== "messages")
+				return snapshot;
 			await delay(25);
 		}
 		assert.fail("timed out waiting for " + type);
