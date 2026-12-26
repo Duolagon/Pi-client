@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Bot, Plus, Save, Trash2 } from "lucide-react";
 import { Modal } from "../prototype/ui.tsx";
-import { useConfirmation } from "./ConfirmationDialog.tsx";
+import { focusInvalid, editorErrorMessage, useEditorGuard } from "./useEditorGuard.ts";
 import { SelectPopover } from "./SelectPopover.tsx";
 import { AnimatedDetails } from "./SmoothCollapse.tsx";
 import type {
@@ -74,6 +74,7 @@ export function AgentsDialog({
 	const [busy, setBusy] = useState(false);
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState("");
+	const { dirty, leave, reset, confirm, confirmation } = useEditorGuard(" Agent ", [form, toolsText, disallowedToolsText, modelText, thinkingLevel, permissionMode, maxTurnsText, skillsText, mcpServersText, colorText, omitClaudeMd, memory, isolation, background], busy);
 
 	const load = async (selectName?: string) => {
 		if (!project) {
@@ -94,6 +95,7 @@ export function AgentsDialog({
 	};
 
 	const select = (agent: AgentDefinition) => {
+		reset();
 		setSelected(agent);
 		setError("");
 		setForm({
@@ -137,11 +139,14 @@ export function AgentsDialog({
 	const save = async (event: React.FormEvent) => {
 		event.preventDefault();
 		if (!form.name.trim() || !form.description.trim() || !form.prompt.trim()) {
-			setError("请填写名称、描述和系统提示词。");
+			const field = !form.name.trim() ? "name" : !form.description.trim() ? "description" : "prompt";
+			focusInvalid(event.currentTarget, field);
+			setError("请填写" + ({ name: "名称", description: "描述", prompt: "系统提示词" })[field] + "。");
 			return;
 		}
 		const maxTurnsParsed = maxTurnsText.trim() ? Number(maxTurnsText.trim()) : undefined;
 		if (maxTurnsParsed !== undefined && (!Number.isSafeInteger(maxTurnsParsed) || maxTurnsParsed < 1 || maxTurnsParsed > 200)) {
+			focusInvalid(event.currentTarget, "maxTurns");
 			setError("最大轮次须为 1–200 的整数。");
 			return;
 		}
@@ -159,6 +164,7 @@ export function AgentsDialog({
 		try {
 			const list = await window.pi.agents.save({
 				...form,
+				revision: selected?.scope === form.scope && !claudeSource ? selected.revision : undefined,
 				tools,
 				...(disallowedTools.length ? { disallowedTools } : {}),
 				model: modelText.trim() || undefined,
@@ -179,13 +185,12 @@ export function AgentsDialog({
 			if (next) select(next);
 			onNotice(`已保存 Agent ${form.name.trim()}。`);
 		} catch (cause) {
-			setError(cause instanceof Error ? cause.message : String(cause));
+			setError(editorErrorMessage(cause));
 		} finally {
 			setBusy(false);
 		}
 	};
 
-	const { confirm, confirmation } = useConfirmation();
 	const remove = async () => {
 		if (!selected || builtin || !selected.removable) return;
 		if (!await confirm({ title: "删除 Agent", message: `移除「${selected.name}」的自定义定义。`, confirmLabel: "删除", destructive: true })) return;
@@ -193,7 +198,7 @@ export function AgentsDialog({
 		setError("");
 		try {
 			const list = await window.pi.agents.remove({
-				name: selected.name,
+				revision: selected.revision, name: selected.name,
 				scope: selected.scope === "user" ? "user" : "project",
 				project,
 			});
@@ -202,14 +207,14 @@ export function AgentsDialog({
 			if (next) select(next);
 			onNotice(`已删除 Agent ${selected.name}。`);
 		} catch (cause) {
-			setError(cause instanceof Error ? cause.message : String(cause));
+			setError(editorErrorMessage(cause));
 		} finally {
 			setBusy(false);
 		}
 	};
 
 	return (
-		<Modal title="Agents 与子 Agent" close={close} wide>
+		<Modal title="Agents 与子 Agent" close={() => void leave(close)} wide>
 			<div className="cc-agents">
 				<div className="cc-agent-list">
 					<div className="cc-agent-list-head">
@@ -217,7 +222,8 @@ export function AgentsDialog({
 						<button
 							type="button"
 							className="cc-mini-btn"
-							onClick={() => {
+							disabled={busy}
+							onClick={() => void leave(() => {
 								setSelected(null);
 								setForm(emptyForm());
 								setToolsText("");
@@ -234,7 +240,7 @@ export function AgentsDialog({
 								setIsolation("");
 								setBackground(false);
 								setError("");
-							}}
+							})}
 						>
 							<Plus size={13} /> 新建
 						</button>
@@ -245,7 +251,8 @@ export function AgentsDialog({
 							type="button"
 							key={agent.name}
 							className={`cc-agent-item ${selected?.name === agent.name ? "active" : ""}`}
-							onClick={() => select(agent)}
+							disabled={busy}
+							onClick={() => void leave(() => select(agent))}
 						>
 							<Bot size={14} style={agent.color ? { color: agent.color } : undefined} />
 							<span className="cc-agent-item-main">
@@ -256,14 +263,15 @@ export function AgentsDialog({
 						</button>
 					))}
 				</div>
-				<form key={selected?.name ?? "__new__"} className="cc-agent-editor cc-tab-panel" onSubmit={(event) => void save(event)}>
+				<form key={selected?.name ?? "__new__"} className="cc-agent-editor cc-tab-panel" onChange={() => setError("")} onSubmit={(event) => void save(event)}>
+					<div className="cc-editor-fields">
 					<div className="cc-agent-editor-head">
 						<div>
 							<strong>{builtin ? "内置 Agent（只读）" : selected ? "编辑 Agent" : "新建 Agent"}</strong>
 							{selected?.source && <small>{selected.source}</small>}
 						</div>
 						{selected && !builtin && selected.removable && (
-							<button type="button" className="cc-mini-btn" disabled={busy} onClick={() => void remove()}>
+							<button type="button" className="cc-mini-btn" disabled={busy || dirty} title={dirty ? "请先保存或放弃当前更改" : undefined} onClick={() => void remove()}>
 								<Trash2 size={13} /> 删除
 							</button>
 						)}
@@ -274,7 +282,7 @@ export function AgentsDialog({
 					<label className="field-label">
 						Agent 名称
 						<input
-							value={form.name}
+							name="name" value={form.name}
 							disabled={busy || builtin || Boolean(selected)}
 							placeholder="reviewer"
 							onChange={(event) => setForm((value) => ({ ...value, name: event.target.value }))}
@@ -283,7 +291,7 @@ export function AgentsDialog({
 					<label className="field-label">
 						描述（模型据此决定何时委派）
 						<input
-							value={form.description}
+							name="description" value={form.description}
 							disabled={busy || builtin}
 							placeholder="Reviews changes for correctness and missing tests"
 							onChange={(event) => setForm((value) => ({ ...value, description: event.target.value }))}
@@ -291,17 +299,17 @@ export function AgentsDialog({
 					</label>
 					<div className="cc-agent-row">
 						<label className="field-label">
-							工具白名单（逗号分隔，留空 = 全部）
+							工具白名单（留空允许全部）
 							<input
 								value={toolsText}
 								disabled={busy || builtin}
-								placeholder="read, grep, find, ls"
+								placeholder="用逗号分隔，如 read, grep"
 								onChange={(event) => setToolsText(event.target.value)}
 							/>
 						</label>
 						<label className="field-label">
-							禁用工具 disallowedTools
-							<input
+							禁用工具
+							<input aria-label="禁用工具 disallowedTools"
 								value={disallowedToolsText}
 								disabled={busy || builtin}
 								placeholder="Write, Edit, Bash"
@@ -311,7 +319,7 @@ export function AgentsDialog({
 					</div>
 					<div className="cc-agent-row">
 						<label className="field-label">
-							模型（provider/id 或 sonnet / opus / haiku）
+							模型（别名或 provider/id）
 							<input
 								value={modelText}
 								disabled={busy || builtin}
@@ -320,7 +328,7 @@ export function AgentsDialog({
 							/>
 						</label>
 						<div className="field-label">
-							思考强度 / effort
+							思考强度
 							<SelectPopover
 								ariaLabel="思考强度 / effort"
 								field
@@ -383,7 +391,7 @@ export function AgentsDialog({
 											type="number"
 											min="1"
 											max="200"
-											value={maxTurnsText}
+											name="maxTurns" value={maxTurnsText}
 											disabled={busy}
 											placeholder="不限"
 											onChange={(event) => setMaxTurnsText(event.target.value)}
@@ -460,7 +468,7 @@ export function AgentsDialog({
 					<label className="field-label cc-agent-prompt">
 						系统提示词
 						<textarea
-							value={form.prompt}
+							name="prompt" value={form.prompt}
 							disabled={busy || builtin}
 							rows={10}
 							placeholder="You are a code reviewer. Inspect the requested diff, report correctness bugs and missing tests. Do not edit files."
@@ -470,8 +478,9 @@ export function AgentsDialog({
 					{(form.tools?.length ?? 0) === 0 && toolsText.trim() === "" && !builtin && (
 						<p className="cc-agent-note">留空工具表示 Agent 可使用全部工具，并按可写 Agent 在 Worktree 中运行。</p>
 					)}
-					{error && <p className="cc-agent-error" role="alert">{error}</p>}
-					<div className="dialog-actions">
+					</div>
+					<div className="dialog-actions cc-editor-footer">
+						{error ? <p className="cc-agent-error" role="alert">{error}</p> : <small>{dirty ? "有未保存的更改" : ""}</small>}
 						{!builtin && (
 							<button type="submit" className="primary-button" disabled={busy}>
 								<Save size={13} /> 保存 Agent

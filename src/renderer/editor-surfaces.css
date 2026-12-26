@@ -1,0 +1,152 @@
+/* List + inspector. Both regions retain their own scroll position and controls. */
+.modal-shell > .cc-agents {
+	grid-template-columns: clamp(205px, 25vw, 251px) minmax(0, 1fr);
+	grid-template-rows: minmax(0, 1fr);
+	height: min(740px, calc(100dvh - 128px));
+	min-height: 0;
+	overflow: hidden;
+	gap: 0;
+}
+.cc-agents .cc-agent-list {
+	max-height: none;
+	min-height: 0;
+	padding: 0 10px 14px;
+	background: color-mix(in srgb, var(--cl-line) 18%, var(--cl-surface));
+	overscroll-behavior: contain;
+}
+.cc-agent-list > * { flex: none; }
+.cc-agent-list-head {
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	padding: 12px 4px;
+	background: color-mix(in srgb, var(--cl-line) 18%, var(--cl-surface));
+}
+.cc-agent-item { padding: 10px; border-radius: 9px; }
+.cc-agent-editor { min-height: 0; gap: 0; overflow: hidden; }
+.cc-editor-fields {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-height: 0;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	padding: 20px 22px;
+	gap: 14px;
+	scroll-padding: 16px;
+}
+.cc-editor-fields > * { flex: none; }
+.cc-editor-fields .field-label { margin: 0; gap: 6px; font-size: 12.5px; line-height: 1.55; }
+.cc-editor-fields :is(input,textarea) { min-width: 0; width: 100%; }
+.cc-editor-fields input:not([type=checkbox]) { min-height: 34px; }
+.cc-editor-fields .cc-agent-editor-head button { flex: none; }
+.cc-editor-fields .cc-agent-note { font-size: 12px; line-height: 1.65; }
+.cc-agent-editor .cc-editor-footer {
+	flex: none;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	margin: 0;
+	padding: 12px 20px;
+	border-top: 1px solid var(--cl-line-soft);
+}
+.cc-editor-footer small { color: var(--cl-3); }
+.cc-editor-footer button { flex: none; }
+.cc-editor-footer .cc-agent-error { margin: 0; max-height: 72px; overflow: auto; overflow-wrap: anywhere; }
+.cc-skill-layout {
+	display: grid;
+	grid-template-columns: minmax(258px, .95fr) minmax(0, 1.1fr);
+	gap: 18px;
+	height: min(545px, calc(100dvh - 218px));
+	min-height: 0;
+}
+.cc-skill-layout > * { min-width: 0; overflow: auto; padding: 2px 4px; overscroll-behavior: contain; }
+.cc-skill-layout .cc-skill-form { gap: 12px; font-size: 12.5px; }
+.cc-skill-form > * { flex: none; }
+.cc-skill-form label { display:grid; gap:5px; font-weight: 550; }
+.cc-skill-form :is(input, textarea) {
+	padding: 8px 10px;
+	width: 100%;
+	min-width: 0;
+	font-size: 13px;
+	line-height: 1.5;
+	font-weight: 400;
+	border-radius: 8px;
+	border: 1px solid var(--cl-line);
+	color: var(--cl-text);
+	background: var(--cl-surface);
+}
+.cc-skill-form textarea { resize: vertical; }
+.cc-skill-layout .cc-skill-form-actions {
+	position: sticky;
+	bottom: 0;
+	align-items: center;
+	gap: 8px;
+	padding: 9px 0;
+	border-top: 1px solid var(--cl-line-soft);
+	background: var(--cl-surface);
+}
+.cc-skill-form-actions button { flex: none; }
+.cc-skill-form-actions .cc-agent-error { margin: 0; overflow: auto; max-height: 74px; overflow-wrap: anywhere; }
+.cc-skill-form:has(.cc-agent-error) { scroll-padding-bottom: 96px; }
+.cc-skill-layout .cc-skill-form textarea { min-height: 78px; height: 88px; }
+.cc-agent-list .cc-agent-item-main strong { white-space: normal; overflow-wrap: anywhere; }
+.cc-editor-fields :is(.cc-agent-note,small), .cc-skill-title small { line-height: 1.55; }
+.modal.cc-settings-modal .cc-hub-jump-btn { font-size: 12px; gap: 6px; }
+.cc-hub-jump-btn > span { text-align: left; }
+
+.cc-skill-title { display: flex; align-items: center; gap: 6px; font-size: 13px; flex-wrap: wrap; }
+.cc-skill-title strong { overflow-wrap: anywhere; margin-right: auto; }
+.cc-skill-title small { color: var(--cl-3); }
+.cc-skill-entry, .cc-skill-catalog > details {
+	border: 1px solid var(--cl-line-soft);
+	padding: 11px;
+	margin-bottom: 8px;
+	border-radius: 10px;
+	font-size: 12px;
+	line-height: 1.55;
+	overflow-wrap: anywhere;
+}
+.cc-skill-entry pre { white-space: pre-wrap; font: 12px/1.6 var(--mono); user-select: text; }
+.cc-skill-catalog summary { cursor: pointer; color: var(--cl-2); padding: 6px 0 2px; }
+.cc-skill-entry details:not([open]) summary { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+@media (min-width: 751px) and (max-width: 820px) {
+	.cc-agents .cc-agent-list { border-right: 1px solid var(--cl-line-soft); border-bottom: none; }
+	.cc-editor-fields .cc-agent-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 750px) {
+	.modal-shell > .cc-agents { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(146px, 30%) minmax(0, 1fr); }
+	.cc-agents .cc-agent-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start; padding-bottom: 5px; }
+	.cc-agent-list-head { grid-column: 1/-1; padding: 6px; }
+	.cc-editor-fields { padding: 14px 18px; gap: 12px; }
+	.cc-editor-fields .cc-agent-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+.cc-profile-actions { display: contents; }
+.cc-hub-jump-btn::after { content: "↗"; margin-inline-start: auto; color: var(--cl-3); }
+@container chat-header (min-width: 530px) {
+	.cl-top-tools .cc-top-btn:is([aria-label="代码修改"],[aria-label="后台任务与 Worktree"]) > span { display: inline; }
+}
+.cc-evidence-overview {
+	border: 1px solid var(--cl-line);
+	background: color-mix(in srgb, var(--cl-clay) 5%, var(--cl-surface));
+	padding: 14px 16px;
+	border-radius: 12px;
+	margin: 12px 0;
+	font-size: 13px;
+	line-height: 1.6;
+	overflow-wrap:anywhere;
+}
+.cc-evidence-overview p { margin: 5px 0; color: var(--cl-2); }
+.cc-evidence-overview small { font-size: 12px; color: var(--cl-3); }
+.cc-grail-report .cc-grail-history { margin: 12px 0; font-size: 13px; }
+.cc-grail-report .cc-grail-history select { border: 1px solid var(--cl-line); padding: 7px 10px; border-radius: 8px; }
+.cc-grail-report section { padding: 14px 0; border-top: 1px solid var(--cl-line-soft); }
+.cc-grail-report section h4 { margin: 0 0 10px; font-size: 14px; }
+.cc-grail-report summary, .cc-werewolf-report summary { cursor:pointer; padding: 5px 0; }
+.modal .simple-dialog:is(.cc-grail-report,.cc-werewolf-report) { scroll-padding-bottom: 70px; padding-bottom: 0; }
+.modal :is(.cc-grail-report,.cc-werewolf-report) > .dialog-actions {
+	position: sticky; bottom: 0; z-index: 3; background: var(--cl-surface);
+	border-top: 1px solid var(--cl-line); padding: 12px 0;
+}

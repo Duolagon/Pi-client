@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BookMarked, Cpu, Download, Play, Plus, ShieldCheck, Trash2, Upload, Webhook, Wrench } from "lucide-react";
+import { editorErrorMessage, useEditorGuard } from "./useEditorGuard.ts";
+import type { RemovedSkill } from "../skill-registry.ts";
 import { Modal } from "../prototype/ui.tsx";
 import { SlidingTabList } from "./SegmentedTabs.tsx";
 import { SelectPopover } from "./SelectPopover.tsx";
@@ -95,23 +97,44 @@ export function ControlsDialog({
 	const [skillBody, setSkillBody] = useState("");
 	const [skillScope, setSkillScope] = useState<"project" | "user">(project ? "project" : "user");
 
+	const [editing, setEditing] = useState<SkillDefinitionEntry>();
+	const [removed, setRemoved] = useState<RemovedSkill[]>([]);
+	const [savingSkill, setSavingSkill] = useState(false);
+	const skillGeneration = useRef(0);
+	const [skillError, setSkillError] = useState("");
+	const guard = useEditorGuard(" Skill ", [skillName, skillDesc, skillBody, skillScope], savingSkill);
+
+	const editSkill = (item?: SkillDefinitionEntry) => {
+		guard.reset();
+		setEditing(item);
+		setSkillName(item?.name ?? "");
+		setSkillDesc(item?.description ?? "");
+		setSkillBody(item?.body ?? "");
+		setSkillScope(item?.scope === "user" || !project ? "user" : "project");
+		setSkillError("");
+	};
 	const [execPaths, setExecPaths] = useState<Record<string, string>>({});
 
 	const load = async (silent = false) => {
+		const generation = skillGeneration.current;
 		if (!silent) setLoading(true);
 		try {
-			const [toolList, permSettings, execList, hookList, skillList] = await Promise.all([
+			const [toolList, permSettings, execList, hookList, skillList, removedList] = await Promise.all([
 				window.pi.tools.list(conversationId),
 				window.pi.permissions.list(conversationId),
 				window.pi.externalAgents.executors(),
 				window.pi.hooks.list(project).catch(() => []),
 				window.pi.skills.list(project).catch(() => []),
+				window.pi.skills.removed(project).catch(() => []),
 			]);
 			setTools(toolList);
 			setPerms(permSettings);
 			setExecutors(execList);
 			setHooks(hookList);
-			setSkills(skillList);
+			if (generation === skillGeneration.current) {
+				setSkills(skillList);
+				setRemoved(removedList);
+			}
 		} catch (error) {
 			fail(error);
 		} finally {
@@ -303,34 +326,49 @@ export function ControlsDialog({
 		}
 	};
 
-	const addSkill = async (event: React.FormEvent) => {
-		event.preventDefault();
-		if (!skillName.trim() || !skillDesc.trim() || !skillBody.trim()) return;
+	const updateSkills = async (operation: () => Promise<SkillDefinitionEntry[]>, message: string, clear = false) => {
+		if (savingSkill) return;
+		setSavingSkill(true);
+		setSkillError("");
 		try {
-			const next = await window.pi.skills.save({
-				name: skillName.trim(),
-				description: skillDesc.trim(),
-				body: skillBody.trim(),
-				scope: project ? skillScope : "user",
-				project,
-			});
-			setSkills(next);
-			setSkillName("");
-			setSkillDesc("");
-			setSkillBody("");
-			onNotice?.("已创建 Skill");
-		} catch (error) {
-			fail(error);
+			const updated = await operation();
+			skillGeneration.current++;
+			setSkills(updated);
+			if (clear) editSkill();
+			setRemoved(await window.pi.skills.removed(project));
+			onNotice?.(message);
+		} catch (cause) {
+			setSkillError(editorErrorMessage(cause));
+		} finally {
+			setSavingSkill(false);
 		}
 	};
 
+	const addSkill = (event: React.FormEvent) => {
+		event.preventDefault();
+		void updateSkills(() => window.pi.skills.save({
+			name: skillName.trim(), description: skillDesc.trim(), body: skillBody.trim(),
+			scope: skillScope, project, revision: editing?.revision,
+		}), editing ? "Skill 已更新" : "已创建 Skill", true);
+	};
+
 	const deleteSkill = async (item: SkillDefinitionEntry) => {
-		if (item.scope === "bundled" || !item.editable) return;
-		try {
-			setSkills(await window.pi.skills.remove({ name: item.name, scope: item.scope, project }));
-		} catch (error) {
-			fail(error);
-		}
+		const scope = item.scope;
+		if (scope === "bundled" || !item.editable) return;
+		if (!await guard.confirm({
+			title: "移除 Skill " + item.name + "？",
+			message: (scope === "project" ? "当前项目" : "用户全局") + " · 仅移除 1 个定义文件 " + item.filePath +
+				"。脚本和参考资料保留。备份存放在原目录，可从「已移除」恢复。",
+			confirmLabel: "确认删除 Skill " + item.name, destructive: true,
+		})) return;
+		await updateSkills(() => window.pi.skills.remove({ name: item.name, scope, revision: item.revision, project }), "已移除定义，可从已移除列表恢复", editing?.id === item.id);
+	};
+
+	const requestClose = async () => {
+		if (savingSkill) return;
+		if (hookCommand || hookUrl || hookMatcher || hookEnvVars || rulePath || ruleCmd) {
+			if (await guard.confirm({ title: "放弃未保存的配置更改？", message: "未添加的规则、Hook 或 Skill 将丢失。", confirmLabel: "放弃更改", destructive: true })) close();
+		} else await guard.leave(close);
 	};
 
 	const filteredTools = tools.filter((t) =>
@@ -338,7 +376,7 @@ export function ControlsDialog({
 	);
 
 	return (
-		<Modal title="工具、MCP 与权限规则" close={close} wide>
+		<Modal title="工具、MCP 与权限规则" close={() => void requestClose()} wide>
 			<div className="simple-dialog">
 				<div className="cc-controls-head-row">
 					<SlidingTabList className="cc-modal-tabs" role="tablist">
@@ -602,64 +640,45 @@ export function ControlsDialog({
 				)}
 
 				{tab === "skills" && (
-					<div className="cc-controls-body">
-						<form className="cc-skill-form" onSubmit={(e) => void addSkill(e)}>
-							<div className="cc-skill-form-row">
-								<input aria-label="Skill 名称" placeholder="名称 (小写字母/数字/连字符，如 lint-check)" value={skillName} onChange={(e) => setSkillName(e.target.value)} />
-								<SelectPopover
-									ariaLabel="Skill 作用域"
-									direction="down"
-									align="right"
-									value={skillScope}
-									options={[
-										{ value: "project", label: "当前项目 (.pi/skills)", disabled: !project },
-										{ value: "user", label: "用户全局" },
-									]}
-									onChange={(val) => setSkillScope(val as "project" | "user")}
-								/>
+					<div className="cc-skill-layout">
+						<form className="cc-skill-form" onChange={() => setSkillError("")} onSubmit={addSkill}>
+							<div className="cc-skill-title"><strong>{editing ? "编辑 Skill" : "新建 Skill"}</strong>
+								{editing && <button type="button" className="cc-mini-btn" onClick={() => void guard.leave(() => editSkill())}>取消编辑</button>}
 							</div>
-							<input aria-label="Skill 描述" placeholder="简述何时使用此 Skill…" value={skillDesc} onChange={(e) => setSkillDesc(e.target.value)} />
-							<textarea aria-label="Skill 指令正文" rows={3} placeholder="SKILL.md 正文步骤与要求…" value={skillBody} onChange={(e) => setSkillBody(e.target.value)} />
+							<label>名称<input aria-label="Skill 名称" disabled={savingSkill || !!editing} placeholder="例如 lint-check" value={skillName} onChange={(e) => setSkillName(e.target.value)} /></label>
+							<div>保存位置
+								<SelectPopover field ariaLabel="Skill 作用域" direction="down" align="right" value={skillScope} disabled={savingSkill || !!editing}
+									options={[{ value: "project", label: "当前项目 (.pi/skills)", disabled: !project }, { value: "user", label: "用户全局" }]}
+									onChange={(val) => setSkillScope(val as "project" | "user")} />
+							</div>
+							<label>使用场景<input aria-label="Skill 描述" disabled={savingSkill} placeholder="何时使用此技能" value={skillDesc} onChange={(e) => setSkillDesc(e.target.value)} /></label>
+							<label>指令正文<textarea aria-label="Skill 指令正文" disabled={savingSkill} rows={5} placeholder="执行步骤和要求" value={skillBody} onChange={(e) => setSkillBody(e.target.value)} /></label>
 							<div className="cc-skill-form-actions">
-								<button type="submit" className="primary-button" disabled={!skillName.trim() || !skillDesc.trim() || !skillBody.trim()}>
-									<Plus size={14} /> 保存 Skill
+								{skillError && <p className="cc-agent-error" role="alert">{skillError}</p>}
+								<button type="submit" className="primary-button" disabled={savingSkill || !skillName.trim() || !skillDesc.trim() || !skillBody.trim()}>
+									{editing ? "更新 Skill" : "保存 Skill"}
 								</button>
 							</div>
 						</form>
-						<div className="cc-list-scroll">
-							{skills.map((item) => (
-								<div key={item.id} className="cc-tool-ctrl-row">
-									<div className="cc-tool-ctrl-info">
-										<div className="cc-tool-ctrl-name">
-											<strong>/{item.name}</strong>
-											<span className="cc-source-tag">{item.scope} · {item.kind}</span>
-											<span className="cc-source-tag muted">~{item.estimatedTokens} tok</span>
-										</div>
-										<p className="cc-tool-ctrl-desc">{item.description}</p>
-									</div>
-									{item.editable && (
-										<button
-											type="button"
-											className={`cc-mini-btn danger ${armedDeleteId === `skill:${item.id}` ? "is-armed" : ""}`.trim()}
-											aria-label={armedDeleteId === `skill:${item.id}` ? `确认删除 Skill ${item.name}` : `删除 Skill ${item.name}`}
-											title={armedDeleteId === `skill:${item.id}` ? "再次点击确认删除此 Skill 文件" : "删除 Skill"}
-											onClick={() => {
-												const key = `skill:${item.id}`;
-												if (armedDeleteId !== key) {
-													setArmedDeleteId(key);
-													return;
-												}
-												setArmedDeleteId(null);
-												void deleteSkill(item);
-											}}
-										>
-											<Trash2 size={13} />
-											{armedDeleteId === `skill:${item.id}` && <span>确认删除</span>}
-										</button>
-									)}
+						<div className="cc-skill-catalog">
+							{removed.length > 0 && <details><summary>已移除 ({removed.length})</summary>
+								{removed.map(item => <div className="cc-skill-entry" key={item.archive}>
+									<strong>/{item.name}</strong> · {item.scope === "user" ? "全局" : "项目"} · {new Date(item.removedAt).toLocaleString()}
+									<button type="button" className="cc-mini-btn" disabled={savingSkill} onClick={() => void updateSkills(() => window.pi.skills.restore({ ...item, project }), "已恢复 Skill")}>恢复</button>
+								</div>)}
+							</details>}
+							{skills.map(item => <div key={item.id} className="cc-skill-entry">
+								<div className="cc-skill-title">
+									<strong>/{item.name}</strong>
+									<small>{item.scope === "bundled" ? "内置" : item.scope === "user" ? "全局" : "项目"}</small>
+									{item.editable && <>
+										<button type="button" className="cc-mini-btn" disabled={savingSkill} aria-label={"编辑 Skill " + item.name} onClick={() => void guard.leave(() => editSkill(item))}>编辑</button>
+										<button type="button" className="cc-mini-btn danger" disabled={savingSkill || (guard.dirty && editing?.id === item.id)}
+											aria-label={"删除 Skill " + item.name} onClick={() => void deleteSkill(item)}><Trash2 size={14} /></button>
+									</>}
 								</div>
-							))}
-							{!skills.length && <p className="subtle-note">未发现自定义 Skills 或 .claude/commands。</p>}
+								<details><summary>{item.description}</summary><pre>{item.body}</pre></details>
+							</div>)}
 						</div>
 					</div>
 				)}
@@ -745,6 +764,7 @@ export function ControlsDialog({
 				)}
 				</div>
 			</div>
+		{guard.confirmation}
 		</Modal>
 	);
 }

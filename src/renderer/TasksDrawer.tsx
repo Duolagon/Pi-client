@@ -82,6 +82,7 @@ export function TasksDrawer({
 	tabRequest,
 	close,
 	onNotice,
+	onInsertExample,
 	fail,
 }: {
 	drafts: Map<string, TaskLaunchDraft>;
@@ -97,6 +98,7 @@ export function TasksDrawer({
 	/** Latest tab request; a new `seq` switches tabs even while the drawer is open. */
 	tabRequest?: { tab: "tasks" | "workflows"; seq: number };
 	close: () => void;
+	onInsertExample: (text: string) => void;
 	onNotice: (msg: string) => void;
 	fail: (error: unknown) => void;
 }) {
@@ -520,7 +522,7 @@ export function TasksDrawer({
 								</button>
 							</div>
 						)}
-						<form className="cc-task-start" onSubmit={(e) => void startTask(e)}>
+						{!detailTask && !extDetail && <form className="cc-task-start" onSubmit={(e) => void startTask(e)}>
 							<input
 								placeholder="新建后台任务指令…"
 								aria-label="新建后台任务指令"
@@ -570,7 +572,7 @@ export function TasksDrawer({
 							</div>}
 							{readOnly && <small className="subtle-note cc-task-feedback">当前模式不允许创建 Worktree。任务只能读取共享目录。</small>}
 							{launchError && <div role="alert" className="cc-task-feedback">启动失败，{launchError}</div>}
-						</form>
+						</form>}
 
 						{detail && detailTask ? (
 							<div className="cc-task-detail">
@@ -618,7 +620,7 @@ export function TasksDrawer({
 								<div className="cc-task-transcript">
 									<TranscriptView transcript={detail.history} />
 								</div>
-								{!detailTask.quarantined && detailTask.status !== "queued" && (
+								{!detail.pendingUI.length && !detailTask.quarantined && detailTask.status !== "queued" && (
 									<form className="cc-task-start" onSubmit={(e) => void sendPiFollowUp(e)}>
 										<input
 											placeholder={isActive(detailTask.status) ? "向运行中的子 Agent 补充说明…" : "继续对话（保留之前的上下文）…"}
@@ -674,7 +676,7 @@ export function TasksDrawer({
 									<ExternalTaskComparisons task={extDetail} tasks={externalTasks} executors={executors}
 										executorLabel={executorLabel} statusLabel={formatStatusBadge} onOpenTask={openExternalDetail} fail={fail} />
 								</div>
-								{extDetail.supportsResume === false && !isActive(extDetail.status) && !extDetail.pendingMessages
+								{extDetail.pendingApprovals.length > 0 ? null : extDetail.supportsResume === false && !isActive(extDetail.status) && !extDetail.pendingMessages
 									? <p className="subtle-note">此执行器无法恢复已关闭的 ACP 会话，可新建任务继续。</p>
 									: <form className="cc-task-start" onSubmit={(e) => void sendExternalFollowUp(e)}>
 									<input
@@ -883,7 +885,7 @@ export function TasksDrawer({
 								</div>
 								);
 							})}
-							{!todos.length && <p className="subtle-note">当前会话暂无持久化任务条目（模型可使用 TodoCreate / TodoUpdate 创建与更新）。</p>}
+							{!todos.length && <p className="subtle-note">还没有任务清单。<button type="button" className="cc-mini-btn" onClick={() => onInsertExample("请将当前需求拆分为可验收的任务，创建任务清单，暂不修改代码。")}>插入清单示例</button></p>}
 						</div>
 					</div>
 					);
@@ -927,7 +929,7 @@ export function TasksDrawer({
 									</div>
 								</div>
 							))}
-							{!cronJobs.length && <p className="subtle-note">当前会话暂无活跃的定时唤醒任务（可通过 `/loop 5m 检查状态` 创建）。</p>}
+							{!cronJobs.length && <p className="subtle-note">还没有定时唤醒。发送指令后才会启动。<button type="button" className="cc-mini-btn" onClick={() => onInsertExample("/loop 5m 检查状态")}>插入定时示例</button></p>}
 						</div>
 					</div>
 				)}
@@ -974,7 +976,7 @@ export function TasksDrawer({
 									</div>
 								</div>
 							))}
-							{!workflows.length && <p className="subtle-note">当前会话暂无 Workflow 运行记录。</p>}
+							{!workflows.length && <p className="subtle-note">模型启动工作流后，可以在这里跟踪各阶段进度。<button type="button" className="cc-mini-btn" onClick={() => setTab("tasks")}>返回任务列表</button></p>}
 						</div>
 					</div>
 				)}
@@ -1071,7 +1073,7 @@ export function TasksDrawer({
 								</SurfacePresence>
 								</div>
 							))}
-							{!worktrees.length && <p className="subtle-note">当前项目没有受管 Worktree。</p>}
+							{!worktrees.length && <p className="subtle-note">选择隔离方式启动后台任务后，可在此查看和合并独立工作区。<button type="button" className="cc-mini-btn" onClick={() => setTab("tasks")}>返回任务列表</button></p>}
 						</div>
 					</div>
 				)}

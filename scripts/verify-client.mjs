@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { _electron as electron } from "playwright";
+import { verifyEditorSurfaces } from "./verify-editor-surfaces.mjs";
 import { verifyCommitDraft } from "./verify-commit-draft.mjs";
 import { verifyMultiRoles } from "./verify-multi-roles.mjs";
 import { verifyWerewolf } from "./verify-werewolf.mjs";
@@ -190,6 +191,12 @@ async function verifyClient() {
 		await page.screenshot({ path: join(screenshots, `client-${theme}.png`), scale: "css", animations: "disabled" });
 	};
 	await ready();
+	if (process.argv.includes("--editors-only")) {
+		await verifyEditorSurfaces({ application, page, project, agentDir, selectValue, selectControl, screenshots: workspaceScreenshots });
+		assert.deepEqual(pageErrors, []);
+		console.log("Editor surfaces, confirmation, conflict, recovery and navigation verified.");
+		return;
+	}
 	if (capture) {
 		await mkdir(screenshots, { recursive: true });
 		await page.locator(".cc-starter-card").first().waitFor();
@@ -1203,13 +1210,15 @@ async function verifyClient() {
 	await nativeTimeline.getByText("本地演示工具输出", { exact: true }).waitFor();
 	checks.push("the task launcher picks an available native executor and the external timeline streams and replays its plan, tool output and reported cost");
 
+	assert.equal(await nativeTasksDrawer.getByLabel("新建后台任务指令").count(), 0);
+	await nativeTasksDrawer.getByRole("button", { name: "返回列表", exact: true }).click();
 	await nativeTasksDrawer.getByRole("textbox", { name: "新建后台任务指令", exact: true }).fill("comparison fixture");
 	await nativeTasksDrawer.getByRole("button", { name: "启动", exact: true }).click();
 	await nativeTasksDrawer.getByText("turn 1: comparison fixture", { exact: true }).waitFor();
 	assert.equal(await nativeTimeline.count(), 1);
 	assert.equal(await nativeTimeline.getByText("读取时间线演示文件", { exact: true }).count(), 0);
 	await nativeTasksDrawer.getByRole("button", { name: "比较多种方案", exact: true }).click();
-	const candidateForm = nativeTasksDrawer.getByRole("group", { name: "启动方案对比", exact: true });
+	const candidateForm = page.getByRole("dialog", { name: "比较多种方案", exact: true }).getByRole("group", { name: "启动方案对比", exact: true });
 	await candidateForm.getByRole("button", { name: "添加第三种方案", exact: true }).click();
 	await candidateForm.getByRole("combobox", { name: "方案 3 执行器", exact: true }).waitFor();
 	await candidateForm.getByRole("button", { name: "移除第三种方案", exact: true }).click();
@@ -1242,6 +1251,8 @@ async function verifyClient() {
 	assert.equal(new Set(comparisonTasks.map((task) => task.worktreeId)).size, 2);
 	checks.push("explicit comparison launches separate candidate worktrees and deduplicates equivalent successful outputs in the result view");
 
+	assert.equal(await nativeTasksDrawer.getByLabel("新建后台任务指令").count(), 0);
+	await nativeTasksDrawer.getByRole("button", { name: "返回列表", exact: true }).click();
 	await nativeTasksDrawer.getByRole("textbox", { name: "新建后台任务指令", exact: true }).fill("changes fixture");
 	await nativeTasksDrawer.getByRole("button", { name: "启动", exact: true }).click();
 	await nativeTasksDrawer.getByText("IMPLEMENTER_EXPLANATION_PRIVATE", { exact: true }).waitFor();
@@ -1532,7 +1543,9 @@ async function verifyClient() {
 	assert.match(await readFile(join(project, ".pi", "skills", "e2e-skill", "SKILL.md"), "utf8"), /name: e2e-skill/);
 	await page.getByRole("button", { name: "删除 Skill e2e-skill", exact: true }).click();
 	await page.getByRole("button", { name: "确认删除 Skill e2e-skill", exact: true }).click();
-	await until(async () => (await page.getByText("/e2e-skill", { exact: true }).count()) === 0, "e2e-skill deleted");
+	await page.getByRole("button", { name: "编辑 Skill e2e-skill", exact: true }).waitFor({ state: "detached" });
+	await page.getByText(/已移除 \(\d+\)/).waitFor();
+	await assert.rejects(access(join(project, ".pi", "skills", "e2e-skill", "SKILL.md")), { code: "ENOENT" });
 	await page.getByRole("button", { name: "关闭对话框", exact: true }).click();
 
 	await openMore("项目记忆与状态");

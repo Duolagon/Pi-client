@@ -92,6 +92,21 @@ export function GrailReportDialog({
 	return (
 		<Modal title={wording.report} close={close} wide>
 			<div className="simple-dialog cc-grail-report">
+				<div className="cc-grail-report-head">
+					<span className={`cc-grail-grade tone-${gradeTone(verdict.grade)}`}>{wording.grades[verdict.grade]}</span>
+					<small className="subtle-note">
+						第 {verdict.wish + 1} 个需求 · {new Date(verdict.finishedAt).toLocaleString()}
+						{verdict.blindCharge && ` · 盲解 ${verdict.blindCharge.model}（${formatCost(verdict.blindCharge.usage.cost)}）`}
+						{verdict.model && (!verdict.blindCharge || verdict.steps.comparison) && ` · ${verdict.blindCharge ? "对照" : "评审"} ${verdict.model.provider}/${verdict.model.id}`} · 花费 {formatCost(verdict.costUsd)}
+					</small>
+				</div>
+				<div className="cc-evidence-overview">
+					<strong>代码质量 · {verdict.files.length} 个文件 · {objective?.runs.length ?? 0} 项检查记录</strong>
+					<p>{verdict.reasons[0] ?? "请核对下方检查记录和需求覆盖情况。"}</p>
+					<small>{verdict.grade === "unjudgeable" ? "证据不足，补齐检查后再鉴定。" :
+						verdict.grade === "granted" || verdict.grade === "grail" ? "请对照需求与改动，确认后再封存。" :
+						"请先检查下方未通过项和对应文件，修改后再鉴定。"}</small>
+				</div>
 				<label className="cc-grail-history">鉴定历史
 					<select value={verdict.id} onChange={event => onSelect(event.target.value)}>
 						{[...history].reverse().map(item => <option value={item.id} key={item.id}>
@@ -102,18 +117,10 @@ export function GrailReportDialog({
 				{verdict.requirement.length > 0 && <AnimatedDetails summary="查看需求原文">
 					{verdict.requirement.map((text, index) => <pre key={index}>{text}</pre>)}
 				</AnimatedDetails>}
-				<div className="cc-grail-report-head">
-					<span className={`cc-grail-grade tone-${gradeTone(verdict.grade)}`}>{wording.grades[verdict.grade]}</span>
-					<small className="subtle-note">
-						第 {verdict.wish + 1} 个需求 · {new Date(verdict.finishedAt).toLocaleString()}
-						{verdict.blindCharge && ` · 盲解 ${verdict.blindCharge.model}（${formatCost(verdict.blindCharge.usage.cost)}）`}
-						{verdict.model && (!verdict.blindCharge || verdict.steps.comparison) && ` · ${verdict.blindCharge ? "对照" : "评审"} ${verdict.model.provider}/${verdict.model.id}`} · 花费 {formatCost(verdict.costUsd)}
-					</small>
-				</div>
 				{previous && <p className="cc-grail-previous">{previous}</p>}
-				{verdict.reasons.length > 0 && (
+				{verdict.reasons.length > 1 && (
 					<ul className="cc-grail-reasons">
-						{verdict.reasons.map((reason, index) => (
+						{verdict.reasons.slice(1).map((reason, index) => (
 							<li key={index}>{reason}</li>
 						))}
 					</ul>

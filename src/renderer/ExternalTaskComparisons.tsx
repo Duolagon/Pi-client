@@ -1,3 +1,4 @@
+import { Modal } from "../prototype/ui.tsx";
 import { ExternalEffortSelect } from "./ExternalEffortSelect.tsx";
 import { useEffect, useState, type FormEvent } from "react";
 import { truncateText } from "../delegation-limits.ts";
@@ -84,7 +85,7 @@ export function ExternalTaskComparisons({ task, tasks, executors, executorLabel,
 					{canCompare && <button type="button" className="cc-mini-btn" disabled={busy || !available.length} onClick={() => setDraft((current) => current ? undefined : [newAlternative(0), newAlternative(1)])}>比较多种方案</button>}
 				</div>
 			)}
-			{draft && <form onSubmit={(event) => void compare(event)}>
+			{draft && <Modal title="比较多种方案" wide close={() => { if (!busy) setDraft(undefined); }}><form className="simple-dialog" onSubmit={(event) => void compare(event)}>
 				<fieldset className="cc-external-comparison-form" disabled={busy}>
 					<legend>启动方案对比</legend>
 					<p className="subtle-note">每个候选会在独立 Worktree 中处理原始任务，并使用对应执行器的额度。</p>
@@ -120,7 +121,7 @@ export function ExternalTaskComparisons({ task, tasks, executors, executorLabel,
 						<button type="submit" className="primary-button" disabled={draft.some((entry) => !available.some((executor) => executor.id === entry.executor))}>运行 {draft.length} 种方案</button>
 					</div>
 				</fieldset>
-			</form>}
+			</form></Modal>}
 			{groups.length > 0 && <>
 				<h3>方案对比</h3>
 				<div className="cc-external-candidate-grid">

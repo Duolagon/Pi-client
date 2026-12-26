@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { editorErrorMessage as settingsErrorMessage } from "./useEditorGuard.ts";
 import { Bell, BookOpen, Bot, Globe, Plug, Route, Search, ShieldCheck, SlidersHorizontal, Wrench } from "lucide-react";
 import type {
 	ConnectionInput,
@@ -156,11 +157,6 @@ function connectionValues(settings: Settings, preset: ProviderPreset) {
 		baseUrl: stored?.baseUrl ?? "",
 		api: stored?.api ?? preset.models.find((model) => model.id === modelId)?.api ?? preset.api,
 	};
-}
-
-function settingsErrorMessage(cause: unknown): string {
-	const text = cause instanceof Error ? cause.message : String(cause);
-	return text.replace(/^Error invoking remote method .*?: Error: /, "");
 }
 
 /** Parses "Name: value" lines into headers, or returns an error message. */
@@ -408,6 +404,7 @@ export function SettingsDialog({
 		setMakeDefault(draft?.makeDefault ?? false);
 		clearResult();
 	};
+	const [multiActions, setMultiActions] = useState<HTMLDivElement | null>(null);
 	const [multiDirty, setMultiDirty] = useState(false);
 	const otherDrafts = presets.filter((item) => connectionDrafts.current.has(item.provider));
 	const activeSection = connectionOnly ? "connection" : section;
@@ -673,6 +670,7 @@ export function SettingsDialog({
 		{ id: "budget" as const, label: "预算与通知", keywords: "", icon: Bell },
 		{ id: "network" as const, label: "网络与证书", keywords: "", icon: Globe },
 	];
+	const unsavedSection = navItems.find(item => item.id !== "multi" && dirtySections[item.id]);
 	const navQuery = navFilter.trim().toLowerCase();
 	const filterSections = (query: string) => {
 		if (!query) return navItems;
@@ -733,7 +731,8 @@ export function SettingsDialog({
 					} else if (event.key.toLowerCase() === "s") {
 						event.preventDefault();
 						event.stopPropagation();
-						if (!saveBlocked && activeSection !== "multi") event.currentTarget.requestSubmit();
+						if (activeSection === "multi") multiActions?.querySelector<HTMLButtonElement>("[data-save-profile]")?.click();
+						else if (!saveBlocked) event.currentTarget.requestSubmit();
 					}
 				}}
 				onChangeCapture={(event) => {
@@ -842,9 +841,9 @@ export function SettingsDialog({
 											type="button"
 											className="cc-settings-nav-btn cc-hub-jump-btn"
 											disabled={hasUnsavedSettings || pending}
+											aria-haspopup="dialog"
 											title={hasUnsavedSettings ? "请先保存当前更改再跳转" : `打开${item.label}`}
 											onClick={() => {
-												close();
 												onOpenHub(item.id);
 											}}
 										>
@@ -859,13 +858,16 @@ export function SettingsDialog({
 				)}
 				<div className="cc-settings-main">
 				{(activeSection === "multi" || multiDirty) && <div className="cc-settings-pane" hidden={activeSection !== "multi"}>
-					<MultiProfileEditor settings={settings} apply={apply} onDirty={setMultiDirty} />
+					<MultiProfileEditor settings={settings} apply={apply} actions={activeSection === "multi" ? multiActions : null} onDirty={setMultiDirty} />
 				</div>}
 				<div key={activeSection} className="cc-settings-pane cc-settings-fields" hidden={activeSection === "multi"}
 					onTransitionEnd={(event) => {
 						if (event.propertyName !== "grid-template-rows" || !advanced) return;
 						const focused = document.activeElement;
-						if (focused && (event.target as HTMLElement).contains(focused)) focused.scrollIntoView({ block: "center" });
+						const panel = event.target as HTMLElement;
+						if (focused && panel.contains(focused)) focused.scrollIntoView({ block: "center" });
+						else if (focused && panel.previousElementSibling === focused && focused.matches(".cc-settings-accordion-btn"))
+							focused.scrollIntoView({ block: "start" });
 					}}>
 				{activeSection === "connection" && (
 				<>
@@ -979,7 +981,17 @@ export function SettingsDialog({
 						type="button"
 						className="cc-settings-accordion-btn"
 						aria-expanded={advanced}
-						onClick={() => setAdvanced((v) => !v)}
+						onClick={(event) => {
+							const button = event.currentTarget;
+							setAdvanced(!advanced);
+							if (!advanced) {
+								button.focus({ preventScroll: true });
+								// Reduced motion opens immediately. The animated path also aligns after expansion.
+								requestAnimationFrame(() => {
+									if (document.activeElement === button) button.scrollIntoView({ block: "start" });
+								});
+							}
+						}}
 					>
 						<span>高级设置{mode === "custom" ? " · 自定义接口" : ""}</span>
 						<span className={`cc-settings-chevron ${advanced ? "open" : ""}`} aria-hidden="true">›</span>
@@ -1697,6 +1709,12 @@ export function SettingsDialog({
 				</div>
 				<div className="cc-settings-footer">
 					{savedMessage && <p role="status" className="subtle-note">{savedMessage}</p>}
+					{activeSection === "multi" && unsavedSection && (
+						<button className="cc-mini-btn" type="button" onClick={() => { setNavFilter(""); setSection(unsavedSection.id); }}>
+							查看未保存的{unsavedSection.label}
+						</button>
+					)}
+					{multiDirty && activeSection !== "multi" && <button className="cc-mini-btn" type="button" onClick={() => { setNavFilter(""); setSection("multi"); }}>查看未保存的协作方案</button>}
 					{activeSection === "connection" && testResult && (
 						<div
 							className={testResult.success ? "live-notice" : "live-error"}
@@ -1725,7 +1743,7 @@ export function SettingsDialog({
 					)}
 					<p className="subtle-note live-settings-security">
 						{activeSection === "multi"
-							? "Multi 协作方案通过上方「仅保存 / 保存并应用」独立管理。"
+							? "仅保存不会切换方案。保存并应用会让后续任务使用新方案。"
 							: activeSection === "connection"
 								? "密钥仅在本机加密保存。测试会发送一条模型请求，可能产生用量。"
 								: connectionChanged
@@ -1755,10 +1773,10 @@ export function SettingsDialog({
 						<button type="button" disabled={pending} className="secondary-button" onClick={() => void requestClose()}>
 							取消
 						</button>
-						{(activeSection !== "multi" || generalSettingsChanged || connectionChanged) && (
+						<div ref={setMultiActions} className="cc-profile-actions" />
+						{activeSection !== "multi" && (
 							<button
-								type={activeSection === "multi" ? "button" : "submit"}
-								onClick={activeSection === "multi" ? () => void save() : undefined}
+								type="submit"
 								disabled={saveBlocked}
 								className="primary-button"
 							>

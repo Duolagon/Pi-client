@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { formatEffort } from "./effort-labels.ts";
 import { useEffect, useState } from "react";
 import { Crown, Code2, ScanLine } from "lucide-react";
@@ -67,7 +68,9 @@ export function MultiProfileEditor({
 	settings,
 	apply,
 	onDirty,
+	actions,
 }: {
+	actions: HTMLElement | null;
 	settings: Settings;
 	apply(s: Snapshot): void;
 	onDirty(value: boolean): void;
@@ -377,9 +380,11 @@ export function MultiProfileEditor({
 							}}
 						/>
 					</label>
+					{actions && createPortal(<>
 					<button
 						type="button"
 						className="secondary-button"
+						data-save-profile
 						disabled={busy || !canSave}
 						onClick={() => void update({ type: "save", name, config: draft })}
 					>
@@ -393,6 +398,7 @@ export function MultiProfileEditor({
 					>
 						保存并应用
 					</button>
+					</>, actions)}
 				</div>
 				{notice ? (
 					<div className={notice.error ? "live-error" : "live-notice"} role={notice.error ? "alert" : "status"}>

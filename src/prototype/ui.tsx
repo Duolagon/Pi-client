@@ -117,6 +117,7 @@ export function Modal({
 			<div className="cc-modal-window-drag" aria-hidden="true" />
 			<div className="modal-shell">
 				<header>
+					{opener.current?.closest(".cc-hub-jump-btn") && <button type="button" className="cc-mini-btn" onClick={close}>← 返回设置</button>}
 					<h2 title={title}>{title}</h2>
 					<IconButton icon={X} label="关闭对话框" onClick={close} />
 				</header>

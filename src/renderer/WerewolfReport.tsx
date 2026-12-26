@@ -509,7 +509,7 @@ function ClaimEvidence({
 				<>
 					<dt>复现</dt>
 					<dd>
-						<pre tabIndex={0} aria-label="复现步骤">{evidence.reproduction}</pre>
+						<details><summary>查看复现步骤</summary><pre tabIndex={0} aria-label="复现步骤">{evidence.reproduction}</pre></details>
 					</dd>
 				</>
 			)}
@@ -720,6 +720,13 @@ export function WerewolfReportDialog({
 					</div>
 				)}
 				<ReceiptList review={review} />
+				<div className="cc-evidence-overview">
+					<strong>回答核验 · {counts.contradicted} 项矛盾 · {counts.unverified} 项待核验 · {counts.gap} 项未提及</strong>
+					<p>{counts.contradicted ? "回答与证据不一致。先定位原话，再核对实测结果。" :
+						counts.gap || counts.unverified ? "部分结论尚未验证，请补充对应的检查记录。" :
+						review.status === "pending" ? "正在核对回答中的可验证声明。" : "核验仅覆盖提取到的声明，请另行检查代码质量。"}</p>
+					{replayableCount > 0 && <small>可重放 {replayableCount} 项证据，核对原始快照。</small>}
+				</div>
 				{review.scopeIncomplete && <p className="subtle-note">需求或回复超过核验容量，以下仅覆盖部分内容。</p>}
 				{review.requests?.length ? (
 					<details className="cc-ww-coverage">

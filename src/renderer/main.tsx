@@ -128,6 +128,7 @@ import { useWerewolf } from "./useWerewolf.ts";
 import { WerewolfRadarControl, type JumpToWerewolf } from "./WerewolfReport.tsx";
 import { PiLogo, WelcomeArt } from "./Welcome.tsx";
 import "./desktop-surface.css";
+import "./editor-surfaces.css";
 import { ConversationHistory } from "./ConversationHistory.tsx";
 import { MoonWatchIcon } from "./WerewolfIcons.tsx";
 import type { GitCheckpoint } from "../git-types.ts";
@@ -1069,7 +1070,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		}
 	};
 	const sendInitPrompt = () => {
-		app.setDraft("请分析当前项目结构、构建脚本、测试命令和代码规范，创建或更新根目录的 AGENTS.md 项目指南文件。");
+		appendSuggestedPrompt("请分析当前项目结构、构建脚本、测试命令和代码规范，创建或更新根目录的 AGENTS.md 项目指南文件。", "已加入草稿，确认后发送。");
 	};
 	const runBtw = async (question: string) => {
 		const q = question.trim();
@@ -2414,7 +2415,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								{(moreMenuNodeRef) => (
 								<div ref={moreMenuNodeRef} className="cc-more-menu" role="menu" aria-label="更多工具菜单">
 									<div className="cc-more-group">
-										<div className="cc-more-label">工作区与会话</div>
+										<div className="cc-more-label">项目与工作区</div>
 										<button
 											type="button"
 											role="menuitem"
@@ -2497,7 +2498,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 									</div>
 									<div className="cc-more-divider" />
 									<div className="cc-more-group">
-										<div className="cc-more-label">能力与控制</div>
+										<div className="cc-more-label">扩展与权限</div>
 										<button
 											type="button"
 											role="menuitem"
@@ -2536,6 +2537,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 											<SlidersHorizontal size={14} />
 											<span>工具与权限</span>
 										</button>
+										<div className="cc-more-label">会话管理</div>
 										<button
 											type="button"
 											role="menuitem"
@@ -3592,6 +3594,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 						const terminal = await api.terminals.mcpOAuth(id, name);
 						setFocusedTerminal({ conversationId: id, terminalId: terminal.id });
 						setMcpOpen(false);
+						setSettings(false);
 						setTerminalOpen(true);
 					} : undefined}
 					project={snapshot.active?.project}
@@ -3615,8 +3618,6 @@ function Desktop({ api }: { api: DesktopAPI }) {
 						if (connecting) requestAnimationFrame(() => composerInputRef.current?.focus());
 					}}
 					onOpenHub={(target) => {
-						setSettings(false);
-						setConnecting(false);
 						if (target === "tools" || target === "permissions" || target === "hooks" || target === "skills") setControlsTab(target);
 						else if (target === "mcp") setMcpOpen(true);
 						else if (target === "agents") setAgentsOpen(true);
@@ -3982,6 +3983,11 @@ function Desktop({ api }: { api: DesktopAPI }) {
 			{tasksOpen && (
 				<TasksDrawer
 					drafts={taskDrafts.current}
+					onInsertExample={(text) => {
+						setTasksOpen(false);
+						setTasksTab(undefined);
+						appendSuggestedPrompt(text, "示例已加入草稿，可编辑后发送。");
+					}}
 					key={snapshot.active?.id}
 					running={running}
 					conversations={snapshot.conversations}
@@ -4020,7 +4026,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 					snapshot={snapshot}
 					usage={usage}
 					gitBranch={gitSummary?.branch}
-					onInitPrompt={sendInitPrompt}
+					onInitPrompt={() => { setSettings(false); sendInitPrompt(); }}
 					onCompact={async (customInstructions) => {
 						await app.command({ type: "compact", ...(customInstructions ? { customInstructions } : {}) });
 						await app.refresh();
