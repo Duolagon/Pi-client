@@ -4,7 +4,7 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { formatPullRequestCommentsPrompt, readPullRequest, readPullRequestComments, setPullRequestAutoMerge } from "../src/review-service.ts";
-import { groupSidebarConversations, projectHistory } from "../src/renderer/subagent-panel-state.ts";
+import { groupSidebarConversations, organizeProjectHistory, projectHistory, projectLabels } from "../src/renderer/subagent-panel-state.ts";
 import type { Conversation } from "../src/shared.ts";
 import { evaluatePermission } from "../src/permission-policy.ts";
 import { buildSeatbeltProfile } from "../src/sandbox.ts";
@@ -454,4 +454,31 @@ test("project history preserves project boundaries, pinned and custom ordering a
 	]);
 	assert.equal(history.childrenByParent.get("a")?.[0].id, "child");
 	assert.equal(history.archived[0].id, "archived");
+});
+
+test("sidebar groups inactive empty projects without removing archives or changing background project order", () => {
+	const paths = Array.from({ length: 15 }, (_, i) => "/workspace/" + i);
+	const items = paths.map((project, i): Conversation => ({
+		project, id: String(i), title: "会话 " + i, updatedAt: 1000 + i, archived: i >= 4,
+	}));
+	const history = groupSidebarConversations(items);
+	const { tree, otherProjects } = organizeProjectHistory(history.groups, paths, paths[2]);
+	assert.deepEqual(tree.map(p => p.path), [paths[2], paths[0], paths[1], paths[3]]);
+	assert.deepEqual(otherProjects, paths.slice(4));
+	assert.equal(history.archived.length, 11);
+	items[1].updatedAt += 600;
+	assert.deepEqual(organizeProjectHistory(groupSidebarConversations(items).groups, paths, paths[2]).tree.map(p => p.path),
+		tree.map(p => p.path));
+	const archived = organizeProjectHistory(history.groups, paths, paths[4]);
+	assert.deepEqual(archived.tree[0], { path: paths[4], sections: [] });
+	assert.deepEqual(archived.otherProjects, paths.slice(5));
+	assert.deepEqual(organizeProjectHistory([], [paths[4]], paths[4]), {
+		tree: [{ path: paths[4], sections: [] }], otherProjects: [],
+	});
+});
+
+test("sidebar disambiguates duplicate project names even when the parent names also match", () => {
+	const paths = ["/projects/dev/src/app", "/projects/test/src/app", "/opt/app", "/opt/server", "/app"];
+	const labels = projectLabels(paths.map(path => ({ path, name: path.split("/").at(-1)! })));
+	assert.deepEqual([...labels.values()], ["dev/src/app", "test/src/app", "opt/app", "server", "/app"]);
 });

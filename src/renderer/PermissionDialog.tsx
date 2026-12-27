@@ -15,6 +15,13 @@ export interface SubagentApprovalSource {
 	rootConversationId: string;
 }
 
+const approvalTitle = /^允许执行\s+([^\s？?（]+)(（远端写入，仅本次）)?[？?]?$/;
+
+/** Presentation only. An approval can be pending even while its decision card is hidden. */
+export function pendingApprovalTool(request?: RpcExtensionUIRequest) {
+	return request?.method === "confirm" ? approvalTitle.exec(request.title)?.[1] : undefined;
+}
+
 export function PermissionDialog({
 	request,
 	inline = false,
@@ -92,7 +99,7 @@ export function PermissionDialog({
 	const answersComplete = parsedQuestions?.every((_, index) =>
 		Boolean(questionAnswers[String(index)]?.length || questionCustom[String(index)]?.trim()),
 	);
-	const toolMatch = /^允许执行\s+([^\s？?（]+)(（远端写入，仅本次）)?[？?]?$/.exec(title);
+	const toolMatch = approvalTitle.exec(title);
 	const inferredTool = toolMatch?.[1];
 	const singleRemoteUse = Boolean(toolMatch?.[2]);
 
@@ -287,7 +294,7 @@ export function PermissionDialog({
 									<p>本次操作将立即执行。此后匹配{inferredTool === "bash" ? "命令前缀" : "工具规则"} <code>{allowSelector.label}</code> 的请求可自动通过，直到撤销。
 										{(inferredTool === "write" || inferredTool === "edit") && "授权涵盖其他文件。"}
 									</p>
-									<p>可在「更多工具 → 工具与权限」撤销。</p>
+									<p>可在「更多工具 → 工具与权限 → 权限规则」撤销。</p>
 									<div className="dialog-actions">
 										{manageRules && <button type="button" className="cc-mini-btn" onClick={() => { setShowRule(false); manageRules(); }} disabled={pending}>管理规则</button>}
 										<button type="button" className="secondary-button" data-autofocus disabled={pending} onClick={() => setShowRule(false)}>取消</button>

@@ -15,6 +15,13 @@ export const runLabels: Record<RunPhase, string> = {
 	stopped: "已停止",
 };
 
+export function desktopErrorMessage(cause: unknown): string {
+	const raw = cause instanceof Error ? cause.message : String(cause);
+	const message = raw.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
+	if (message.startsWith("Agent is already processing.")) return "上一轮仍在处理，本次指令未发送。请稍后重试。";
+	return message;
+}
+
 export function toolPhase(name: string, args: unknown): "editing" | "testing" | "running" {
 	if (/^(?:edit|write|multiedit|notebookedit)$/i.test(name)) return "editing";
 	const command = (args as { command?: unknown } | null)?.command;

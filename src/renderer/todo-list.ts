@@ -1,11 +1,14 @@
-/** Pure helpers for the Claude Code style checklist: labels, the visible window, and per-call deltas. */
+import type { Message } from "../shared.ts";
+import type { TodoRecord } from "../todo-types.ts";
+import { parseTodoWrite, type TodoWriteItem } from "../todo-write.ts";
+import { isChecklistStale } from "../task-eta.ts";
 
-export interface TodoLike {
-	id: string;
-	content: string;
-	activeForm?: string;
-	status: "pending" | "in_progress" | "completed";
+export interface TodoItem extends TodoWriteItem {
+	startedAt?: number;
+	completedAt?: number;
 }
+
+export type TodoLike = TodoWriteItem;
 
 /** The in_progress item reads in its present-continuous form, like a spinner line. */
 export function todoLabel(item: TodoLike): string {
@@ -65,15 +68,82 @@ export function todoDelta(previous: readonly TodoLike[] | undefined, next: reado
 	return `${parts.join("，")} · ${progress}`;
 }
 
-/** The list each TodoWrite call replaced, keyed by tool call id, scanning calls in transcript order. */
-export function previousTodoLists(
-	calls: Iterable<{ id: string; todos: readonly TodoLike[] }>,
-): Map<string, readonly TodoLike[] | undefined> {
-	const previous = new Map<string, readonly TodoLike[] | undefined>();
-	let last: readonly TodoLike[] | undefined;
-	for (const call of calls) {
-		previous.set(call.id, last);
-		last = call.todos;
+export interface TodoHistory {
+	updates: Map<string, { todos: TodoItem[]; delta: string }>;
+	latest?: { todos: TodoItem[]; timestamp: number; messageIndex: number };
+}
+
+/** One source for the transcript, pinned checklist and composer. A proposal, even one
+ * already in the live tool queue, cannot change the checklist until its receipt arrives. */
+export function confirmedTodoHistory(messages: readonly Message[]): TodoHistory {
+	const history: TodoHistory = { updates: new Map() };
+	const pending = new Map<string, unknown>();
+	for (const [messageIndex, msg] of messages.entries()) {
+		if (msg.role === "assistant") {
+			for (const block of msg.content) {
+				if (block.type === "toolCall" && block.name === "TodoWrite") pending.set(block.id, block.arguments);
+			}
+			continue;
+		}
+		if (msg.role !== "toolResult" || msg.toolName !== "TodoWrite" || !pending.has(msg.toolCallId)) continue;
+		const args = pending.get(msg.toolCallId);
+		pending.delete(msg.toolCallId);
+		if (msg.isError !== false) continue;
+		// Older sessions may omit details. If present, the actual result supersedes requested args.
+		const items = parseTodoWrite(msg.details && typeof msg.details === "object" && "todos" in msg.details ? msg.details : args);
+		if (!items) continue;
+		const timestamp = Number.isFinite(msg.timestamp) && msg.timestamp > 0 ? msg.timestamp : 0;
+		const previous = history.latest?.todos;
+		const byId = new Map(previous?.map(item => [item.id, item]));
+		const todos: TodoItem[] = items.map(item => {
+			const prior = byId.get(item.id);
+			if (item.status === "pending") return item;
+			if (item.status === "in_progress") {
+				return { ...item, startedAt: prior?.status === "in_progress" ? prior.startedAt : timestamp || undefined };
+			}
+			return { ...item, startedAt: prior?.startedAt, completedAt: prior?.completedAt ?? (timestamp || undefined) };
+		});
+		history.updates.set(msg.toolCallId, { todos, delta: todoDelta(previous, todos) });
+		history.latest = { todos, timestamp, messageIndex };
 	}
-	return previous;
+	return history;
+}
+
+function sharedItem(item: TodoRecord): TodoItem {
+	const suffix = (item.owner ? ` (@${item.owner})` : "") + (item.blockedBy.length ? ` [阻塞于 #${item.blockedBy.join(", #")}]` : "");
+	return {
+		id: item.id,
+		content: item.subject + suffix,
+		...(item.activeForm ? { activeForm: item.activeForm + suffix } : {}),
+		status: item.status === "deleted" ? "pending" : item.status,
+		estimatedSeconds: item.estimatedSeconds,
+		startedAt: item.startedAt,
+		completedAt: item.completedAt,
+	};
+}
+
+export function pinnedChecklist(
+	messages: readonly Message[], latest: TodoHistory["latest"], shared: readonly TodoRecord[],
+	running: boolean, dismissed?: string, now = Date.now(),
+) {
+	const latestSharedTs = shared.reduce((max, item) => Math.max(max, item.updatedAt || item.createdAt || 0), 0);
+	const useShared = shared.length > 0 && latestSharedTs >= (latest?.timestamp ?? 0);
+	const items = useShared ? shared.filter(item => item.status !== "deleted").map(sharedItem) : latest?.todos ?? [];
+	const lastUpdateTs = useShared ? latestSharedTs : latest?.timestamp ?? 0;
+	const sig = `${useShared ? "shared" : "write"}:${lastUpdateTs}:${items.map(t => `${t.id}=${t.status}`).join(",")}`;
+	let userTurnsAfter = 0;
+	if (items.length) {
+		for (const [index, msg] of messages.entries()) {
+			if (msg.role !== "user") continue;
+			if (useShared ? latestSharedTs > 0 && msg.timestamp > latestSharedTs : index > (latest?.messageIndex ?? -1)) userTurnsAfter++;
+		}
+	}
+	const hidden = dismissed === sig || isChecklistStale({
+		isRunning: running,
+		completedUserTurnsAfterLastUpdate: Math.max(0, userTurnsAfter - Number(running)),
+		userTurnsAfterLastUpdate: userTurnsAfter,
+		allCompleted: items.every(item => item.status === "completed"),
+		staleAgeMs: lastUpdateTs > 0 ? Math.max(0, now - lastUpdateTs) : undefined,
+	});
+	return { items: hidden ? [] : items, useShared, sig };
 }

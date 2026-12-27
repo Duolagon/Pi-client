@@ -47,3 +47,30 @@ test("task views replay new messages and approvals once across late snapshots", 
 	await requests[2].promise;
 	assert.deepEqual(view?.history.messages, [message("finalized"), message("follow-up")]);
 });
+
+test("a child engine error clears approvals and live tools even across a late snapshot", async () => {
+	for (const delayed of [true, false]) {
+		const baseline = Promise.withResolvers<TaskSnapshot>();
+		let listener: ((packet: DesktopEvent) => void) | undefined;
+		let view: Parameters<Parameters<typeof watchTaskTranscript>[2]>[0] | undefined;
+		const watch = watchTaskTranscript({ id: "task", conversationId: "child" }, {
+			snapshot: () => baseline.promise,
+			onEvent(callback) { listener = callback; return () => { listener = undefined; }; },
+		}, next => { view = next; }, assert.fail);
+		const release = async () => {
+			baseline.resolve({ eventSequence: 1, messages: [message("keep")], pendingUI: [] });
+			await baseline.promise;
+		};
+		if (!delayed) await release();
+		const send = (sequence: number, event: DesktopEvent["event"]) =>
+			listener?.({ conversationId: "child", sequence, event });
+		send(2, { type: "tool_execution_start", toolCallId: "file", toolName: "write", args: {} });
+		send(3, approval);
+		send(4, { type: "desktop_error", message: "Pi exited" });
+		if (delayed) await release();
+		assert.deepEqual(view?.pendingUI, []);
+		assert.deepEqual(view?.history.tools, {});
+		assert.deepEqual(view?.history.messages, [message("keep")]);
+		watch.close();
+	}
+});

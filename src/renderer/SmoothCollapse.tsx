@@ -42,7 +42,7 @@ export function SmoothCollapse({
 			};
 		}
 		setExpanded(false);
-		const timer = setTimeout(() => setMounted(false), 270);
+		const timer = setTimeout(() => setMounted(false), 230);
 		return () => clearTimeout(timer);
 	}, [open, reducedMotion]);
 
@@ -101,7 +101,7 @@ export function AnimatedDetails({
 			setClosingHold(false);
 			return;
 		}
-		const timer = window.setTimeout(() => setClosingHold(false), 260);
+		const timer = window.setTimeout(() => setClosingHold(false), 230);
 		return () => window.clearTimeout(timer);
 	}, [isOpen]);
 

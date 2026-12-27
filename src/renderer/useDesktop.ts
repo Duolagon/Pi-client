@@ -4,8 +4,8 @@ import { emptyDraft, mergeDrafts, type ComposerAttachment, type ComposerDraft, t
 import { temporaryModelNotice } from "../model-routing.ts";
 import { commandLogNotice } from "../command-log.ts";
 import { readDraft, writeDraft } from "./draft-storage.ts";
-import { phaseFromEvent, phaseFromSnapshot, type RunPhase } from "./run-status.ts";
-import { applyEvent, transcript, type Transcript } from "./messages.ts";
+import { desktopErrorMessage, phaseFromEvent, phaseFromSnapshot, type RunPhase } from "./run-status.ts";
+import { applyEvent, settleTranscript, transcript, type Transcript } from "./messages.ts";
 import { useReadingTrail } from "./useReadingTrail.ts";
 
 type CompactionEnd = Extract<DesktopEvent["event"], { type: "compaction_end" }>;
@@ -159,7 +159,7 @@ export function useDesktop(api: DesktopAPI) {
 	const refreshLatest = useRef<() => Promise<void>>(async () => {});
 	const listener = useRef<(packet: DesktopEvent, replay?: boolean) => void>(() => {});
 	const fail = useCallback((cause: unknown) => {
-		setError(cause instanceof Error ? cause.message : String(cause));
+		setError(desktopErrorMessage(cause));
 	}, []);
 	const loadDraft = useCallback(async (id: string) => {
 		try {
@@ -218,7 +218,7 @@ export function useDesktop(api: DesktopAPI) {
 			flushPendingHistory();
 			setHistory((current) => {
 				if (!current.messages.length) return transcript(next.messages, next.liveTranscript);
-				return next.engineStatus === "error" ? { ...current, streamingIndex: null, tools: {} } : current;
+				return next.engineStatus === "error" ? settleTranscript(current) : current;
 			});
 		} else {
 			if (historyRaf.current !== null) {
@@ -334,6 +334,7 @@ export function useDesktop(api: DesktopAPI) {
 		if (event.type === "desktop_error") {
 			setSnapshot(prev => prev?.retryWait ? { ...prev, retryWait: undefined } : prev);
 			flushPendingHistory();
+			setHistory(settleTranscript);
 			fail(event.message);
 			setRunning(false);
 			setBashBusy(false);
@@ -476,8 +477,7 @@ export function useDesktop(api: DesktopAPI) {
 			await refresh();
 		} catch (cause) {
 			if (owner !== activeId.current) return;
-			const message = (cause instanceof Error ? cause.message : String(cause)).replace(/^Error invoking remote method .*?: Error: /, "");
-			fail(message);
+			fail(cause);
 		}
 	};
 	const send = async (value: Prompt, input?: ComposerDraft, delivery?: Prompt["streamingBehavior"]) => {

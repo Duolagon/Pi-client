@@ -231,7 +231,7 @@
       }
     }
     sync() {
-      if (!this.active || this.hidden) {
+      if (!this.isConnected || !this.active || this.hidden) {
         this.stop();
         return;
       }
@@ -243,9 +243,11 @@
         this.canvas.width = this.canvas.height = side;
       }
       let p = this.getAttribute("palette");
-      this.colors = Object.prototype.hasOwnProperty.call(palettes, p)
-        ? palettes[p]
-        : palettes[this.dark.matches ? "chalk" : "ink"];
+      this.colors = /^(#[a-f0-9]{6},){2}#[a-f0-9]{6}$/i.test(p)
+        ? p.split(",")
+        : Object.prototype.hasOwnProperty.call(palettes, p)
+          ? palettes[p]
+          : palettes[this.dark.matches ? "chalk" : "ink"];
       this.canvas.setAttribute(
         "aria-label",
         this.getAttribute("label") || "正在执行",
@@ -256,6 +258,12 @@
         this.last = null;
       }
       if (!this.running || this.reduce.matches) this.stop();
+      // Use the same balanced triangle for reduced motion, even if the
+      // preference changes halfway through a close pass of two bodies.
+      if (this.reduce.matches && this.time !== 0) {
+        this.time = 0;
+        this.track = score();
+      }
       this.draw();
       if (this.running && !this.reduce.matches && this.frame == null)
         this.frame = requestAnimationFrame(this.onFrame);

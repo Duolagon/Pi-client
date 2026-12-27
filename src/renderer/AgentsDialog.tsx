@@ -1,3 +1,4 @@
+import { PERMISSION_SHORT_LABEL } from "./model-labels.ts";
 import { useEffect, useState } from "react";
 import { Bot, Plus, Save, Trash2 } from "lucide-react";
 import { Modal } from "../prototype/ui.tsx";
@@ -35,7 +36,7 @@ const permissionModeOptions: { value: AgentPermissionMode | ""; label: string }[
 	{ value: "default", label: "手动确认 (default)" },
 	{ value: "acceptEdits", label: "自动接受编辑 (acceptEdits)" },
 	{ value: "plan", label: "计划模式 (plan)" },
-	{ value: "dontAsk", label: "未授权操作自动拒绝 (dontAsk)" },
+	{ value: "dontAsk", label: `${PERMISSION_SHORT_LABEL.dontAsk} (dontAsk)` },
 	{ value: "bypassPermissions", label: "跟随全局放行 (bypassPermissions)" },
 	{ value: "read", label: "只读浏览 (read)" },
 ];

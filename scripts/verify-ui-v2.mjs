@@ -30,9 +30,20 @@ export async function verifyDesktopLayout({ application, page, root, openMore, s
 	const log = name => console.log("✓", name);
 	try {
 		await size(780, 620);
+		assert.ok(await page.locator(".cl-side-title").evaluate(e => !e.clientWidth || e.scrollWidth <= e.clientWidth));
 		await draft.fill("保留这份草稿");
 		await add.press("ArrowDown");
 		await page.waitForFunction(() => document.activeElement?.textContent === "添加附件");
+		await page.keyboard.press("Escape");
+		assert.ok(await add.evaluate(node => node === document.activeElement));
+		await add.press("ArrowUp");
+		const tier = btn("编排档位");
+		await page.waitForFunction(() => document.activeElement?.classList.contains("pi-tier-link"));
+		await tier.press("ArrowRight");
+		await page.waitForFunction(() => document.activeElement?.matches('.pi-tier-list [aria-pressed="true"]'));
+		await shot("tier");
+		await page.keyboard.press("Escape");
+		await page.waitForFunction(() => document.activeElement?.classList.contains("pi-tier-link"));
 		await page.keyboard.press("Escape");
 		assert.ok(await add.evaluate(node => node === document.activeElement));
 		await btn("更多工具").click();
@@ -44,6 +55,21 @@ export async function verifyDesktopLayout({ application, page, root, openMore, s
 		await page.keyboard.press("Escape");
 		assert.equal(await draft.inputValue(), "保留这份草稿");
 		await draft.fill("");
+		await add.click();
+		await page.getByRole("button", { name: /快捷指令/ }).click();
+		const options = page.locator("#cc-slash-commands .cc-slash-item");
+		await options.first().waitFor();
+		await settle();
+		assert.equal(await options.first().getAttribute("aria-selected"), "true");
+		await options.first().click({ button: "middle" });
+		assert.equal(await draft.inputValue(), "/");
+		await draft.press("ArrowDown");
+		await draft.press("ArrowDown");
+		assert.equal(await options.nth(2).getAttribute("aria-selected"), "true");
+		await settle();
+		assert.equal(await options.first().evaluate(e => getComputedStyle(e).backgroundColor), "rgba(0, 0, 0, 0)");
+		await draft.press("Escape");
+		await draft.fill("");
 		await page.locator(".cc-status-hud-trigger").click();
 		await settle();
 		const stats = await page.getByRole("region", { name: "会话遥测明细" }).boundingBox();
@@ -51,6 +77,17 @@ export async function verifyDesktopLayout({ application, page, root, openMore, s
 		await page.keyboard.press("Escape");
 		log("Keyboard navigation, compact HUD bounds and draft retention");
 		await btn("设置").click();
+		await btn("权限与外观").click();
+		const rules = btn("管理权限规则");
+		await rules.click();
+		await page.getByRole("tab", { name: /权限规则/, selected: true }).waitFor();
+		await btn("← 返回设置").click();
+		await page.waitForFunction(() => document.activeElement?.classList.contains("pi-open-rules"));
+		await selectValue(selectControl("默认权限"), "read");
+		assert.ok(await rules.isDisabled());
+		await selectValue(selectControl("默认权限"), "ask");
+		await page.waitForFunction(() => document.querySelector(".pi-open-rules:enabled"));
+		log("Rule shortcut returns focus, protects pending edits and re-enables on revert");
 		await btn("模型路由与评审").click();
 		for (const name of ["狼人杀 · 自动核验", "圣杯祈愿 · 手动鉴定"]) {
 			assert.equal(await page.getByRole("checkbox", { name, exact: true }).isChecked(), false);
@@ -118,6 +155,11 @@ export async function verifyDesktopLayout({ application, page, root, openMore, s
 				await btn("放弃当前草稿").click();
 			}
 			if (name === "工具与权限") {
+				const filter = page.getByRole("textbox", { name: "过滤工具", exact: true });
+				await filter.fill("读取文件和图片");
+				await page.locator(".cc-tool-ctrl-name strong").getByText("read", { exact: true }).waitFor();
+				assert.equal(await page.locator(".cc-tool-ctrl-name strong").getByText("bash", { exact: true }).count(), 0);
+				await filter.fill("");
 				await page.locator(".pi-tool-description summary").first().click();
 				await page.locator(".pi-tool-description p").first().waitFor();
 				const description = page.locator(".pi-tool-description[open] p").first();
@@ -236,6 +278,44 @@ export async function verifyDesktopLayout({ application, page, root, openMore, s
 		assert.equal(await page.getByRole("dialog").locator(".history-preview li").count(), total - 3);
 		await page.getByRole("dialog").getByRole("button", { name: "取消", exact: true }).click();
 		log("Folding a project clears its selected conversations from the deletion preview");
+		await history.getByRole("button", { name: "取消", exact: true }).click();
+		const paths = ["billing", "dev/src/app", "test/src/app", ...Array.from({ length: 10 }, (_, i) => "sample-" + i)]
+			.map(name => join(root, name));
+		await Promise.all(paths.map(path => mkdir(path, { recursive: true })));
+		const archivedId = await page.evaluate(async dirs => {
+			let archived;
+			for (const [index, dir] of dirs.entries()) {
+				const id = (await window.pi.selectProject(dir)).active.id;
+				if (index < 2) await window.pi.renameConversation(id, index ? "调整窄窗口布局" : "核对本月账单");
+				else {
+					await window.pi.updateConversationMeta(id, { archived: true });
+					archived ??= id;
+				}
+			}
+			await window.pi.selectProject(dirs[1]);
+			return archived;
+		}, paths);
+		await openMore("刷新会话");
+		const other = history.getByRole("button", { name: "其他项目 (11)", exact: true });
+		await other.waitFor();
+		assert.equal(await other.getAttribute("aria-expanded"), "false");
+		assert.equal(await history.locator(".pi-project").count(), 4);
+		assert.equal(await history.locator(".pi-project .cl-side-empty").count(), 0);
+		assert.equal(await history.locator(".pi-project").first().locator(".cl-workspace-row.active").innerText(), "dev/src/app");
+		assert.equal(await history.getByRole("button", { name: "test/src/app", exact: true }).count(), 0);
+		assert.ok((await other.boundingBox()).height <= 36);
+		await shot("projects-grouped");
+		await other.press("Enter");
+		assert.equal(await history.locator("#sidebar-other-projects .cl-workspace-row").count(), 11);
+		await history.getByRole("button", { name: "test/src/app", exact: true }).press("Enter");
+		await history.locator('.cl-archived-list [aria-current="page"][data-conv-id="' + archivedId + '"]').waitFor();
+		assert.equal(await history.locator(".pi-project").first().locator(".cl-workspace-row.active").innerText(), "test/src/app");
+		assert.equal(await history.locator(".pi-project .cl-side-empty").count(), 1);
+		assert.equal(await btn("其他项目 (10)").getAttribute("aria-expanded"), "false");
+		await btn("本项目").click();
+		assert.equal(await history.locator(".pi-project").count(), 1);
+		assert.equal(await history.getByRole("button", { name: /^其他项目/ }).count(), 0);
+		log("15 projects, 11 archive-only folders, keyboard switching, same-name folders and project scope");
 	} finally {
 		await win.dispose();
 	}

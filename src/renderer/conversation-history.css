@@ -1,5 +1,5 @@
 /* Keep scope and destructive actions reachable in long histories. */
-.cl-side-scroll { scroll-padding-top: 46px; }
+.cl-side .cl-side-scroll { scroll-padding-top: 46px; }
 .cl-side-scroll:has(.history-delete) { scroll-padding-top: 80px; }
 .cl-side .cl-workspace-list { max-height: min(24vh, 150px); overflow-y: auto; scrollbar-width: thin; }
 .cl-side .cl-side-workspaces { padding-block: 6px; margin-bottom: 4px; }
@@ -21,6 +21,17 @@
 	font-size: 12px;
 }
 .history-bar strong { padding-left: var(--side-row-inset); font-weight: 600; }
+.history-other .cl-workspace-row {
+	min-height: 32px;
+	padding-inline-start: 29px;
+	gap: 8px;
+}
+.cl-side-history .pi-project .cl-side-empty {
+	margin: 0;
+	padding-block: 4px 6px;
+	line-height: 18px;
+}
+.cl-side-history .cl-section-toggle { min-height: 32px; }
 .history-bar > button { flex: none; }
 .history-bar button {
 	padding: 5px 8px;
@@ -56,10 +67,11 @@
 }
 .cl-side-history .cl-conv-copy { grid-template-columns: minmax(0, 1fr); }
 .cl-side-history .cl-conv-line, .cl-side-history .cl-conv-sub { justify-content: space-between; gap: 8px; }
-.cl-conv time { flex: none; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--cl-3); }
+.cl-conv time { flex: none; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--cl-3); }
+.cl-side-history .cl-conv-status { font-size: 12px; line-height: 16px; }
 .cl-conv[role="checkbox"][aria-checked="false"] .cl-conv-title { color: var(--cl-text); font-weight: 500; }
 .cl-conv[role="checkbox"]:disabled { opacity: .72; }
-.cl-conv[role="checkbox"]:disabled .cl-conv-status { padding: 0; color: var(--cl-2); font-size: 11px; }
+.cl-conv[role="checkbox"]:disabled .cl-conv-status { padding: 0; color: var(--cl-2); }
 .history-check {
 	display: grid;
 	place-items: center;
@@ -94,5 +106,5 @@
 }
 .history-preview li { display: grid; gap: 4px; padding: 10px 4px; overflow-wrap: anywhere; }
 .history-preview li + li { border-top: 1px solid var(--cl-line); }
-.history-preview strong { font-size: 13px; font-weight: 550; }
+.history-preview strong { font-size: 13px; font-weight: 600; }
 .history-preview span { font-size: 12px; color: var(--cl-3); }

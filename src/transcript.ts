@@ -14,23 +14,68 @@ export interface Transcript {
 	messages: Message[];
 	streamingIndex: number | null;
 	tools: Record<string, ToolProgress>;
+	batch?: ToolBatch;
 }
-/** Only the current assistant and unfinished tool executions are retained by the host. */
+/** Only the current assistant, live tools and transient batch statuses are retained by the host. */
 export interface LiveTranscript {
 	assistant?: Assistant;
 	tools: Record<string, ToolProgress>;
+	batch?: ToolBatch;
+}
+type ToolBatch = Record<string, "queued" | "preparing" | "running" | "done" | "error">;
+
+// Pi prepares parallel calls in order and may hold all receipts until the last
+// approval. Keep only top-level IDs and outcomes, separate from live tools used
+// by permission checks. A settled or reopened transcript has no queued calls.
+function nextBatch(batch: ToolBatch | undefined, event: DesktopEvent["event"]): ToolBatch | undefined {
+	if (event.type === "message_end" && event.message.role === "assistant") {
+		if (event.message.stopReason !== "toolUse") return;
+		const calls = event.message.content.filter(block => block.type === "toolCall");
+		return calls.length > 1 ? Object.fromEntries(calls.map(call => [call.id, "queued"])) : undefined;
+	}
+	if (!batch || (event.type === "message_start" && event.message.role === "assistant")) return;
+	// Each start precedes permission checks. While the next call needs a
+	// decision, earlier prepared calls are still queued for the parallel run.
+	if (event.type === "tool_execution_start" && Object.hasOwn(batch, event.toolCallId)) {
+		const next = { ...batch };
+		for (const id of Object.keys(next)) if (next[id] === "preparing") next[id] = "queued";
+		next[event.toolCallId] = "preparing";
+		return next;
+	}
+	if (event.type === "tool_execution_update" && (batch[event.toolCallId] === "queued" || batch[event.toolCallId] === "preparing"))
+		return { ...batch, [event.toolCallId]: "running" };
+	if (event.type === "tool_execution_end" && Object.hasOwn(batch, event.toolCallId))
+		return { ...batch, [event.toolCallId]: event.isError ? "error" : "done" };
+	if (event.type === "message_end" && event.message.role === "toolResult") {
+		const next = { ...batch };
+		delete next[event.message.toolCallId];
+		return Object.keys(next).length ? next : undefined;
+	}
+	return batch;
 }
 export function transcript(messages: Message[], live?: LiveTranscript): Transcript {
+	const current = live?.assistant;
+	const tail = messages.at(-1);
+	// Pi appends the final response before awaiting extension hooks and publishing
+	// message_end. A concurrent get_messages can therefore include the live reply.
+	// Reuse its slot so the pending message_end can still apply hook replacements.
+	const overlaps = current && tail?.role === "assistant" &&
+		Number.isFinite(current.timestamp) && current.timestamp === tail.timestamp &&
+		current.provider === tail.provider && current.api === tail.api && current.model === tail.model &&
+		(!current.responseId || !tail.responseId || current.responseId === tail.responseId);
 	return {
-		messages: live?.assistant ? [...messages, live.assistant] : messages,
-		streamingIndex: live?.assistant ? messages.length : null,
+		messages: current && !overlaps ? [...messages, current] : messages,
+		streamingIndex: current ? (overlaps ? messages.length - 1 : messages.length) : null,
 		tools: live?.tools ?? {},
+		batch: live?.batch,
 	};
 }
 
 /** Project active output without caching finalized conversation history or raw events. */
 export function applyLiveEvent(state: LiveTranscript, event: DesktopEvent["event"]): LiveTranscript {
 	if (event.type === "agent_settled" || event.type === "desktop_error") return { tools: {} };
+	const batch = nextBatch(state.batch, event);
+	if (batch !== state.batch) state = { ...state, batch };
 	if (event.type === "message_start" && event.message.role === "assistant")
 		return { ...state, assistant: event.message };
 	if (event.type === "message_update" && state.assistant) {
@@ -56,8 +101,19 @@ export function applyLiveEvent(state: LiveTranscript, event: DesktopEvent["event
 	return state;
 }
 
+/** A lost engine cannot finish pending calls. Keep text and confirmed outcomes
+ * (including a batch decision awaiting its receipt), but never imply a write succeeded. */
+export function settleTranscript(state: Transcript): Transcript {
+	const tools = Object.fromEntries(Object.entries(state.tools).filter(([, tool]) => tool.status !== "running"));
+	const completed = Object.entries(state.batch ?? {}).filter(([, status]) => status === "done" || status === "error");
+	return { ...state, streamingIndex: null, tools, batch: completed.length ? Object.fromEntries(completed) : undefined };
+}
+
 /** Reconstruct delta-only RPC messages; message_end is authoritative. */
 export function applyEvent(state: Transcript, event: DesktopEvent["event"]): Transcript {
+	if (event.type === "desktop_error" || event.type === "agent_settled") return settleTranscript(state);
+	const batch = nextBatch(state.batch, event);
+	if (batch !== state.batch) state = { ...state, batch };
 	if (event.type === "message_start" && event.message.role === "assistant") {
 		return { ...state, messages: [...state.messages, event.message], streamingIndex: state.messages.length };
 	}

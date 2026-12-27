@@ -52,6 +52,7 @@ test("quality features require separate opt-in even for a legacy conversation an
 	const base = { permission: "ask", theme: "grail" } as const;
 	assert.equal((await service.werewolfState(id)).enabled, false);
 	assert.equal((await service.grailState(id)).readiness, "disabled");
+	assert.equal(service.grailWatchTarget(), undefined);
 	await assert.rejects(service.startGrail(id), /圣杯祈愿/);
 	await assert.rejects(service.sealGrailWish(id), /圣杯祈愿/);
 	await assert.rejects(service.setWerewolfEnabled(id, true), /狼人杀/);
@@ -65,7 +66,9 @@ test("quality features require separate opt-in even for a legacy conversation an
 	await service.saveSettings({ ...base, werewolfEnabled: false, grailEnabled: true });
 	assert.equal((await service.werewolfState(id)).enabled, false);
 	assert.notEqual((await service.grailState(id)).readiness, "disabled");
+	assert.equal(service.grailWatchTarget()?.conversationId, id);
 	await service.saveSettings({ ...base, grailEnabled: false });
+	assert.equal(service.grailWatchTarget(), undefined);
 	assert.equal((await service.grailState(id)).readiness, "disabled");
 	assert.equal((await service.werewolfState(id)).enabled, false);
 });

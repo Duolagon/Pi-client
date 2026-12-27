@@ -22,7 +22,8 @@
 	padding: 12px 4px;
 	background: color-mix(in srgb, var(--cl-line) 18%, var(--cl-surface));
 }
-.cc-agent-item { padding: 10px; border-radius: 9px; }
+.cc-agent-list .cc-agent-item { padding: 9px 7px; gap: 6px; border-radius: var(--r-md); }
+.cc-agent-list :is(.cc-agent-list-head, .cc-agent-tag) { font-size: var(--fs-sm); }
 .cc-agent-editor { min-height: 0; gap: 0; overflow: hidden; }
 .cc-editor-fields {
 	display: flex;
@@ -36,9 +37,29 @@
 	scroll-padding: 16px;
 }
 .cc-editor-fields > * { flex: none; }
-.cc-editor-fields .field-label { margin: 0; gap: 6px; font-size: 12.5px; line-height: 1.55; }
-.cc-editor-fields :is(input,textarea) { min-width: 0; width: 100%; }
-.cc-editor-fields input:not([type=checkbox]) { min-height: 34px; }
+.cc-editor-fields .field-label {
+	min-width: 0;
+	align-content: start;
+	margin: 0;
+	gap: 6px;
+	font-size: var(--fs-md);
+	font-weight: var(--weight-label);
+	line-height: 1.5;
+	color: var(--cl-1);
+}
+/* The field grid already provides label spacing. Avoid a second inset on dropdowns. */
+.cc-editor-fields .field-label .cc-select-popover.is-field { margin-top: 0; }
+.cc-editor-fields .field-label :is(input:not([type=checkbox]),textarea) {
+	min-width: 0;
+	width: 100%;
+	font-size: var(--fs-md);
+	font-weight: var(--weight-body);
+	line-height: 1.5;
+	padding: 7px 11px;
+	border-radius: var(--r-md);
+}
+.cc-editor-fields .field-label input:not([type=checkbox]) { height: 36px; }
+.cc-editor-fields .cc-agent-editor-head strong { font-size: var(--fs-heading); font-weight: var(--weight-heading); }
 .cc-editor-fields .cc-agent-editor-head button { flex: none; }
 .cc-editor-fields .cc-agent-note { font-size: 12px; line-height: 1.65; }
 .cc-agent-editor .cc-editor-footer {
@@ -62,9 +83,13 @@
 	min-height: 0;
 }
 .cc-skill-layout > * { min-width: 0; overflow: auto; padding: 2px 4px; overscroll-behavior: contain; }
-.cc-skill-layout .cc-skill-form { gap: 12px; font-size: 12.5px; }
+.cc-skill-layout .cc-skill-form {
+	gap: 12px;
+	font-size: var(--fs-md);
+	scroll-padding-bottom: 58px;
+}
 .cc-skill-form > * { flex: none; }
-.cc-skill-form label { display:grid; gap:5px; font-weight: 550; }
+.cc-skill-form label { display:grid; gap:5px; font-weight: var(--weight-label); }
 .cc-skill-form :is(input, textarea) {
 	padding: 8px 10px;
 	width: 100%;
@@ -89,7 +114,7 @@
 }
 .cc-skill-form-actions button { flex: none; }
 .cc-skill-form-actions .cc-agent-error { margin: 0; overflow: auto; max-height: 74px; overflow-wrap: anywhere; }
-.cc-skill-form:has(.cc-agent-error) { scroll-padding-bottom: 96px; }
+.cc-skill-layout .cc-skill-form:has(.cc-agent-error) { scroll-padding-bottom: 96px; }
 .cc-skill-layout .cc-skill-form textarea { min-height: 78px; height: 88px; }
 .cc-agent-list .cc-agent-item-main strong { white-space: normal; overflow-wrap: anywhere; }
 .cc-editor-fields :is(.cc-agent-note,small), .cc-skill-title small { line-height: 1.55; }
@@ -98,12 +123,10 @@
 
 .cc-skill-title { display: flex; align-items: center; gap: 6px; font-size: 13px; flex-wrap: wrap; }
 .cc-skill-title strong { overflow-wrap: anywhere; margin-right: auto; }
-.cc-skill-title small { color: var(--cl-3); }
+.cc-skill-title small { color: var(--cl-3); font-size: var(--fs-sm); }
 .cc-skill-entry, .cc-skill-catalog > details {
-	border: 1px solid var(--cl-line-soft);
-	padding: 11px;
-	margin-bottom: 8px;
-	border-radius: 10px;
+	border-bottom: 1px solid var(--cl-line-soft);
+	padding: 10px 6px;
 	font-size: 12px;
 	line-height: 1.55;
 	overflow-wrap: anywhere;
@@ -111,6 +134,10 @@
 .cc-skill-entry pre { white-space: pre-wrap; font: 12px/1.6 var(--mono); user-select: text; }
 .cc-skill-catalog summary { cursor: pointer; color: var(--cl-2); padding: 6px 0 2px; }
 .cc-skill-entry details:not([open]) summary { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+@media (max-height: 680px) {
+	.cc-agent-editor .cc-editor-fields { gap: 11px; padding-block: 16px; }
+	.cc-skill-layout .cc-skill-form { gap: 8px; }
+}
 @media (min-width: 751px) and (max-width: 820px) {
 	.cc-agents .cc-agent-list { border-right: 1px solid var(--cl-line-soft); border-bottom: none; }
 	.cc-editor-fields .cc-agent-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }

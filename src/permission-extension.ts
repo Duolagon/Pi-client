@@ -4,6 +4,7 @@ import { runCodexController } from "./multi-codex-controller.ts";
 import { nativeControllerProvider, subscriptionProvider } from "./multi-controller-provider.ts";
 import { CODEX_CONTROLLER } from "./multi-agent.ts";
 import { memoryLimit, projectMemoryContext, projectMemoryHeading, projectReferenceContext, userMemoryContext } from "./project-memory.ts";
+import { parseTodoWrite, todoWriteLimits, type TodoWriteItem } from "./todo-write.ts";
 import { staleTodoReminder } from "./todo-reminder.ts";
 import { isDesktopWorkspaceContext, wrapDesktopWorkspaceContext } from "./file-references.ts";
 import { get as getHttp } from "node:http";
@@ -469,7 +470,7 @@ export default function permissions(pi: ExtensionAPI) {
 	}
 	const forkChild = process.env.PI_DESKTOP_FORK_CHILD === "1";
 	const isChild = process.env.PI_DESKTOP_CHILD === "1" || process.env.PI_DESKTOP_READ_ONLY_CHILD === "1";
-	let activeTodoWriteItems: Array<{ id: string; content: string; activeForm?: string; status: string; estimatedSeconds?: number }> = [];
+	let activeTodoWriteItems: TodoWriteItem[] = [];
 	const sharedTodoItems = new Map<string, { content: string; status: string }>();
 	let checklist: "simple" | "shared" = "simple";
 	let callsSinceTodoUpdate = 0;
@@ -491,25 +492,25 @@ export default function permissions(pi: ExtensionAPI) {
 				properties: {
 					todos: {
 						type: "array",
-						maxItems: 50,
+						maxItems: todoWriteLimits.items,
 						items: {
 							type: "object",
 							additionalProperties: false,
 							required: ["id", "content", "status"],
 							properties: {
-								id: { type: "string", minLength: 1, maxLength: 100 },
-								content: { type: "string", minLength: 1, maxLength: 500 },
+								id: { type: "string", minLength: 1, maxLength: todoWriteLimits.id },
+								content: { type: "string", minLength: 1, maxLength: todoWriteLimits.text },
 								activeForm: {
 									type: "string",
 									minLength: 1,
-									maxLength: 500,
+									maxLength: todoWriteLimits.text,
 									description: "Present-continuous form shown while the item is in_progress, e.g. \"Running the tests\"",
 								},
 								status: { type: "string", enum: ["pending", "in_progress", "completed"] },
 								estimatedSeconds: {
 									type: "integer",
 									minimum: 1,
-									maximum: 604_800,
+									maximum: todoWriteLimits.seconds,
 									description: "Optional rough duration estimate in seconds so the UI can show ETA",
 								},
 							},
@@ -521,8 +522,8 @@ export default function permissions(pi: ExtensionAPI) {
 			defaultActive: true,
 			executionMode: "sequential",
 			async execute(_toolCallId, input) {
-				const rec = input as { todos?: Array<{ id: string; content: string; activeForm?: string; status: string; estimatedSeconds?: number }> };
-				const todos = Array.isArray(rec?.todos) ? rec.todos.slice(0, 50) : [];
+				const todos = parseTodoWrite(input);
+				if (!todos) throw new Error("任务清单格式无效。请使用唯一的任务 ID，检查各项内容和状态后重试。");
 				activeTodoWriteItems = todos;
 				checklist = "simple";
 				callsSinceTodoUpdate = 0;

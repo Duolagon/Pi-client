@@ -57,18 +57,6 @@
 	}
 }
 
-@keyframes grail-pulse-aura {
-	0%,
-	100% {
-		opacity: 0.86;
-		transform: scale(0.98);
-	}
-	50% {
-		opacity: 1;
-		transform: scale(1.03);
-	}
-}
-
 /* ── Starry night canvas + ambient summoning circle ── */
 :root[data-theme="grail"] .live-app {
 	background:
@@ -213,7 +201,6 @@
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	animation: grail-pulse-aura 3.2s ease-in-out infinite;
 }
 
 :root[data-theme="grail"] .cl-empty h1 {

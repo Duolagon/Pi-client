@@ -223,15 +223,17 @@
 
 /* Small sidebars still reserve the macOS traffic light area. */
 .cl-side { container: navigation / inline-size; }
-@container navigation (max-width: 236px) {
+@container navigation (max-width: 248px) {
 	.cl-side .cl-side-head { gap: 3px; padding-inline-end: 6px; }
 	.cl-side-head .cl-side-brand { gap: 5px; }
 	.cl-side-head .cl-side-brand > svg { width: 18px; }
 	.cl-side-head .cl-side-title { font-size: 13px; }
 	.cl-conv-sub { gap: 3px; font-size: 11.5px; }
 }
-@container navigation (max-width: 211px) {
+@container navigation (max-width: 229px) {
 	.cl-side-head .cl-side-title { display: none; }
+}
+@container navigation (max-width: 211px) {
 	.cl-side-foot :is(.cl-foot-settings, .cl-foot-sandbox) { gap: 5px; font-size: 12px; }
 }
 .cl-side .cc-task-attention { margin-bottom: 0; border-bottom: 0; }

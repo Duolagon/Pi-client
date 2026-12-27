@@ -10,7 +10,10 @@ export async function verifyEditorSurfaces({ application, page, project, agentDi
 	const click = name => button(name).click();
 	const resize = async width => {
 		await win.evaluate((w, width) => w.setSize(width, 620), width);
-		await page.waitForFunction(width => window.innerWidth === width && !document.documentElement.dataset.resizing, width);
+		await page.waitForFunction(width => window.innerWidth === width && window.innerHeight === 620, width);
+		// Electron can expose the new size before resize fires and React lays out the toolbar.
+		await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+		await page.waitForFunction(() => !document.documentElement.dataset.resizing);
 	};
 	const shot = async name => {
 		if (!screenshots) return;
@@ -27,7 +30,7 @@ export async function verifyEditorSurfaces({ application, page, project, agentDi
 		const settings = page.getByRole("dialog", { name: "设置与模型连接" });
 		const navigate = async text => {
 			const toggle = settings.getByRole("button", { name: "项目工具与扩展", exact: true });
-			if (["自定义子 Agent", "MCP 服务器配置", "Skills 与生命周期 Hooks"].includes(text) &&
+			if (["自定义子 Agent", "MCP 服务器配置", "Skills 技能"].includes(text) &&
 				await toggle.count() && await toggle.getAttribute("aria-expanded") === "false") await toggle.click();
 			await settings.getByText(text, { exact: true }).click();
 		};
@@ -64,7 +67,7 @@ export async function verifyEditorSurfaces({ application, page, project, agentDi
 		await navigate("Multi 协作方案");
 		assert.ok(await button("保存并应用").evaluate(e => e.getBoundingClientRect().bottom <= innerHeight));
 		await shot("profile");
-		for (const [hub, field] of [["自定义子 Agent", "Agent 名称"], ["MCP 服务器配置", "名称"], ["Skills 与生命周期 Hooks", "Skill 名称"]]) {
+		for (const [hub, field] of [["自定义子 Agent", "Agent 名称"], ["MCP 服务器配置", "名称"], ["Skills 技能", "Skill 名称"]]) {
 			await navigate(hub);
 			await input(field).waitFor();
 			if (field === "Agent 名称") {
@@ -98,7 +101,7 @@ export async function verifyEditorSurfaces({ application, page, project, agentDi
 			await click("放弃更改");
 			await settings.getByRole("button", { name: "保存并应用" }).waitFor();
 		}
-		await navigate("Skills 与生命周期 Hooks");
+		await navigate("Skills 技能");
 		await input("Skill 名称").fill("ui-safety");
 		await input("Skill 描述").fill("测试项目描述");
 		await input("Skill 指令正文").fill("保留原文");
@@ -198,7 +201,7 @@ export async function verifyEditorSurfaces({ application, page, project, agentDi
 			await click("设置");
 			const search = settings.getByRole("searchbox", { name: "搜索设置项" });
 			await search.fill("skills");
-			await navigate("Skills 与生命周期 Hooks");
+			await navigate("Skills 技能");
 			await button("编辑 Skill ui-safety").waitFor();
 			await shot(theme + "-skills");
 			await click("← 返回设置");

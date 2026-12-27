@@ -1,6 +1,6 @@
 import { findModel, subscriptionSummary } from "../model-budget.ts";
 import { activeSubscriptionWindow, CHATGPT_PROVIDER, unknownSubscriptionWindow } from "../chatgpt-types.ts";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Archive, BarChart3, Layers } from "lucide-react";
 import type { Provider, ProviderBalanceResult, Snapshot } from "../shared.ts";
 import { sessionDollars, type SessionUsage } from "../session-usage.ts";
@@ -165,29 +165,46 @@ export function StatusLine({
 	const [hudOpen, setHudOpen] = useState(false);
 	const rootRef = useRef<HTMLSpanElement>(null);
 
-	useEffect(() => {
+	useLayoutEffect(() => {
 		if (!hudOpen) return;
 		const trigger = rootRef.current;
+		if (!trigger) return;
+		const chat = trigger.closest(".cl-conversation");
 		const measure = () => {
-			if (!trigger) return;
-			const top = trigger.closest(".cl-conversation")?.getBoundingClientRect().top ?? 0;
-			trigger.style.setProperty("--pi-hud-space", Math.max(92, trigger.getBoundingClientRect().top - top - 16) + "px");
+			const bounds = chat?.getBoundingClientRect();
+			const anchor = trigger.getBoundingClientRect();
+			const width = Math.min(348, (bounds?.width ?? window.innerWidth) - 24);
+			const right = Math.max((bounds?.left ?? 0) + width + 12, Math.min(anchor.right, (bounds?.right ?? window.innerWidth) - 12));
+			trigger.style.setProperty("--pi-hud-right", (anchor.right - right) + "px");
+			trigger.style.setProperty("--pi-hud-width", width + "px");
+			trigger.style.setProperty("--pi-hud-space", Math.max(92, anchor.top - (bounds?.top ?? 0) - 16) + "px");
 		};
 		measure();
 		const observer = new ResizeObserver(measure);
-		if (trigger) observer.observe(trigger.closest(".cl-conversation") ?? trigger);
-		const onDown = (event: MouseEvent) => {
-			if (rootRef.current && !rootRef.current.contains(event.target as Node)) setHudOpen(false);
+		for (const node of [chat, trigger, trigger.closest(".cl-composer-box")]) if (node) observer.observe(node);
+		const dismissOutside = (event: Event) => {
+			if (!trigger.contains(event.target as Node)) setHudOpen(false);
 		};
 		const onKey = (event: KeyboardEvent) => {
-			if (event.key === "Escape") setHudOpen(false);
+			if (event.defaultPrevented || event.isComposing) return;
+			// End the panel's tab sequence at its opener. The next Tab can then
+			// enter the composer, where Escape intentionally stops a running turn.
+			const leaving = event.key === "Tab" && !event.shiftKey &&
+				event.target === trigger.querySelector(".cc-telemetry-actions > button:last-child");
+			if (event.key !== "Escape" && !leaving) return;
+			event.preventDefault();
+			event.stopPropagation();
+			setHudOpen(false);
+			trigger.querySelector<HTMLButtonElement>(".cc-status-hud-trigger")?.focus({ preventScroll: true });
 		};
-		window.addEventListener("mousedown", onDown);
-		window.addEventListener("keydown", onKey);
+		window.addEventListener("mousedown", dismissOutside, true);
+		window.addEventListener("focusin", dismissOutside, true);
+		window.addEventListener("keydown", onKey, true);
 		return () => {
 			observer.disconnect();
-			window.removeEventListener("mousedown", onDown);
-			window.removeEventListener("keydown", onKey);
+			window.removeEventListener("mousedown", dismissOutside, true);
+			window.removeEventListener("focusin", dismissOutside, true);
+			window.removeEventListener("keydown", onKey, true);
 		};
 	}, [hudOpen]);
 
@@ -248,7 +265,7 @@ export function StatusLine({
 				) : contextPct !== undefined && (
 					<span className="cc-status-item cc-status-ctx">
 						<ContextRing pct={contextPct} />
-						<span className={contextPct < 65 ? "visually-hidden" : undefined}>上下文 {Math.round(contextPct)}%</span>
+						{contextPct < 65 ? <span className="pi-usage-label">用量</span> : <span>上下文 {Math.round(contextPct)}%</span>}
 					</span>
 				)}
 				{!capacity && contextPending && <span className="cc-status-item cc-status-ctx">上下文待更新</span>}

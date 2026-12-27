@@ -1,5 +1,5 @@
 // Scripted local model for real desktop interaction tests and README captures.
-import { appendFileSync } from "node:fs";
+import { appendFileSync, watchFile } from "node:fs";
 import { controllerStep, patchToken } from "./helpers/multi-role-wire.mjs";
 import { createAssistantMessageEventStream, getCurrentTools, fauxAssistantMessage, fauxProvider, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
 
@@ -20,6 +20,14 @@ const fast = fauxProvider(options);
 const slow = fauxProvider({ ...options, tokensPerSecond: 30, tokenSize: { min: 1, max: 1 } });
 
 export default function uiProvider(pi) {
+	// Wake Pi *inside* prompt preparation. This forces the same race as a
+	// background completion after the desktop has already observed an idle turn.
+	pi.on("input", event => {
+		if (event.text === "并发唤醒验证") {
+			pi.sendMessage({ customType: "demo_wakeup", content: "本地后台唤醒", display: false },
+				{ deliverAs: "followUp", triggerTurn: true });
+		}
+	});
 	// Reproduce a provider length stop for which Pi omits the reply but cannot compact and retry.
 	pi.on("session_before_compact", (_event, ctx) => {
 		const latest = ctx.sessionManager.getBranch().findLast(entry => entry.type === "message" && entry.message.role === "user");
@@ -83,7 +91,11 @@ export default function uiProvider(pi) {
 				return slow.provider.streamSimple(model, context, streamOptions);
 			}
 			let response;
-			if (prompt === "验证取消重试") {
+			if (prompt === "并发唤醒验证") {
+				response = fauxAssistantMessage("并发提交已处理。");
+			} else if (prompt.includes("本地后台唤醒")) {
+				response = fauxAssistantMessage("已处理后台唤醒。");
+			} else if (prompt === "验证取消重试") {
 				response = fauxAssistantMessage("", { stopReason: "error", errorMessage: "503 Service Unavailable" });
 			} else if (prompt.startsWith("写入后恢复截断验证")) {
 				response = results.length ? fauxAssistantMessage("已写入，剩余验证未完成", { stopReason: "length" }) :
@@ -268,16 +280,55 @@ export default function uiProvider(pi) {
 			} else if (prompt.includes("单文件恢复验证")) {
 				response = results.length ? fauxAssistantMessage("已写入回滚样例。")
 					: fauxAssistantMessage(fauxToolCall("write", { path: "restore-example.txt", content: "fixture\\n" }), { stopReason: "toolUse" });
+			} else if (prompt === "长预览写入验证") {
+				response = results.length ? fauxAssistantMessage("已处理长预览。")
+					: fauxAssistantMessage(fauxToolCall("write", {
+						path: "src/components/composer/interaction/renderers/agent/child-task-viewer/approval-queue-controller.ts",
+						content: Array.from({ length: 55 }, (_, i) => `export const test${i} = true;`).join("\n"),
+					}), { stopReason: "toolUse" });
+			} else if (prompt === "异常清单审批验证") {
+				response = results.length ? fauxAssistantMessage("异常清单验证结束。") : fauxAssistantMessage([
+					fauxToolCall("write", { path: "invalid-todo.txt", content: "fixture" }),
+					fauxToolCall("TodoWrite", { todos: [null] }),
+				], { stopReason: "toolUse" });
 			} else if (prompt.includes("审批拒绝验证")) {
 				response = results.length ? fauxAssistantMessage(results[0].isError ? "写入已按你的选择取消。" : "写入已执行。")
 					: fauxAssistantMessage(fauxToolCall("write", { path: "denied.txt", content: "should be denied\n" }), { stopReason: "toolUse" });
+			} else if (prompt.includes("混合工具排队验证")) {
+				response = results.length ? fauxAssistantMessage("混合批次已经结束。") : fauxAssistantMessage([
+					fauxToolCall("write", { path: "mixed.txt", content: "demo" }),
+					fauxToolCall("Agent", { description: "延后检查", prompt: "仅回复已检查", subagent_type: "general-purpose" }),
+				], { stopReason: "toolUse" });
+			} else if (prompt.includes("审批期间引擎退出验证") && process.env.PI_TEST_EXIT_MARKER) {
+				// Only the isolated Pi process handling this fixture watches the test marker.
+				if (!results.length) watchFile(process.env.PI_TEST_EXIT_MARKER, { interval: 50, persistent: false }, stat => {
+					if (stat.nlink) process.exit(91);
+				});
+				response = results.length ? fauxAssistantMessage("未触发退出。")
+					: fauxAssistantMessage([
+						fauxToolCall("write", { path: "exit-one.txt", content: "fixture" }),
+						fauxToolCall("write", { path: "exit-two.txt", content: "fixture" }),
+						fauxToolCall("TodoWrite", { todos: [
+							{ id: "test", status: "in_progress", content: "核对结果", activeForm: "正在核对结果" },
+							{ id: "report", status: "pending", content: "发布记录" },
+						] }),
+					], { stopReason: "toolUse" });
+			} else if (prompt.includes("连续写入审批验证")) {
+				response = results.length ? fauxAssistantMessage("两笔写入均已处理。")
+					: fauxAssistantMessage(["one.txt", "two.txt"].map(path =>
+						fauxToolCall("write", { path, content: "demo" })), { stopReason: "toolUse" });
+			} else if (prompt.includes("查看子任务时主会话等待审批")) {
+				response = results.length ? fauxAssistantMessage("已启动后台观察。")
+					: fauxAssistantMessage(fauxToolCall("Agent", {
+						description: "E2E 观察", prompt: "停止生成验证", subagent_type: "general-purpose", run_in_background: true,
+					}), { stopReason: "toolUse" });
 			} else if (prompt.includes("子Agent审批面板验证")) {
 				response = results.length
 					? fauxAssistantMessage("已派发后台子 Agent 并准备处理结果。")
 					: fauxAssistantMessage(
 							fauxToolCall("Agent", {
 								description: "E2E 子审批",
-								prompt: "审批拒绝验证",
+								prompt: prompt.startsWith("长预览") ? "长预览写入验证" : "审批拒绝验证",
 								subagent_type: "general-purpose",
 								run_in_background: true,
 							}),

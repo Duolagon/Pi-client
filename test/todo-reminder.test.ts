@@ -30,6 +30,7 @@ test("stale reminders are attached once to tool output, with no reminder after c
 		assert.equal(hooks.has("context_with_system"), false);
 		const write = tools.get("TodoWrite")!;
 		await write.execute("todo", { todos: [{ id: "one", content: "First", status: "in_progress" }] });
+		await assert.rejects(write.execute("invalid", { todos: [null] }), /任务清单格式无效/);
 		const emit = async (toolName = "read", details?: unknown) => hooks.get("tool_result")!({
 			toolName, toolCallId: "call", input: { path: "fixture" }, content: [], details, isError: false,
 		});

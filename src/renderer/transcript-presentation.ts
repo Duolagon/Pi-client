@@ -1,7 +1,7 @@
 import { goalEnvelope, isGoalAchieved } from "../goal-mode.ts";
 import { isDesktopWorkspaceContext, visiblePromptText } from "../file-references.ts";
 import type { Message } from "../shared.ts";
-import type { ToolProgress } from "./messages.ts";
+import type { ToolProgress, Transcript } from "./messages.ts";
 
 /** Keep attachment positions when excluding the model-only workspace appendix. */
 export function promptText(message: {
@@ -14,21 +14,62 @@ export function promptText(message: {
 	).join("\n");
 }
 
-export type ToolOutcome = ToolProgress["status"] | "unknown";
+export type ToolOutcome = ToolProgress["status"] | "unknown" | "queued";
+
+/** Confirm RPCs identify the tool by name, not the individual call. Only
+ * the current preparation can be waiting on an approval in a Pi batch. */
+export function approvalToolId({ tools, batch }: Transcript, name?: string) {
+	if (!name) return;
+	const candidates = Object.keys(tools).filter(id => tools[id].name === name && tools[id].status === "running");
+	return candidates.find(id => batch?.[id] === "preparing") ??
+		(candidates.length === 1 && !batch?.[candidates[0]] ? candidates[0] : undefined);
+}
 
 /** A finished assistant message may contain incomplete calls after cancellation or a restart. */
 export function toolOutcome(
 	result: { isError: boolean } | undefined,
 	progress: Pick<ToolProgress, "status"> | undefined,
 	isStreaming: boolean,
+	batchStatus?: NonNullable<Transcript["batch"]>[string],
+	batchWaiting = false,
 ): ToolOutcome {
 	if (result) return result.isError ? "error" : "done";
-	return progress?.status ?? (isStreaming ? "running" : "unknown");
+	if (batchWaiting && batchStatus === "queued" && progress?.status === "running") return "queued";
+	return progress?.status ?? (batchStatus === "preparing" ? "running" : batchStatus) ?? (isStreaming ? "running" : "unknown");
+}
+
+/** A successful BashOutput lookup can report a *failed* shell. Only describe the
+ * observation at lookup time, never infer live activity from an old receipt. */
+export function backgroundRead(
+	result: Pick<Extract<Message, { role: "toolResult" }>, "details" | "content" | "isError">,
+	expectedId: unknown,
+): { outcome: ToolOutcome; label: string; shellId?: string; observedRunning?: true } {
+	if (result.isError) return { outcome: "error", label: "查询失败" };
+	const unknown = { outcome: "unknown", label: "状态未知" } as const;
+	let receipt: unknown = result.details;
+	// Some stored transcripts retain the original JSON text but omit details.
+	if (!receipt || typeof receipt !== "object" || !("status" in receipt)) {
+		const [part] = result.content;
+		if (result.content.length !== 1 || part.type !== "text") return unknown;
+		try { receipt = JSON.parse(part.text); } catch { return unknown; }
+	}
+	if (!receipt || typeof receipt !== "object" || !("shell_id" in receipt) || !("status" in receipt)) return unknown;
+	const { shell_id: shellId, status } = receipt;
+	if (typeof shellId !== "string" || !shellId || (expectedId !== undefined && expectedId !== shellId)) return unknown;
+	const exit = "exit_code" in receipt ? receipt.exit_code : undefined;
+	if (status === "killed") return { shellId, outcome: "unknown", label: "已停止" };
+	if (status === "failed" || (status === "completed" && Number.isSafeInteger(exit) && exit !== 0)) {
+		return { shellId, outcome: "error", label: Number.isSafeInteger(exit) ? `失败 · 退出码 ${exit}` : "失败" };
+	}
+	if (status === "completed" && exit === 0) return { shellId, outcome: "done", label: "已完成" };
+	if (status === "running" && exit == null) return { shellId, outcome: "done", label: "查询时仍在运行", observedRunning: true };
+	return unknown;
 }
 
 /** Only these calls join a group. Keep tasks, workflows and approvals with custom controls separate. */
 const actions = {
 	bash: ["bash", "运行命令"],
+	BashOutput: ["background", "查询后台命令"],
 	read: ["read", "读取文件"],
 	grep: ["search", "搜索内容"],
 	find: ["search", "查找文件"],
@@ -44,6 +85,7 @@ export interface ExecutionStep {
 	name: keyof typeof actions;
 	outcome: ToolOutcome;
 	description?: string;
+	background?: ReturnType<typeof backgroundRead>;
 	waiting?: boolean;
 	startedAt?: number;
 	result?: { timestamp: number; durationMs?: number };
@@ -61,10 +103,35 @@ export function stepDuration(ms?: number) {
 	return `${Math.floor(ms / 60000)} 分 ${Math.floor(ms / 1000) % 60} 秒`;
 }
 
+/** Keep one observation per shell, even when other tools occur between polls.
+ * An earlier failure or an unverified result must not be hidden by a later success. */
+function backgroundSummary(steps: readonly ExecutionStep[], failed: boolean, incomplete: boolean) {
+	const latest = new Map<string, ExecutionStep>();
+	for (const step of steps) {
+		if (step.name !== "BashOutput") {
+			if (step.outcome !== "done") return;
+			continue;
+		}
+		const id = step.background?.shellId;
+		if (!id) return steps.length === 1 ? step.background?.label : undefined;
+		const previous = latest.get(id)?.result?.timestamp;
+		if (previous !== undefined && step.result && previous > step.result.timestamp) continue;
+		latest.set(id, step);
+	}
+	if (latest.size === 1) {
+		const last = latest.values().next().value?.background;
+		if (last?.outcome === (failed ? "error" : incomplete ? "unknown" : "done")) return last.label;
+		return;
+	}
+	if (failed || incomplete) return;
+	const running = [...latest.values()].filter(step => step.background?.observedRunning).length;
+	return running ? `查询时 ${running} 条仍在运行` : "后台命令均已完成";
+}
+
 /** Derive the group from receipts, without a clock or a timer. Parallel calls overlap, so
  * measure from the first start to the last result, including waits between calls. */
 export function summarizeSteps(steps: readonly ExecutionStep[]) {
-	const counts = { bash: 0, read: 0, search: 0, edit: 0, web: 0 };
+	const counts = { bash: 0, background: 0, read: 0, search: 0, edit: 0, web: 0 };
 	let active = -1;
 	let failed = false;
 	let incomplete = false;
@@ -90,17 +157,30 @@ export function summarizeSteps(steps: readonly ExecutionStep[]) {
 	}
 	const parts: string[] = [];
 	if (counts.bash) parts.push(`运行 ${counts.bash} 条命令`);
+	if (counts.background) parts.push(`查询后台命令 ${counts.background} 次`);
 	if (counts.read) parts.push(`读取 ${counts.read} 个文件`);
 	if (counts.search) parts.push(`搜索 ${counts.search} 次`);
 	if (counts.edit) parts.push(`编辑 ${counts.edit} 个文件`);
 	if (counts.web) parts.push(`查阅 ${counts.web} 个网页`);
 	const current = steps[active];
+	// The active permission panel already names and previews this exact call.
+	// Leave the record accessible without presenting another pending decision.
+	if (current?.waiting) {
+		return { summary: "执行记录", metrics: `${steps.length} 步`, waiting: true, running: false, failed, incomplete };
+	}
+	if (!current && steps.some(step => step.outcome === "queued")) {
+		return { summary: "待执行", metrics: `${steps.length} 步`, waiting: true, running: false, failed, incomplete };
+	}
 	const description = steps.length === 1 && steps[0].description?.trim();
 	const summary = current
-		? `${current.waiting ? "待确认" : current.startedAt === undefined ? "准备" : "正在"}${actions[current.name][1]}`
+		? `${current.startedAt === undefined ? "准备" : "正在"}${actions[current.name][1]}`
 		: description || parts.join("，");
 	const duration = timed === steps.length && !incomplete ? stepDuration(end - start) : undefined;
-	const metrics = current ? `第 ${active + 1} 步` : [steps.length > 1 && `${steps.length} 步`, duration].filter(Boolean).join(" · ");
+	const showCount = steps.length > 1 && counts.background !== steps.length;
+	const metrics = current ? `第 ${active + 1} 步` : [showCount && `${steps.length} 步`, duration].filter(Boolean).join(" · ");
+	if (!current && counts.background) {
+		return { summary, metrics, backgroundLabel: backgroundSummary(steps, failed, incomplete), running: false, failed, incomplete };
+	}
 	return { summary, metrics, running: Boolean(current), failed, incomplete };
 }
 

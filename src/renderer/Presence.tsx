@@ -9,6 +9,8 @@ function scrubCloneForGhost(node: HTMLElement, clone: HTMLElement, renameClasses
 	const clonedElements = [clone, ...clone.querySelectorAll<HTMLElement>("*")];
 	const scrollOffsets = originalElements.map(({ scrollTop, scrollLeft }) => ({ scrollTop, scrollLeft }));
 	for (const el of clonedElements) {
+		// A fading surface must never attach a fresh copy of the running indicator.
+		if (el.localName === "three-body-loader") el.removeAttribute("active");
 		el.removeAttribute("id");
 		el.removeAttribute("role");
 		el.removeAttribute("aria-label");
@@ -135,7 +137,7 @@ export function showSurfaceExit(
 
 	const group = options?.group ?? "popover";
 	if (group === "popover") clearSurfaceExit(group);
-	const durationMs = options?.durationMs ?? 155;
+	const durationMs = options?.durationMs ?? 150;
 	const direction = options?.direction ?? "up";
 
 	const layer = document.createElement("div");

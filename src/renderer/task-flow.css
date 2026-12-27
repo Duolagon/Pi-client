@@ -3,12 +3,21 @@
 	--chat-gutter: clamp(16px, 4cqw, 28px);
 	--chat-width: min(764px, calc(100% - 2 * var(--chat-gutter)));
 }
-.cl-conversation :is(.cl-transcript, .cl-composer, .cl-working, .cc-active-request, .cc-completion-card, .cc-turn-jobs, .cc-plan-bar, .cc-pinned-todos, .cc-queue) {
+.cl-conversation :is(.cl-transcript, .cc-subagent-progress, .cl-composer, .cc-active-request, .cc-completion-card, .cc-turn-jobs, .cc-plan-bar, .cc-pinned-todos, .cc-queue) {
 	width: var(--chat-width);
 	max-width: none;
 	margin-inline: auto;
 }
-.cl-conversation :is(.cl-transcript, .cl-composer, .cl-working) {
+.cc-subagent-progress {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding-block: 12px;
+	font-size: var(--fs-sm);
+	color: var(--cl-2);
+	overflow-wrap: anywhere;
+}
+.cl-conversation :is(.cl-transcript, .cl-composer) {
 	padding-inline: 0;
 }
 .cl-conversation .cl-user-bubble {
@@ -263,6 +272,82 @@
 	margin: 0 auto 6px;
 	max-height: min(40vh, 340px);
 	overflow: auto;
+}
+/* In a child view the decision sits outside the transcript. Budget space
+   against the conversation (after docking), not the window height. */
+.cl-body:not(.pi-side-terminal) .cl-conversation:has(.cc-subagent-view > .cc-inline-approval) {
+	min-height: min(352px, 70%);
+}
+.cl-body:not(.pi-side-terminal) .cl-conversation:has(.cc-subagent-view > .cc-inline-approval) + .cc-terminal-track {
+	flex-shrink: 1;
+}
+.cl-body:not(.pi-side-terminal) .cl-conversation:has(.cc-subagent-view > .cc-inline-approval) + .cc-terminal-track > .terminal-panel {
+	height: 100%;
+}
+.cc-subagent-view:has(> .cc-inline-approval) {
+	overflow: auto;
+}
+.cc-subagent-view > .cc-inline-approval {
+	display: flex;
+	flex-direction: column;
+	width: var(--chat-width);
+	margin: 8px auto 0;
+	min-height: 162px;
+	max-height: 64cqh;
+	overflow: auto;
+	overflow-wrap: anywhere;
+}
+.cc-subagent-view > .cc-inline-approval + .cl-scroll {
+	min-height: clamp(44px, 12cqh, 88px);
+}
+.cc-subagent-view .cc-inline-approval-head {
+	flex: none;
+	max-height: 3em;
+	overflow: auto;
+}
+.cc-subagent-view .permission-dialog,
+.cc-subagent-view .cc-perm-preview {
+	overflow: auto;
+}
+.cc-subagent-view .permission-dialog:has(> .dialog-actions) {
+	display: flex;
+	flex-direction: column;
+}
+.cc-subagent-view .cc-perm-preview > :is(.cc-perm-scroll, .permission-detail) {
+	min-height: 40px;
+}
+/* Only the preview should scroll, including across multiple edit hunks. */
+.cc-subagent-view .cc-perm-scroll :is(.cc-code-lines, .cc-diff) {
+	max-height: none;
+	overflow: visible;
+}
+.cc-subagent-view .permission-dialog form > .dialog-actions {
+	position: sticky;
+	bottom: 0;
+	background: var(--cl-surface);
+}
+@container conversation (max-height: 460px) {
+	.cc-subagent-view:has(> .cc-inline-approval) .cc-subagent-view-head {
+		padding-block: 6px;
+	}
+	.cc-subagent-view > .cc-inline-approval {
+		padding: 8px 12px;
+	}
+	.cc-subagent-view .cc-inline-approval-head {
+		margin-bottom: 6px;
+	}
+	.cc-subagent-view .permission-dialog > .dialog-actions {
+		margin-top: 6px;
+	}
+	.cc-subagent-view > .cc-inline-approval + .cl-scroll .cl-transcript {
+		padding-block: 6px;
+	}
+	.cc-subagent-view > .cc-inline-approval + .cl-scroll .cl-msg:last-child {
+		margin-bottom: 0;
+	}
+	.cc-subagent-view:has(> .cc-inline-approval) .cc-subagent-composer-wrap {
+		padding-block: 6px;
+	}
 }
 .cc-conversation-status {
 	width: var(--chat-width);
@@ -617,9 +702,6 @@
 .cc-todo-item.completed .cc-todo-box { color: var(--cl-green); }
 .cc-todo-item.in_progress .cc-todo-text { color: var(--cl-clay); font-weight: 600; }
 .cc-todo-item.in_progress .cc-todo-box { color: var(--cl-clay); }
-.cc-todo-item.is-live .cc-todo-text { animation: cc-todo-pulse 1.6s ease-in-out infinite; }
-@keyframes cc-todo-pulse { 50% { opacity: 0.62; } }
-@media (prefers-reduced-motion: reduce) { .cc-todo-item.is-live .cc-todo-text { animation: none; } }
 .cc-todo-more { color: var(--cl-3); font-size: var(--fs-xs); }
 .cc-visually-hidden {
 	position: absolute;
@@ -671,18 +753,10 @@
 	font-weight: 600;
 	line-height: 1.6;
 	letter-spacing: 0.02em;
-	color: #fff;
-	background: linear-gradient(90deg, #c2410c, #db2777 50%, #7c3aed);
-	background-size: 200% 100%;
-	animation: cc-ultracode-flow 6s linear infinite;
-}
-.cc-multi-badge {
-	background-image: linear-gradient(90deg, #0f766e, #1d4ed8 50%, #0f766e);
+	color: var(--cl-clay);
+	background: var(--cl-clay-soft);
 }
 .cc-prompt-tier { display: flex; width: fit-content; margin: 0 0 4px; }
-.cc-prompt-tier .cc-ultracode-badge,
-.cc-prompt-tier .cc-multi-badge { animation: none; background-position: 0 0; }
-@keyframes cc-ultracode-flow { to { background-position: 200% 0; } }
 .cc-input-wrap {
 	position: relative;
 	display: flex;
@@ -706,16 +780,13 @@
 .cc-ultracode-word {
 	border-radius: 3px;
 	color: transparent;
-	background: linear-gradient(90deg, rgba(194, 65, 12, 0.22), rgba(219, 39, 119, 0.22), rgba(124, 58, 237, 0.22));
-	box-shadow: 0 0 0 1px rgba(219, 39, 119, 0.35);
+	background: color-mix(in srgb, var(--cl-clay) 12%, transparent);
+	box-shadow: 0 0 0 1px color-mix(in srgb, var(--cl-clay) 28%, transparent);
 }
 .cl-composer-box textarea.has-keyword { position: relative; background: transparent; }
 /* Both boxes reserve the same scrollbar gutter, so lines wrap at the same points. */
 .cl-composer-box textarea.has-keyword,
 .cc-keyword-mirror { scrollbar-gutter: stable; }
-@media (prefers-reduced-motion: reduce) {
-	.cc-ultracode-badge, .cc-multi-badge { animation: none; }
-}
 .cc-keyword-hint {
 	display: block;
 	text-align: right;

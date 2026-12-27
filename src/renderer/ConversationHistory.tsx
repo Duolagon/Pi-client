@@ -3,7 +3,7 @@ import { Check, Folder, ChevronRight, CornerDownRight, ListChecks, LockKeyhole, 
 import { Modal } from "../prototype/ui.tsx";
 import type { Conversation, DesktopAPI, DesktopTask, SessionActivity } from "../shared.ts";
 import { runLabels, type RunPhase } from "./run-status.ts";
-import { projectHistory, type SidebarConversationGroups } from "./subagent-panel-state.ts";
+import { organizeProjectHistory, projectLabels, type SidebarConversationGroups } from "./subagent-panel-state.ts";
 import { SmoothCollapse } from "./SmoothCollapse.tsx";
 import "./conversation-history.css";
 
@@ -72,21 +72,16 @@ export function ConversationHistory({
 		if (linked.has(item.id)) return "关联任务";
 		return "";
 	};
-	const duplicateNames = useMemo(() => {
-		const seen = new Set<string>();
-		const duplicates = new Set<string>();
-		for (const { name } of projects) {
-			if (seen.has(name)) duplicates.add(name);
-			seen.add(name);
-		}
-		return duplicates;
-	}, [projects]);
+	const labels = useMemo(() => projectLabels(projects), [projects]);
+	const projectLabel = (path: string) => labels.get(path) ?? projectName(path);
 	const [folds, setFolds] = useState<Record<string, boolean>>({});
 	const [foldAll, setFoldAll] = useState(false);
-	const tree = useMemo(() => projectHistory(groups, projects
-		.filter(p => scope === "all" || p.path === currentPath).map(p => p.path)), [groups, projects, scope, currentPath]);
+	const [otherOpen, setOtherOpen] = useState(false);
+	const { tree, otherProjects } = useMemo(() => organizeProjectHistory(groups, projects
+		.filter(p => scope === "all" || p.path === currentPath).map(p => p.path), currentPath), [groups, projects, scope, currentPath]);
 	useEffect(() => {
 		setFoldAll(false);
+		setOtherOpen(false);
 		if (currentPath) setFolds(prev => prev[currentPath] ? { ...prev, [currentPath]: false } : prev);
 		const parent = [...childrenByParent].find(([, children]) => children.some(child => child.id === activeId))?.[0];
 		if (parent) setExpanded(prev => prev[parent] === false ? { ...prev, [parent]: true } : prev);
@@ -162,11 +157,11 @@ export function ConversationHistory({
 		const active = id === activeId;
 		const locked = selecting ? protectedReason(item) : "";
 		const picked = !locked && selection?.has(id);
-		const project = item.archived ? projectName(item.project) : "";
+		const project = item.archived ? projectLabel(item.project) : "";
 		const time = formatTime(item.updatedAt);
 		const status = locked ? <span className="cl-conv-status">{locked}</span>
-			: activity[id] === "approval" || childWaiting ? <span className="cl-conv-status warn">待确认{childWaiting ? " " + childWaiting : ""}</span>
-			: activity[id] === "running" ? <span className="cl-conv-status run">{runLabels[runPhases[id] ?? "running"]}</span>
+			: childWaiting || (!active && activity[id] === "approval") ? <span className="cl-conv-status warn">待确认{childWaiting ? " " + childWaiting : ""}</span>
+			: !active && activity[id] === "running" ? <span className="cl-conv-status run">{runLabels[runPhases[id] ?? "running"]}</span>
 			: unread(id) ? <span className="cl-conv-status cc-unread">未读</span>
 			: !open && children.some(child => unread(child.id)) ? <span className="cl-conv-status cc-unread">子任务未读</span> : null;
 		const subtitle = child ? "子 Agent" : showProjects && item.archived ? project : "";
@@ -235,7 +230,7 @@ export function ConversationHistory({
 						</div> : null}
 					<button type="button" ref={toggle} disabled={changing}
 						title={selecting ? "退出多选 (Esc)" : "批量删除会话"}
-						onClick={() => { if (selecting) endSelection(); else { setFoldAll(false); setSelection(new Set()); } }}>
+						onClick={() => { if (selecting) endSelection(); else { setFoldAll(false); setOtherOpen(false); setSelection(new Set()); } }}>
 						{!selecting && <ListChecks size={15} aria-hidden />}{selecting ? "取消" : "多选"}
 					</button>
 				</div>
@@ -247,9 +242,7 @@ export function ConversationHistory({
 				</div>}
 			</div>
 			{!foldAll && tree.map(({ path, sections }) => {
-				const baseName = projectName(path);
-				const name = duplicateNames.has(baseName)
-					? path.split("/").filter(Boolean).slice(-2).join("/") : baseName;
+				const name = projectLabel(path);
 				const current = currentPath === path;
 				const folded = folds[path];
 				return <section className="pi-project" key={path} aria-label={name}>
@@ -282,6 +275,21 @@ export function ConversationHistory({
 					{!folded && !sections.length && <p className="cl-side-empty">暂无未归档会话</p>}
 				</section>;
 			})}
+			{!foldAll && showProjects && otherProjects.length > 0 && <section className="cl-group history-other">
+				<button type="button" className="cl-section-toggle" title="暂无未归档会话的项目"
+					aria-expanded={otherOpen} aria-controls="sidebar-other-projects"
+					disabled={selecting} onClick={() => setOtherOpen(!otherOpen)}>
+					<span>其他项目 ({otherProjects.length})</span><ChevronRight size={13} className="cl-conv-fold-icon" aria-hidden />
+				</button>
+				<div id="sidebar-other-projects" hidden={!otherOpen}>
+					{otherOpen && otherProjects.map(path => (
+						<button key={path} type="button" className="cl-workspace-row" title={path}
+							disabled={changing || selecting} onClick={() => openProject(path)}>
+							<Folder size={15} aria-hidden /><span>{projectLabel(path)}</span>
+						</button>
+					))}
+				</div>
+			</section>}
 			{archived.length > 0 && <section className="cl-group cl-group-archived">
 				<button type="button" className="cl-section-toggle cl-archived-toggle"
 					aria-expanded={archiveOpen} aria-controls="sidebar-archived-conversations"
@@ -306,7 +314,7 @@ export function ConversationHistory({
 					<p>会话记录将移到废纸篓，草稿将清除。项目文件不受影响。</p>
 					<ul className="history-preview">{pending.map(item => <li key={item.id}>
 						<strong>{item.title}</strong>
-						<span title={item.project}>{[item.id === activeId && "当前会话", item.archived && "已归档", item.pinned && "置顶", projectName(item.project), fullDate.format(item.updatedAt)].filter(Boolean).join(" · ")}</span>
+						<span title={item.project}>{[item.id === activeId && "当前会话", item.archived && "已归档", item.pinned && "置顶", projectLabel(item.project), fullDate.format(item.updatedAt)].filter(Boolean).join(" · ")}</span>
 					</li>)}</ul>
 					<div className="dialog-actions">
 						<button type="button" className="secondary-button" data-autofocus disabled={changing} onClick={() => setPending(undefined)}>取消</button>

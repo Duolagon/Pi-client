@@ -7,7 +7,7 @@ import { useTaskTranscript } from "./useTaskTranscript.ts";
 import { useSurfaceExit } from "./Presence.tsx";
 import { ThreeBodyLoader } from "./ThreeBodyLoader.tsx";
 import { TranscriptView } from "./TranscriptView.tsx";
-import { PermissionDialog } from "./PermissionDialog.tsx";
+import { pendingApprovalTool, PermissionDialog } from "./PermissionDialog.tsx";
 import { classifySubagentViewSlash, isActiveTaskStatus, taskStopLabel } from "./subagent-panel-state.ts";
 
 /**
@@ -38,6 +38,7 @@ export function SubagentTranscriptView({
 	task,
 	rootConversationId,
 	progress,
+	showParentApproval,
 	onBack,
 	onMainCompact,
 	onMainClear,
@@ -49,6 +50,7 @@ export function SubagentTranscriptView({
 	task: DesktopTask;
 	rootConversationId: string;
 	progress?: TaskProgress;
+	showParentApproval?: boolean;
 	onBack: () => void;
 	onMainCompact: (customInstructions?: string) => void;
 	onMainClear: () => void;
@@ -71,6 +73,18 @@ export function SubagentTranscriptView({
 	useEffect(() => {
 		if (stickToEnd.current) scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
 	}, [view?.history]);
+
+	// Docking the terminal resizes this scrollport without changing the transcript.
+	// Keep the current record visible only when the reader was following the end.
+	useEffect(() => {
+		const port = scrollRef.current;
+		if (!port) return;
+		const observer = new ResizeObserver(() => {
+			if (stickToEnd.current) port.scrollTop = port.scrollHeight;
+		});
+		observer.observe(port);
+		return () => observer.disconnect();
+	}, []);
 
 	const handleSubmit = async (event: React.FormEvent) => {
 		event.preventDefault();
@@ -105,6 +119,7 @@ export function SubagentTranscriptView({
 		}
 	};
 
+	const taskTitle = task.name || task.title || task.subagentType || "子 Agent";
 	const statsSummary = (() => {
 		if (active && progress) return formatTaskProgressSummary(progress);
 		const parts: string[] = [];
@@ -123,18 +138,18 @@ export function SubagentTranscriptView({
 		<div ref={viewRef} className="cc-subagent-view">
 			<div className="cc-subagent-view-head">
 				<button type="button" className="secondary-button cc-subagent-back-btn" onClick={onBack}>
-					<ArrowLeft size={13} /> 返回主会话
+					<ArrowLeft size={13} /> {showParentApproval ? "返回主会话处理审批" : "返回主会话"}
 				</button>
 				<div className="cc-subagent-view-title">
 					<span className={`cc-dot ${active ? "run" : task.status === "completed" ? "ok" : "err"}`} aria-hidden="true" />
 					<Bot size={14} />
-					<strong>{task.name || task.title || task.subagentType || "子 Agent"}</strong>
-					{task.subagentType && <span className="cc-source-tag">{task.subagentType}</span>}
+					<strong title={taskTitle}>{taskTitle}</strong>
+					{task.subagentType && <span className="cc-source-tag cc-subagent-type" title={task.subagentType}>{task.subagentType}</span>}
 					<span className="cc-source-tag">{taskStopLabel(task.cancelState) ?? SUBAGENT_STATUS_LABELS[task.status]}</span>
 					<span className="cc-source-tag muted">第 {task.turn ?? 1} 轮</span>
 				</div>
 				<div className="cc-subagent-view-actions">
-					{statsSummary && <span className="cc-subagent-meta">{statsSummary}</span>}
+					{statsSummary && <span className="cc-subagent-meta" title={statsSummary}>{statsSummary}</span>}
 					{canBackground && (
 						<button
 							type="button"
@@ -186,18 +201,19 @@ export function SubagentTranscriptView({
 				}}
 			>
 				{!view ? (
-					<div className="cl-working" role="status">
-						<ThreeBodyLoader size={24} /> <span className="cc-shimmer-text">正在加载子 Agent 记录…</span>
+					<div className="cc-subagent-progress" role="status">
+						<ThreeBodyLoader size={24} />
+						<span>正在加载子 Agent 记录…</span>
 					</div>
 				) : view.history.messages.length ? (
-					<TranscriptView transcript={view.history} onOpenFile={onOpenFile} />
+					<TranscriptView transcript={view.history} approvalTool={pendingApprovalTool(view.pendingUI[0])} onOpenFile={onOpenFile} />
 				) : (
 					<p className="subtle-note cc-subagent-view-empty">子 Agent 尚无输出。</p>
 				)}
 				{view && active && !pending && task.status !== "waiting_for_input" && (
-					<div className="cl-working" role="status">
+					<div className="cc-subagent-progress" role="status">
 						{task.cancelState !== "retry" && <ThreeBodyLoader size={24} />}
-						<span className="cc-shimmer-text">{task.cancelState === "retry" ? "尚未确认停止，请重试。" : task.cancelState ? "正在停止子 Agent…" : progress ? formatTaskProgressSummary(progress) : "子 Agent 正在运行…"}</span>
+						<span>{task.cancelState === "retry" ? "尚未确认停止，请重试。" : task.cancelState ? "正在停止子 Agent…" : progress ? formatTaskProgressSummary(progress) : "子 Agent 正在运行…"}</span>
 					</div>
 				)}
 			</div>

@@ -4465,7 +4465,11 @@ export class DesktopService {
 	async sendComposerPrompt(conversationId: string, draft: ComposerDraft, streamingBehavior?: Prompt["streamingBehavior"], requestId: string = randomUUID()): Promise<DesktopPromptResult> {
 		await this.operation;
 		if (this.closed) throw new Error("桌面服务已关闭。");
-		const command = { ...draftPrompt(draft), streamingBehavior };
+		const command = draftPrompt(draft);
+		// A child notification may wake Pi after both the composer and the host
+		// observed an idle parent. Pi checks again at prompt admission, so supply
+		// a fallback on the original request instead of retrying a submission.
+		command.streamingBehavior = streamingBehavior ?? (command.message.startsWith("/") ? undefined : "followUp");
 		return await this.trackCommand(this.receipts(this.conversation(conversationId).id).submit(requestId, draft, streamingBehavior,
 			async () => await this.executeCommand(command, conversationId, undefined, draft) as DesktopPromptResult)) as DesktopPromptResult;
 	}
@@ -8690,9 +8694,9 @@ export class DesktopService {
 	private active(): Conversation | undefined {
 		return this.store.conversations.find((item) => item.id === this.store.activeId);
 	}
-	grailWatchProject(conversationId: string): string | undefined {
+	grailWatchTarget() {
 		const active = this.active();
-		return active?.id === conversationId ? active.project : undefined;
+		return this.store.settings.grailEnabled && active ? { conversationId: active.id, project: active.project } : undefined;
 	}
 	private requireActive(): Conversation {
 		const active = this.active();

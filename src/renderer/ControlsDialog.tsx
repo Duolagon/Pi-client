@@ -5,6 +5,7 @@ import { BookMarked, Cpu, Download, Play, Plus, ShieldCheck, Trash2, Upload, Web
 import { editorErrorMessage, useEditorGuard } from "./useEditorGuard.ts";
 import type { RemovedSkill } from "../skill-registry.ts";
 import { Modal } from "../prototype/ui.tsx";
+import "./utility-panel.css";
 import { SlidingTabList } from "./SegmentedTabs.tsx";
 import { SelectPopover } from "./SelectPopover.tsx";
 import type {
@@ -406,13 +407,15 @@ export function ControlsDialog({
 		} else await guard.leave(close);
 	};
 
+	const term = filter.trim().toLowerCase();
 	const filteredTools = tools.filter((t) =>
-		`${t.name} ${t.source} ${t.namespace ?? ""} ${t.description}`.toLowerCase().includes(filter.toLowerCase()),
+		[t.name, t.source, t.namespace, t.description, toolSummary[t.name], t.source === "builtin" && "内置"]
+			.some(text => text && text.toLowerCase().includes(term)),
 	);
 
 	return (
 		<Modal title="工具、MCP 与权限规则" close={() => void requestClose()} wide>
-			<div className="simple-dialog">
+			<div className="simple-dialog pi-utilities pi-tools">
 				<div className="cc-controls-head-row">
 					<SlidingTabList className="cc-modal-tabs" role="tablist">
 						<button type="button" role="tab" aria-selected={tab === "tools"} onClick={() => setTab("tools")}>
@@ -432,7 +435,7 @@ export function ControlsDialog({
 						</button>
 					</SlidingTabList>
 					{loading && (
-						<span className="cc-controls-sync-pill cc-shimmer-text" role="status" aria-live="polite">
+						<span className="cc-controls-sync-pill" role="status" aria-live="polite">
 							同步中…
 						</span>
 					)}
@@ -440,7 +443,7 @@ export function ControlsDialog({
 
 				{(tab === "tools" || tab === "permissions") && (
 					<div className="cc-modal-scope">
-						<span>作用域：</span>
+						<span>作用域</span>
 						<SelectPopover
 							ariaLabel="规则作用域"
 							disabled={savingRule}
@@ -456,26 +459,28 @@ export function ControlsDialog({
 								if (tab === "tools" && !ruleDirty) setSavedScope(val as PermissionScope);
 							}}
 						/>
+						{tab === "tools" && (
+							<input
+								className="cc-filter-input"
+								aria-label="过滤工具"
+								placeholder="搜索工具、MCP 服务或说明"
+								value={filter}
+								onChange={(e) => setFilter(e.target.value)}
+							/>
+						)}
 					</div>
 				)}
 
 				<div key={tab} className="cc-tab-panel">
 				{tab === "tools" && (
-					<div className="cc-controls-body">
-						<input
-							className="cc-filter-input"
-							aria-label="过滤工具"
-							placeholder="过滤工具名称、MCP 服务或描述…"
-							value={filter}
-							onChange={(e) => setFilter(e.target.value)}
-						/>
+					<div className="cc-controls-body pi-tool-directory">
 						<div className="cc-list-scroll">
 							{filteredTools.map((tool) => (
 								<div key={tool.name} className="cc-tool-ctrl-row">
 									<div className="cc-tool-ctrl-info">
 										<div className="cc-tool-ctrl-name">
 											<strong>{tool.name}</strong>
-											<span className="cc-source-tag">{tool.namespace || tool.source}</span>
+											<span className="cc-source-tag">{tool.namespace || (tool.source === "builtin" ? "内置" : tool.source)}</span>
 											{tool.deferred && <span className="cc-source-tag muted">延迟加载</span>}
 										</div>
 										<details className="pi-tool-description">
@@ -497,6 +502,7 @@ export function ControlsDialog({
 										<button
 											type="button"
 											role="switch"
+											aria-label={tool.name + " 工具"}
 											aria-checked={tool.enabled}
 											className={`cc-toggle-btn cc-switch-pill ${tool.enabled ? "on" : "off"}`}
 											onClick={() => void toggleTool(tool, !tool.enabled)}
@@ -599,7 +605,7 @@ export function ControlsDialog({
 									)}
 								</div>
 							))}
-							{!perms.rules.length && <p className="subtle-note">暂无自定义权限规则。当前模式为「{PERMISSION_LABEL[perms.effective.mode]}」。</p>}
+							{!perms.rules.length && <p className="subtle-note">暂无自定义权限规则。当前模式为「{PERMISSION_LABEL[perms.effective.dontAsk && perms.effective.mode === "ask" ? "dontAsk" : perms.effective.mode]}」。</p>}
 						</div>
 					</div>
 				)}
@@ -607,48 +613,56 @@ export function ControlsDialog({
 				{tab === "hooks" && (
 					<div className="cc-controls-body">
 						<form className="cc-hook-form cc-hook-form-wide" onSubmit={(e) => void addHook(e)}>
-							<SelectPopover
-								ariaLabel="Hook 事件"
-								direction="down"
-								value={hookEvent}
-								options={HOOK_EVENTS.map((ev) => ({ value: ev, label: ev }))}
-								onChange={(val) => setHookEvent(val as HookEventName)}
-							/>
-							<SelectPopover
-								ariaLabel="Hook 类型"
-								direction="down"
-								value={hookType}
-								options={[
-									{ value: "command", label: "Shell 命令" },
-									{ value: "http", label: "HTTP Webhook" },
-								]}
-								onChange={(val) => setHookType(val as HookHandlerType)}
-							/>
-							<SelectPopover
-								ariaLabel="Hook 作用域"
-								direction="down"
-								value={hookScope}
-								options={[
-									{ value: "project", label: "当前项目 (.pi/hooks.json)", disabled: !project },
-									{ value: "user", label: "全局用户" },
-								]}
-								onChange={(val) => setHookScope(val as "project" | "user")}
-							/>
-							<input aria-label="Hook 匹配器" placeholder="匹配正则（可选，如 Bash|Write）" value={hookMatcher} onChange={(e) => setHookMatcher(e.target.value)} />
+							<div className="pi-hook-field">触发事件
+								<SelectPopover
+									ariaLabel="Hook 事件"
+									direction="down"
+									value={hookEvent}
+									options={HOOK_EVENTS.map((ev) => ({ value: ev, label: ev }))}
+									onChange={(val) => setHookEvent(val as HookEventName)}
+								/>
+							</div>
+							<div className="pi-hook-field">执行方式
+								<SelectPopover
+									ariaLabel="Hook 类型"
+									direction="down"
+									value={hookType}
+									options={[
+										{ value: "command", label: "Shell 命令" },
+										{ value: "http", label: "HTTP Webhook" },
+									]}
+									onChange={(val) => setHookType(val as HookHandlerType)}
+								/>
+							</div>
+							<div className="pi-hook-field">作用域
+								<SelectPopover
+									ariaLabel="Hook 作用域"
+									direction="down"
+									value={hookScope}
+									options={[
+										{ value: "project", label: "当前项目 (.pi/hooks.json)", disabled: !project },
+										{ value: "user", label: "全局用户" },
+									]}
+									onChange={(val) => setHookScope(val as "project" | "user")}
+								/>
+							</div>
+							<label className="pi-hook-field">匹配正则（可选）<input aria-label="Hook 匹配器" placeholder="如 Bash|Write" value={hookMatcher} onChange={(e) => setHookMatcher(e.target.value)} /></label>
 							{hookType === "http" ? (
 								<>
-									<input aria-label="Hook URL" type="url" placeholder="https://example.com/hook" value={hookUrl} onChange={(e) => setHookUrl(e.target.value)} />
-									<input aria-label="允许的环境变量" placeholder="允许 Header 变量 (逗号分隔，可选)" value={hookEnvVars} onChange={(e) => setHookEnvVars(e.target.value)} />
+									<label className="pi-hook-field">请求地址<input aria-label="Hook URL" type="url" placeholder="https://example.com/hook" value={hookUrl} onChange={(e) => setHookUrl(e.target.value)} /></label>
+									<label className="pi-hook-field">允许的环境变量（可选）<input aria-label="允许的环境变量" placeholder="用逗号分隔 Header 变量" value={hookEnvVars} onChange={(e) => setHookEnvVars(e.target.value)} /></label>
 								</>
 							) : (
-								<input aria-label="Hook 命令" placeholder="Shell 命令（通过标准输入接收事件 JSON）" value={hookCommand} onChange={(e) => setHookCommand(e.target.value)} />
+								<label className="pi-hook-field">Shell 命令<input aria-label="Hook 命令" placeholder="通过标准输入接收事件 JSON" value={hookCommand} onChange={(e) => setHookCommand(e.target.value)} /></label>
 							)}
-							<button type="submit" className="primary-button">
-								<Plus size={14} /> 添加 Hook
-							</button>
-							<button type="button" className="secondary-button" onClick={() => void runTestHook()} title="按当前事件模拟执行匹配 Hooks">
-								<Play size={13} /> 测试触发
-							</button>
+							<div className="pi-hook-actions">
+								<button type="submit" className="primary-button">
+									<Plus size={14} /> 添加 Hook
+								</button>
+								<button type="button" className="secondary-button" onClick={() => void runTestHook()} title="按当前事件模拟执行匹配 Hooks">
+									<Play size={13} /> 测试触发
+								</button>
+							</div>
 						</form>
 						{hookTestResult && (
 							<div className="cc-hook-test-out">
@@ -773,6 +787,7 @@ export function ControlsDialog({
 											<button
 												type="button"
 												role="switch"
+												aria-label={(exec.label ?? exec.id) + " 执行器"}
 												aria-checked={exec.enabled}
 												disabled={checkingExecutors}
 												className={`cc-toggle-btn cc-switch-pill ${exec.enabled ? "on" : "off"}`}

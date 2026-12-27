@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { DesktopService } from "../src/backend.ts";
 import { applyEvent, transcript } from "../src/renderer/messages.ts";
 import {
@@ -16,8 +18,9 @@ import { createCoreFixture } from "./fixtures/core-fixture.ts";
 
 const source = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 
-async function setup() {
+async function setup(extension?: string) {
 	const fixture = await createCoreFixture();
+	if (extension) await writeFile(join(fixture.agentDir, "extensions", "delay-end.js"), extension);
 	const service = new DesktopService({
 		dataDir: fixture.dataDir,
 		executable: process.execPath,
@@ -71,6 +74,56 @@ test("renderer reducer reconstructs real streamed text and tool results exactly 
 		assert.deepEqual(tools.map((tool) => tool.name).sort(), ["bash", "read", "write"]);
 		assert.ok(tools.every((tool) => tool.status === "done"));
 		assert.ok(tools.find((tool) => tool.name === "read")?.output.includes("seed-content"));
+	} finally {
+		await data.service.close();
+		await data.fixture.cleanup();
+	}
+});
+
+test("identical replies to separate requests retain their own streaming slot", () => {
+	const prior = fauxAssistantMessage("same", { timestamp: 100, responseId: "prior" });
+	for (const current of [
+		{ ...prior, responseId: "next" },
+		{ ...prior, timestamp: 101, responseId: undefined },
+		{ ...prior, model: "different", responseId: undefined },
+	]) {
+		const view = transcript([prior], { assistant: current, tools: {} });
+		assert.deepEqual(view.messages, [prior, current]);
+		assert.equal(view.streamingIndex, 1);
+	}
+});
+
+test("a snapshot during the final message_end hook after a refusal shows one answer before and after replay", { timeout: 45000 }, async () => {
+	// Agent-core has appended the response, but the extension blocks its RPC message_end.
+	const data = await setup(`export default function pauseEnd(pi) {
+		pi.on("message_end", async ({ message }, ctx) => {
+			if (message.role === "assistant" && message.stopReason === "stop")
+				await ctx.ui.confirm("Pause message_end", "Release the final reply");
+		});
+	}`);
+	try {
+		await data.service.saveSettings({ permission: "ask", theme: "light" });
+		await data.service.command({ type: "prompt", message: "deny-write" }, data.id);
+		const confirmations = () => data.events.filter(e => e.type === "extension_ui_request" && e.method === "confirm");
+		await until(() => confirmations().length === 1, "write permission");
+		const approval = (await data.service.snapshot()).pendingUI[0];
+		await data.service.respond({ type: "extension_ui_response", id: approval.id, confirmed: false }, data.id);
+		await until(() => confirmations().length === 2, "pending public message_end");
+		const snap = await data.service.snapshot();
+		const at = data.events.length;
+		const view = transcript(snap.messages, snap.liveTranscript);
+		await data.service.respond({ type: "extension_ui_response", id: snap.pendingUI[0].id, confirmed: true }, data.id);
+		await until(() => data.events.some(e => e.type === "agent_settled"), "approval settlement");
+		const settled = (await data.service.snapshot()).messages;
+		const answer = snap.messages.at(-1);
+		assert.ok(answer?.role === "assistant" && snap.liveTranscript?.assistant);
+		assert.equal(answer.timestamp, snap.liveTranscript.assistant.timestamp);
+		assert.ok(answer.content.some(part => part.type === "text" && part.text === "WRITE_DENIED"));
+		assert.equal(view.messages.length, settled.length);
+		assert.equal(view.streamingIndex, settled.length - 1);
+		const replay = data.events.slice(at).reduce(applyEvent, view);
+		assert.equal(replay.streamingIndex, null);
+		assert.deepEqual(replay.messages, settled);
 	} finally {
 		await data.service.close();
 		await data.fixture.cleanup();

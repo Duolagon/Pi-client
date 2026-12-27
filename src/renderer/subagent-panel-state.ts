@@ -364,3 +364,33 @@ export function projectHistory(groups: SidebarConversationGroups["groups"], path
 	}
 	return Array.from(index, ([path, sections]) => ({ path, sections }));
 }
+
+/** Keep a stable project order while tasks stream and the user selects ranges. */
+export function organizeProjectHistory(groups: SidebarConversationGroups["groups"], paths: string[], currentPath?: string) {
+	const tree: ReturnType<typeof projectHistory> = [];
+	const otherProjects: string[] = [];
+	for (const project of projectHistory(groups, paths)) {
+		if (project.path === currentPath) tree.unshift(project);
+		else if (project.sections.length) tree.push(project);
+		else otherProjects.push(project.path);
+	}
+	return { tree, otherProjects };
+}
+
+/** Disambiguate matching folder names, including worktrees such as a/src/app and b/src/app. */
+export function projectLabels(projects: { path: string; name: string }[]) {
+	const labels = new Map(projects.map(({ path, name }) => [path, name]));
+	let candidates = [...labels.keys()];
+	for (let depth = 2; candidates.length; depth++) {
+		const counts = new Map<string, number>();
+		for (const label of labels.values()) counts.set(label, (counts.get(label) ?? 0) + 1);
+		candidates = candidates.filter(path => {
+			const label = labels.get(path)!;
+			if (label === path || counts.get(label) === 1) return false;
+			const parts = path.split("/").filter(Boolean);
+			labels.set(path, depth > parts.length ? path : parts.slice(-depth).join("/"));
+			return true;
+		});
+	}
+	return labels;
+}

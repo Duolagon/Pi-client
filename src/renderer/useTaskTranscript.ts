@@ -38,7 +38,8 @@ export function watchTaskTranscript(
 			if (!view.pendingUI.some(request => request.id === event.id))
 				view = { ...view, pendingUI: [...view.pendingUI, event] };
 		} else {
-			view = { history: applyEvent(view.history, event), pendingUI: event.type === "agent_settled" ? [] : view.pendingUI };
+			const ended = event.type === "agent_settled" || event.type === "desktop_error";
+			view = { history: applyEvent(view.history, event), pendingUI: ended ? [] : view.pendingUI };
 		}
 	}
 

@@ -75,11 +75,11 @@ import { IconButton, Modal, PiMark, menuKeyNav } from "../prototype/ui.tsx";
 import { useDesktop } from "./useDesktop.ts";
 import { sessionDollars, sessionUsage, type AuxiliaryEvent } from "../session-usage.ts";
 import { reviewRoutes } from "../model-routing.ts";
-import { TranscriptView, type TodoItem } from "./TranscriptView.tsx";
+import { TranscriptView } from "./TranscriptView.tsx";
 import { findTranscript, reviewRow, transcriptRows, type TranscriptTarget } from "./transcript-index.ts";
 import { TodoChecklist } from "./TodoChecklist.tsx";
-import { todoLabel } from "./todo-list.ts";
-import { computeChecklistEta, computeTodoTiming, isChecklistStale } from "../task-eta.ts";
+import { confirmedTodoHistory, pinnedChecklist, todoLabel } from "./todo-list.ts";
+import { computeChecklistEta, computeTodoTiming } from "../task-eta.ts";
 import { LiveComposer, type BuiltinSlashAction } from "./LiveComposer.tsx";
 import { goalCostLabel, parseGoalCommand } from "../goal-mode.ts";
 import { planRelativePath } from "../plan-path.ts";
@@ -90,7 +90,7 @@ import { SubagentPanel, type SubagentPanelHandle } from "./SubagentPanel.tsx";
 import { SubagentTranscriptView } from "./SubagentTranscriptView.tsx";
 import { SubagentApprovals } from "./SubagentApprovals.tsx";
 import { collectDescendantApprovals, groupSidebarConversations, isActiveTaskStatus, taskStopLabel } from "./subagent-panel-state.ts";
-import { PermissionDialog } from "./PermissionDialog.tsx";
+import { pendingApprovalTool, PermissionDialog } from "./PermissionDialog.tsx";
 import { SettingsDialog } from "./SettingsDialog.tsx";
 import { ExternalApprovalCard } from "./ExternalApprovalCard.tsx";
 import { TerminalDivider } from "./TerminalDivider.tsx";
@@ -164,7 +164,12 @@ function highlightMatch(text: string, needle: string): ReactNode {
 	);
 }
 
-function JumpLatestButton({ running, onClick }: { running: boolean; onClick: () => void }) {
+// For long previews the card can intersect the viewport while every decision is hidden.
+function approvalActions(container: HTMLElement) {
+	return container.querySelector<HTMLElement>(".dialog-actions, .live-options button") ?? container;
+}
+
+function JumpLatestButton({ running, approval, onClick }: { running: boolean; approval?: boolean; onClick: () => void }) {
 	const btnRef = useRef<HTMLButtonElement>(null);
 	useLayoutEffect(() => {
 		return () => {
@@ -173,8 +178,8 @@ function JumpLatestButton({ running, onClick }: { running: boolean; onClick: () 
 	}, []);
 	return (
 		<button ref={btnRef} type="button" className="cc-jump-latest" onClick={onClick}>
-			<ArrowDown size={14} aria-hidden="true" />
-			{running ? "有新输出 · 跳到最新" : "跳到最新"}
+			{approval ? <ShieldAlert size={14} aria-hidden="true" /> : <ArrowDown size={14} aria-hidden="true" />}
+			{approval ? "待确认 · 跳至审批" : running ? "有新输出 · 跳到最新" : "跳到最新"}
 		</button>
 	);
 }
@@ -231,6 +236,17 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const [rerun, setRerun] = useState<{ conversationId: string; command: string; requestId: number }>();
 	const [turnData, setTurnData] = useState<{ conversationId: string; entries: SessionEntriesResult; checkpoints: GitCheckpoint[] }>();
 	const [deferredApproval, setDeferredApproval] = useState<string>();
+	const [focusApproval, setFocusApproval] = useState<string>();
+	const [hiddenApproval, setHiddenApproval] = useState<string>();
+	const requestId = app.requests[0]?.id;
+	const bindApproval = useCallback((node: HTMLDivElement | null) => {
+		if (!node || !requestId) return;
+		const observer = new IntersectionObserver(([entry]) => {
+			setHiddenApproval(entry.intersectionRatio < 0.99 ? requestId : undefined);
+		}, { root: node.closest(".cl-scroll"), threshold: 0.99 });
+		observer.observe(approvalActions(node));
+		return () => observer.disconnect();
+	}, [requestId, deferredApproval]);
 	const [focusedTerminal, setFocusedTerminal] = useState<{ conversationId: string; terminalId: string }>();
 	const [controlsTab, setControlsTab] = useState<ControlsTab | null>(null);
 	const [checkpointsOpen, setCheckpointsOpen] = useState(false);
@@ -372,7 +388,8 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	}, [moreMenuOpen]);
 	useLayoutEffect(() => {
 		const id = snapshot?.active?.id;
-		const position = id ? app.reading.position(id) : undefined;
+		// Only the explicit pending-decision shortcut takes priority over a saved reading position.
+		const position = id && focusApproval !== id ? app.reading.position(id) : undefined;
 		returningToLatest.current = null;
 		stickToEnd.current = !position;
 		setShowJump(Boolean(position));
@@ -500,6 +517,17 @@ function Desktop({ api }: { api: DesktopAPI }) {
 			scroll.current.scrollTop = scroll.current.scrollHeight;
 		}
 	}, [hasTranscript, history, running, app.requests[0]?.id, deferredApproval]);
+	useLayoutEffect(() => {
+		if (!focusApproval) return;
+		setFocusApproval(undefined);
+		if (activeConversationId !== focusApproval || !requestId) return;
+		const card = scroll.current?.querySelector<HTMLElement>(".cc-active-request .cc-inline-approval");
+		if (!card) return;
+		returningToLatest.current = null;
+		card.focus({ preventScroll: true });
+		card.scrollIntoView({ block: "end", behavior: "instant" });
+		approvalActions(card).scrollIntoView({ block: "nearest", behavior: "instant" });
+	}, [focusApproval, activeConversationId, requestId]);
 	const [activeWerewolfReportId, setActiveWerewolfReportId] = useState<string>();
 	useEffect(() => {
 		setActiveWerewolfReportId(undefined);
@@ -946,10 +974,10 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const waitingTaskCount = taskList.filter((t) => t.status === "waiting_for_input").length;
 	useExitGuard(running || bashBusy || planApplying || activeTaskCount + waitingTaskCount > 0, "work");
 	useExitGuard(memoryDrafts.current.size > 0 || Array.from(taskDrafts.current.values()).some(draft => !!draft.newPrompt));
-	const switchTo = (operation: () => ReturnType<DesktopAPI["snapshot"]>) => {
+	const switchTo = (...args: Parameters<typeof app.switchTo>) => {
 		if (planApplyingRef.current) return;
 		setSearching(false);
-		void app.switchTo(operation);
+		void app.switchTo(...args);
 	};
 	const savePermission = async (permission: PermissionMode) => {
 		const id = snapshot?.active?.id;
@@ -1598,103 +1626,10 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		});
 		return () => { mounted = false; };
 	}, [api, activeConvId, activePermMode, app.revision, running]);
-	const pinnedTodoState = useMemo(() => {
-		const startedById = new Map<string, number>();
-		const completedById = new Map<string, number>();
-		let latestWrite: TodoItem[] = [];
-		let latestWriteTs = 0;
-		let latestWriteMsgIndex = -1;
-		// A rejected call stored nothing, so it must not become the pinned list.
-		const rejectedCalls = new Set(history.messages.flatMap((item) => item.role === "toolResult" && item.isError ? [item.toolCallId] : []));
-		for (let i = 0; i < history.messages.length; i++) {
-			const msg = history.messages[i];
-			if (msg.role !== "assistant") continue;
-			const ts = typeof msg.timestamp === "number" && msg.timestamp > 0 ? msg.timestamp : i + 1;
-			for (let j = 0; j < msg.content.length; j++) {
-				const block = msg.content[j];
-				if (block.type === "toolCall" && block.name === "TodoWrite" && !rejectedCalls.has(block.id) && block.arguments && typeof block.arguments === "object") {
-					const todos = (block.arguments as { todos?: TodoItem[] }).todos;
-					if (Array.isArray(todos)) {
-						for (const item of todos) {
-							if (item.status === "in_progress" && !startedById.has(item.id)) startedById.set(item.id, ts);
-							if (item.status === "completed" && !completedById.has(item.id)) completedById.set(item.id, ts);
-						}
-						latestWrite = todos;
-						latestWriteTs = Math.max(latestWriteTs, ts);
-						latestWriteMsgIndex = i;
-					}
-				}
-			}
-		}
-		let hasLiveWriteTool = false;
-		for (const activeTool of Object.values(history.tools ?? {})) {
-			if (activeTool.name === "TodoWrite" && activeTool.args && typeof activeTool.args === "object") {
-				const todos = (activeTool.args as { todos?: TodoItem[] }).todos;
-				if (Array.isArray(todos)) {
-					const ts = activeTool.startedAt ?? Date.now();
-					for (const item of todos) {
-						if (item.status === "in_progress" && !startedById.has(item.id)) startedById.set(item.id, ts);
-						if (item.status === "completed" && !completedById.has(item.id)) completedById.set(item.id, ts);
-					}
-					latestWrite = todos;
-					latestWriteTs = Math.max(latestWriteTs, ts);
-					hasLiveWriteTool = true;
-				}
-			}
-		}
-		const latestSharedTs = sharedTodos.reduce((max, item) => Math.max(max, item.updatedAt || item.createdAt || 0), 0);
-		const useShared = sharedTodos.length > 0 && latestSharedTs >= latestWriteTs;
-		const items: TodoItem[] = useShared
-			? sharedTodos.map((item) => {
-				// Owner and blockers belong to both forms: the current step is where they matter most.
-				const suffix = (item.owner ? ` (@${item.owner})` : "") + (item.blockedBy.length ? ` [阻塞于 #${item.blockedBy.join(", #")}]` : "");
-				return {
-				id: item.id,
-				content: item.subject + suffix,
-				...(item.activeForm ? { activeForm: item.activeForm + suffix } : {}),
-				status: item.status === "completed" ? "completed" : item.status === "in_progress" ? "in_progress" : "pending",
-				estimatedSeconds: item.estimatedSeconds,
-				startedAt: item.startedAt,
-				completedAt: item.completedAt,
-				};
-			})
-			: latestWrite.map((item) => ({
-				...item,
-				startedAt: item.startedAt ?? startedById.get(item.id),
-				completedAt: item.completedAt ?? completedById.get(item.id),
-			}));
-		let userTurnsAfter = 0;
-		if (!hasLiveWriteTool) {
-			if (useShared && latestSharedTs > 0) {
-				for (const msg of history.messages) {
-					if (msg.role === "user" && typeof msg.timestamp === "number" && msg.timestamp > latestSharedTs) userTurnsAfter += 1;
-				}
-			} else if (!useShared && latestWriteMsgIndex >= 0) {
-				for (let i = latestWriteMsgIndex + 1; i < history.messages.length; i++) {
-					if (history.messages[i].role === "user") userTurnsAfter += 1;
-				}
-			}
-		}
-		// While a turn is running, the latest user message is still in flight; all earlier ones have completed.
-		const completedUserTurnsAfter = running ? Math.max(0, userTurnsAfter - 1) : userTurnsAfter;
-		const lastUpdateTs = useShared ? latestSharedTs : latestWriteTs;
-		const staleAgeMs = lastUpdateTs > 1_000_000_000_000 ? Math.max(0, Date.now() - lastUpdateTs) : undefined;
-
-		const sig = `${useShared ? "shared" : "write"}:${lastUpdateTs}:${items.map((t) => `${t.id}=${t.status}`).join(",")}`;
-		const activeConvKey = snapshot?.active?.id ?? "__none__";
-		const dismissed = dismissedTodoSig[activeConvKey] === sig;
-		const allCompleted = items.length === 0 || items.every((t) => t.status === "completed");
-		const hidden =
-			dismissed ||
-			isChecklistStale({
-				isRunning: running,
-				completedUserTurnsAfterLastUpdate: completedUserTurnsAfter,
-				userTurnsAfterLastUpdate: userTurnsAfter,
-				allCompleted,
-				staleAgeMs,
-			});
-		return { items: hidden ? [] : items, useShared, sig };
-	}, [history.messages, history.tools, sharedTodos, running, snapshot?.active?.id, dismissedTodoSig]);
+	const todoHistory = useMemo(() => confirmedTodoHistory(history.messages), [history.messages]);
+	const pinnedTodoState = useMemo(() => pinnedChecklist(
+		history.messages, todoHistory.latest, sharedTodos, running, dismissedTodoSig[activeConvId ?? "__none__"],
+	), [history.messages, todoHistory, sharedTodos, running, activeConvId, dismissedTodoSig]);
 	const latestTodos = pinnedTodoState.items;
 	const hasActiveTodo = running && latestTodos.some((t) => t.status === "in_progress");
 	const [todoClock, setTodoClock] = useState(() => Date.now());
@@ -1789,8 +1724,8 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const waitingForInput = app.requests.length > 0;
 	const activeRequest = app.requests[0];
 	const approvalExpanded = Boolean(activeRequest && activeRequest.id !== deferredApproval);
-	const approvalTool = approvalExpanded && activeRequest?.method === "confirm"
-		? /^允许执行\s+([^\s？?（]+)(?:（远端写入，仅本次）)?[？?]?$/.exec(activeRequest.title)?.[1] : undefined;
+	// Deferring hides the decision card but the tool still needs permission.
+	const approvalTool = pendingApprovalTool(activeRequest);
 	const openCheckpoint = (checkpointId?: string, path?: string) => {
 		setRewindTarget(checkpointId ? { checkpointId, path } : undefined);
 		setCheckpointsOpen(true);
@@ -1916,20 +1851,31 @@ function Desktop({ api }: { api: DesktopAPI }) {
 			<MoreHorizontal size={15} aria-hidden="true" />
 		</button>
 	);
+	// Opening a child unmounts the parent's decision card, even when it wasn't deferred.
+	const showParentApproval = waitingForInput && (Boolean(focusedSubagentTask) || !approvalExpanded);
+	const openParentApproval = () => {
+		setFocusedSubagentTaskId(null);
+		setDeferredApproval(undefined);
+		setFocusApproval(activeConversationId);
+	};
 	const attention: AttentionItem[] = snapshot.conversations
-		.filter(item => !item.archived && !item.parentConversationId && app.activity[item.id])
-		.sort((a, b) => b.updatedAt - a.updatedAt)
+		.filter(item => item.id === activeConversationId
+			? showParentApproval
+			: !item.archived && !item.parentConversationId && app.activity[item.id])
+		.sort((a, b) => Number(b.id === activeConversationId) - Number(a.id === activeConversationId) || b.updatedAt - a.updatedAt)
 		.map((conversation) => {
-			const activity = app.activity[conversation.id];
+			const activity = conversation.id === activeConversationId ? "approval" : app.activity[conversation.id];
 			const phase = activity === "approval" ? "approval" : app.runPhases[conversation.id] ?? "running";
 			return {
 				id: conversation.id, title: conversation.title, detail: `${projectName(snapshot, conversation.project)} · ${runLabels[phase]}`,
 				state: activity === "approval" ? "approval" : "running",
 				open: () => {
-					if (snapshot.active?.id === conversation.id) {
-						setDeferredApproval(undefined);
-						requestAnimationFrame(() => document.querySelector<HTMLElement>(".cc-inline-approval")?.focus());
-					} else switchTo(() => api.selectConversation(conversation.id));
+					if (activeConversationId === conversation.id) openParentApproval();
+					else switchTo(() => api.selectConversation(conversation.id), next => {
+						if (activity !== "approval" || next.active?.id !== conversation.id || !next.pendingUI.length) return;
+						setFocusedSubagentTaskId(null);
+						setFocusApproval(conversation.id);
+					});
 				},
 			};
 		});
@@ -2108,7 +2054,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 					<div className="cl-side-head">
 						<span className="cl-side-brand">
 							{isGrail ? <HolyGrailIcon width={22} height={22} /> : <PiLogo />}
-							<span className="cl-side-title">{isGrail ? "Pi Grail" : "Pi Code"}</span>
+							<span className="cl-side-title">{isGrail ? "Pi Grail" : "Pi Desktop"}</span>
 						</span>
 						<IconButton
 							icon={PanelLeftClose}
@@ -2763,7 +2709,8 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								api={api}
 								task={focusedSubagentTask}
 								progress={taskProgressMap[focusedSubagentTask.id]}
-								onBack={() => setFocusedSubagentTaskId(null)}
+								showParentApproval={!sidebarVisible && showParentApproval}
+								onBack={!sidebarVisible && showParentApproval ? openParentApproval : () => setFocusedSubagentTaskId(null)}
 									onOpenFile={(filePath, line) => openInEditor(filePath, line, focusedSubagentTask.workingDirectory)}
 								onMainCompact={(customInstructions) => {
 									setFocusedSubagentTaskId(null);
@@ -2853,6 +2800,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 										<TranscriptView
 											key={snapshot.active?.id ?? "transcript"}
 											transcript={history}
+											todoHistory={todoHistory}
 											backgroundMonitors={activeShellRecords}
 											tasks={tasksList}
 											externalTasks={externalTasksList}
@@ -2971,31 +2919,23 @@ function Desktop({ api }: { api: DesktopAPI }) {
 										</div>
 									)}
 									{app.requests[0] && (
-									<div className="cc-active-request">
+									<div className="cc-active-request" ref={bindApproval}>
 										{app.requests[0].id === deferredApproval ? (
-											<button type="button" className="secondary-button" onClick={() => setDeferredApproval(undefined)}>继续处理审批</button>
+											<button type="button" className="secondary-button" onClick={openParentApproval}>继续处理审批</button>
 										) : (
-											<PermissionDialog inline manageRules={() => setControlsTab("tools")} key={app.requests[0].id} request={app.requests[0]}
+											<PermissionDialog inline manageRules={() => setControlsTab("permissions")} key={app.requests[0].id} request={app.requests[0]}
 												conversationId={snapshot.active?.id} project={snapshot.active?.project}
 												respond={app.respond} defer={() => setDeferredApproval(app.requests[0]?.id)} fail={app.fail} />
 										)}
 									</div>
 								)}
-								{running && !approvalExpanded && (
-										<div className="cl-working" role="status">
-											{waitingForInput ? <ShieldCheck size={15} /> : <ThreeBodyLoader key={snapshot.active?.id} />}
-											<span className={waitingForInput ? "cl-working-text" : "cl-working-text cc-shimmer-text"}>
-												{waitingForInput ? "等待你处理审批" : activePhase && activePhase !== "completed" ? runLabels[activePhase] : "正在处理任务"}
-											</span>
-										</div>
-									)}
 									{!running && currentEntryId && lastCheckpoint && lastCheckpoint.changes.length > 0 && (
-										<section className="cc-completion-card" aria-label="本轮结果">
+										<section className="cc-completion-card" data-reviewing={reviewing} aria-label="本轮结果">
 											<div><strong>{checkpointTitle(lastCheckpoint, activePhase)}</strong>
 												<small>{checkpointSummary(lastCheckpoint)}</small></div>
 											<div className="cc-completion-actions">
 												<button type="button" className="secondary-button" onClick={() => openCheckpoint(lastCheckpoint.id)}><History size={14} />{lastCheckpoint.status === "restored" ? "查看恢复记录" : "查看回滚选项"}</button>
-												{lastCheckpoint.status !== "restored" && <button type="button" className="primary-button" onClick={() => setPane("changes")}><GitCompareArrows size={15} />{lastCheckpoint.status === "partially-restored" ? "查看原始差异" : "审查本轮改动"}</button>}
+												{!reviewing && lastCheckpoint.status !== "restored" && <button type="button" className="primary-button" onClick={() => setPane("changes")}><GitCompareArrows size={15} />{lastCheckpoint.status === "partially-restored" ? "查看原始差异" : "审查本轮改动"}</button>}
 											</div>
 										</section>
 									)}
@@ -3010,7 +2950,9 @@ function Desktop({ api }: { api: DesktopAPI }) {
 											</div>
 										</section>
 									)}
-									{showJump && <JumpLatestButton running={running} onClick={jumpToLatest} />}
+									{waitingForInput
+										? hiddenApproval === requestId && <JumpLatestButton running={running} approval onClick={openParentApproval} />
+										: showJump && <JumpLatestButton running={running} onClick={jumpToLatest} />}
 								</div>
 						<div className="cc-composer-dock-stack">
 						<SurfacePresence show={Boolean(snapshot.state?.pendingMessageCount)} direction="up" group="queue">
@@ -3374,14 +3316,17 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								return { ...work, shells: activeShellRecords.filter((shell) => shell.status === "running").length };
 							})()}
 							onOpenBackgroundWork={() => { setTaskInitialId(undefined); setTasksOpen(true); }}
+							waitingForInput={waitingForInput}
 							dockStatus={(() => {
+								// The inline decision (or its resume button) owns the pending state.
+								if (waitingForInput) return;
 								const doneTodos = latestTodos.filter((t) => t.status === "completed").length;
 								const activeTodo = latestTodos.find((t) => t.status === "in_progress");
 								const activeChildren = taskList.filter(
 									(t) => t.parentConversationId === snapshot.active?.id && (t.status === "running" || t.status === "queued"),
 								).length;
 								const childSuffix = activeChildren > 0 ? `${activeChildren} 个子任务运行中` : undefined;
-									if (running && activePhase === "compacting" && !waitingForInput) {
+									if (running && activePhase === "compacting") {
 										return { active: true, label: runLabels.compacting, detail: childSuffix };
 									}
 								if (!running && !activeChildren) {
@@ -3400,11 +3345,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								if (running) {
 									return {
 										active: true,
-										label: waitingForInput
-											? "等待你处理审批"
-											: activePhase && activePhase !== "completed"
-												? runLabels[activePhase]
-												: "正在处理任务",
+										label: activePhase && activePhase !== "completed" ? runLabels[activePhase] : "正在处理任务",
 										detail: childSuffix,
 									};
 								}

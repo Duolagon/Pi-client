@@ -37,7 +37,7 @@
 .workspace-review .workspace-review-files .cc-change-section {
 	padding: 5px 8px;
 	font-size: 12px;
-	font-weight: 550;
+	font-weight: var(--weight-label);
 	color: var(--cl-2);
 	letter-spacing: normal;
 }
@@ -84,7 +84,7 @@
 	color: var(--cl-2);
 }
 .workspace-review .cc-workspace-path .cc-file-base {
-	font-weight: 550;
+	font-weight: var(--weight-label);
 }
 .workspace-review .workspace-review-undo span {
 	overflow-wrap: anywhere;

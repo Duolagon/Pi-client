@@ -4,6 +4,7 @@ import { activeSubscriptionWindow, CHATGPT_PROVIDER, unknownSubscriptionWindow }
 import { useReducer, useEffect, useRef, useState } from "react";
 import { Archive, BookOpen, Info, Layers, Plus, Save, Sparkles, Trash2 } from "lucide-react";
 import { Modal } from "../prototype/ui.tsx";
+import "./utility-panel.css";
 import { SlidingTabList } from "./SegmentedTabs.tsx";
 import { sessionDollars, type SessionUsage } from "../session-usage.ts";
 import type { ContextBreakdown, ContextMemorySource, DesktopToolInfo, Snapshot } from "../shared.ts";
@@ -222,7 +223,7 @@ export function MemoryStatusDialog({
 
 	return (
 		<Modal title="项目记忆与会话状态" close={close} wide>
-			<div className={tab === "memory" ? "simple-dialog pi-memory" : "simple-dialog"}>
+			<div className={"simple-dialog pi-utilities" + (tab === "memory" ? " pi-memory" : "")}>
 				<SlidingTabList className="cc-modal-tabs" role="tablist">
 					<button type="button" role="tab" aria-selected={tab === "memory"} onClick={() => setTab("memory")}>
 						<BookOpen size={14} /> 项目记忆 (/memory)

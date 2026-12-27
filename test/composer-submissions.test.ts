@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile, readdir } from "node:fs/promises";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -43,6 +43,8 @@ test("submission receipts coalesce retries, survive restarts and reject ambiguou
 
 test("a real Pi boundary delivers only reordered and edited drafts, exactly once", { timeout: 30000 }, async t => {
 	const fixture = await createCoreFixture();
+	await writeFile(join(fixture.agentDir, "extensions", "probe.js"),
+		'export default pi => { pi.registerCommand("probe", { handler: async () => {} }); };');
 	const options = { dataDir: fixture.dataDir, executable: process.execPath, entry: fixture.entry,
 		permissionExtension: join(source, "permission-extension.ts"), navigationExtension: join(source, "session-navigation-extension.ts"),
 		toolControlExtension: join(source, "tool-control-extension.ts"), env: fixture.env, initialProject: fixture.project };
@@ -64,8 +66,13 @@ test("a real Pi boundary delivers only reordered and edited drafts, exactly once
 		service.sendComposerPrompt(id, draft(text), lane, request);
 	await Promise.all([send("start", "deny-write"), send("start", "deny-write")]);
 	const approval = (await waitFor("approval")).pendingUI[0];
-	await send("two", "repeat");
-	await send("two", "repeat");
+	// A renderer still showing "send" omits a lane even when Pi is already
+	// busy. Keep this draft editable like an explicit follow-up. A real slash
+	// command must still execute immediately and never enter the draft queue.
+	const fromIdle = () => service.sendComposerPrompt(id, draft("repeat"), undefined, "two");
+	assert.equal((await fromIdle()).disposition, "queued");
+	assert.equal((await fromIdle()).disposition, "queued");
+	assert.equal((await service.sendComposerPrompt(id, draft(" /probe"), undefined, "slash")).disposition, "handled");
 	await send("three", "repeat");
 	await send("four", "remove");
 	await send("five", "steer", "steer");
@@ -95,4 +102,62 @@ test("a real Pi boundary delivers only reordered and edited drafts, exactly once
 	await assert.rejects(service.actOnQueue(id, "send"), /撤回核对/);
 	assert.equal((await send("pause", "recovered")).disposition, "queued");
 	assert.deepEqual((await service.actOnQueue(id, "withdraw")).drafts, [draft("recovered")]);
+});
+
+test("a background wakeup winning the idle-to-send race receives the composer draft exactly once", { timeout: 20000 }, async t => {
+	const fixture = await createCoreFixture();
+	const service = new DesktopService({
+		dataDir: fixture.dataDir, executable: process.execPath, entry: fixture.entry,
+		permissionExtension: join(source, "permission-extension.ts"),
+		toolControlExtension: join(source, "tool-control-extension.ts"),
+		env: fixture.env, initialProject: fixture.project,
+	});
+	t.after(async () => { await service.close(); await fixture.cleanup(); });
+	const id = (await service.initialize()).active!.id;
+	const { agent, controls } = (service as unknown as { runtimes: Map<string, {
+		agent: { request(command: { type: string; message?: string }, signal?: AbortSignal): Promise<unknown> };
+		controls: { command: string };
+	}> }).runtimes.get(id)!;
+	const wakeReady = Promise.withResolvers<void>();
+	const draftReady = Promise.withResolvers<void>();
+	const approval = Promise.withResolvers<string>();
+	const settled = Promise.withResolvers<void>();
+	service.subscribe(({ conversationId, event }) => {
+		if (conversationId !== id) return;
+		if (event.type === "extension_ui_request" && event.method === "confirm") approval.resolve(event.id);
+		if (event.type === "agent_settled") settled.resolve();
+	});
+	const request = agent.request.bind(agent);
+	const message = "sent from an idle composer";
+	let requests = 0;
+	// Both calls pass the host idle check. Let the notification start a real Pi
+	// turn, parked on its approval, just before the user's RPC reaches Pi.
+	t.mock.method(agent, "request", async (command: Parameters<typeof request>[0], signal?: AbortSignal) => {
+		if (command.type === "prompt" && command.message?.startsWith("/" + controls.command + " ")) {
+			wakeReady.resolve();
+			await draftReady.promise;
+		} else if (command.type === "prompt" && command.message === message) {
+			requests++;
+			draftReady.resolve();
+			await approval.promise;
+		}
+		return request(command, signal);
+	});
+	const wake = service.deliverToConversation(id, {
+		customType: "desktop_task_notification", content: "deny-write", details: {},
+	});
+	await wakeReady.promise;
+	const send = () => service.sendComposerPrompt(id, draft(message), undefined, "idle-race");
+	const [delivery, first, repeated] = await Promise.all([wake, send(), send()]);
+	assert.equal(delivery, "sent");
+	assert.equal(first.disposition, "queued");
+	assert.equal(repeated.disposition, "queued");
+	assert.equal(requests, 1);
+	assert.deepEqual((await service.snapshot()).queuedPromptGroups?.followUp, [message]);
+	await service.respond({ type: "extension_ui_response", id: await approval.promise, confirmed: false }, id);
+	await settled.promise;
+	const result = await service.snapshot();
+	assert.deepEqual(result.queuedMessages, []);
+	assert.equal(result.messages.filter(m => m.role === "user").length, 1);
+	assert.equal(await service.promptStatus(id, "idle-race"), "queued");
 });

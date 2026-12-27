@@ -2,8 +2,7 @@ import { useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { computeTodoTiming } from "../task-eta.ts";
 import { SmoothCollapse } from "./SmoothCollapse.tsx";
-import type { TodoItem } from "./TranscriptView.tsx";
-import { todoLabel, visibleTodos } from "./todo-list.ts";
+import { todoLabel, visibleTodos, type TodoItem } from "./todo-list.ts";
 
 /**
  * A Claude Code style checklist: `☒` struck through when done, `☐` while pending, and the item
@@ -61,28 +60,25 @@ export function TodoChecklist({
 export function TodoUpdateRow({
 	todos,
 	delta,
-	state,
 	forceOpen = false,
 }: {
 	todos: readonly TodoItem[];
 	delta: string;
-	/** `stopped`: the call never returned, so the list it carried was not applied. */
-	state: "run" | "ok" | "stopped";
 	/** Transcript search opens every row so its items can be found. */
 	forceOpen?: boolean;
 }) {
 	const [userOpen, setOpen] = useState(false);
 	const open = forceOpen || userOpen;
 	return (
-		<div className={`cc-todo-update ${state} ${open ? "is-open" : ""}`}>
+		<div className={`cc-todo-update ok ${open ? "is-open" : ""}`}>
 			<button type="button" className="cc-todo-update-head" onClick={() => setOpen(!open)} aria-expanded={open}>
-				<span className={`cc-dot ${state === "stopped" ? "err" : state}`} aria-hidden="true" />
+				<span className="cc-dot ok" aria-hidden="true" />
 				<span className="cc-todo-update-verb">更新任务清单</span>
 				<ChevronRight size={13} className="cl-tool-chevron" />
 			</button>
 			<div className="cc-todo-update-line">
 				<span className="cc-tree-arm" aria-hidden="true">⎿</span>
-				<span className="cc-todo-update-text">{state === "stopped" ? `未执行 · ${delta}` : delta}</span>
+				<span className="cc-todo-update-text">{delta}</span>
 			</div>
 			<SmoothCollapse open={open}>
 				<div className="cc-todo-update-body">

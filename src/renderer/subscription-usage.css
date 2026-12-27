@@ -20,7 +20,13 @@
 	gap: 10px;
 	margin-top: 4px;
 }
-.pi-sub-summary strong { display: block; font-size: 20px; margin-top: 4px; overflow-wrap: anywhere; }
+.pi-sub-summary strong {
+	display: block;
+	font-size: 20px;
+	font-weight: var(--weight-heading);
+	margin-top: 4px;
+	overflow-wrap: anywhere;
+}
 .pi-sub-scopes { overflow-x: auto; }
 .pi-sub-scopes table { width: 100%; border-collapse: collapse; white-space: nowrap; }
 .pi-sub-scopes :is(td, th) { padding: 8px; text-align: right; border-bottom: 1px solid var(--cl-line-soft); }
@@ -28,6 +34,16 @@
 .pi-sub-scopes thead th { font-weight: 500; color: var(--cl-2); background: var(--cl-soft); }
 .pi-sub-scopes tbody th { font-weight: 500; }
 .pi-sub-scopes tbody tr:nth-child(2) { color: var(--cl-clay); }
+/* Reserve space for all five usage scopes at the minimum window height.
+   Extra account windows and warnings remain in the same scrollable region. */
+@media (max-height: 680px) {
+	.cc-usage .cc-connection-switch { margin-bottom: 2px; }
+	.pi-sub-dashboard { gap: 7px; }
+	.pi-sub-dashboard .pi-sub-quota { padding: 10px 12px; gap: 6px; }
+	.pi-sub-summary { margin-top: 0; }
+	.pi-sub-summary strong { font-size: var(--fs-xl); margin-top: 2px; }
+	.modal .cc-usage .pi-sub-dashboard .pi-sub-scopes :is(th, td) { padding-block: 5px; }
+}
 @container conversation (max-width: 600px) {
 	.cl-composer .pi-sub-strip { gap: 4px 8px; justify-content: space-between; padding-inline: 2px; }
 }

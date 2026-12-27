@@ -1,0 +1,120 @@
+/* Tools, project status and background work share one set of row and field metrics. */
+.pi-utilities .cc-modal-tabs.cc-sliding-tabs > button {
+	font-size: var(--fs-md);
+	font-weight: var(--weight-label);
+	padding-inline: 9px;
+}
+.pi-utilities .cc-modal-tabs button svg { width: 14px; height: 14px; stroke-width: 1.75; }
+.pi-utilities .cc-modal-scope { gap: 10px; margin-bottom: 10px; }
+.pi-utilities .cc-filter-input { min-width: 0; flex: 1; margin-left: 6px; }
+.pi-utilities :is(.cc-modal-scope, .cc-hook-form, .cc-rule-form, .cc-task-start, .cc-rule-create-bar)
+	:is(.cc-select-trigger, input:not([type=checkbox]), .primary-button, .secondary-button) {
+	height: 34px;
+	font-size: var(--fs-md);
+	border-radius: var(--r-md);
+}
+.pi-utilities .cc-controls-body > .subtle-note {
+	color: var(--cl-2);
+	font-size: var(--fs-sm);
+	line-height: 1.6;
+}
+/* Keep the search field stationary as filtering shrinks the result set. */
+.pi-tools .pi-tool-directory { height: 62vh; }
+.pi-tools .cc-controls-body > .cc-list-scroll { gap: 0; }
+.pi-tools :is(.cc-tool-ctrl-row, .cc-rule-row, .cc-skill-entry) {
+	background: transparent;
+	border: none;
+	border-radius: 0;
+	padding: 10px 6px;
+	margin: 0;
+}
+.pi-tools .cc-list-scroll > :is(.cc-tool-ctrl-row,.cc-rule-row,.cc-exec-card) + *,
+.pi-tools .cc-skill-entry + .cc-skill-entry { border-top: 1px solid var(--cl-line-soft); }
+.pi-tools .cc-tool-ctrl-name strong { font-weight: var(--weight-heading); }
+.pi-tools .cc-tool-ctrl-name .cc-source-tag {
+	padding: 0 2px;
+	font-family: var(--font-ui);
+	font-size: var(--fs-sm);
+	background: transparent;
+	color: var(--cl-3);
+	opacity: 1;
+}
+.pi-tools .cc-tool-ctrl-row .cc-switch-pill {
+	height: 32px;
+	background: transparent;
+	border-color: transparent;
+	color: var(--cl-2);
+}
+.pi-tools .cc-tool-ctrl-row .cc-switch-pill:hover:enabled { background: var(--cl-hover); }
+.pi-tools .cc-exec-card { flex: none; padding-block: 10px; }
+.pi-tools .cc-exec-card .cc-tool-ctrl-row { padding-block: 0; }
+.pi-tools .cc-tool-ctrl-desc { white-space: normal; overflow-wrap: anywhere; line-height: 1.5; }
+.pi-tools .cc-exec-path-row { padding: 0 6px; }
+.pi-tools .cc-hook-form {
+	display: grid;
+	grid-template-columns: minmax(0,1fr) minmax(0,1fr) minmax(212px,1.25fr) minmax(0,1fr);
+	align-items: end;
+	flex: none;
+}
+.pi-tools .pi-hook-field {
+	display: grid;
+	min-width: 0;
+	color: var(--cl-2);
+	font-size: var(--fs-sm);
+	gap: 6px;
+}
+.pi-tools .pi-hook-field :is(.cc-select-popover, .cc-select-trigger, input) { min-width: 0; width: 100%; }
+.pi-tools .pi-hook-field:nth-child(n+5) { grid-column: span 2; }
+.pi-tools .pi-hook-actions {
+	grid-column: 3/-1;
+	display: flex;
+	justify-content: end;
+	gap: 8px;
+}
+.pi-tools .cc-perm-sync-bar { padding-block: 4px; }
+.pi-utilities .cc-status-grid { gap: 0 24px; }
+.pi-utilities .cc-status-card {
+	border: none;
+	border-radius: 0;
+	padding: 12px 4px;
+	background: transparent;
+	min-width: 0;
+	gap: 5px;
+	line-height: 1.5;
+}
+.pi-utilities .cc-status-card:nth-child(n+3) { border-top: 1px solid var(--cl-line-soft); }
+.pi-utilities .cc-status-card :is(span, small) { font: var(--fs-sm)/1.5 var(--font-ui); }
+.pi-utilities .cc-status-card :is(strong, small) {
+	white-space: normal;
+	overflow-wrap: anywhere;
+	user-select: text;
+	font-variant-numeric: tabular-nums;
+}
+.pi-utilities .cc-status-card strong { font-size: var(--fs-field); font-weight: var(--weight-heading); }
+.pi-utilities .cc-status-card small.pi-status-path { font-family: var(--mono); }
+.pi-utilities .cc-memory-switch { min-width: 0; }
+.pi-utilities .cc-memory-switch .cc-mini-btn {
+	min-height: 28px;
+	height: auto;
+	max-width: 100%;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+.pi-task-manager .pi-task-scope {
+	width: fit-content;
+	background: var(--cl-soft);
+	border-radius: var(--r-md);
+	padding: 3px;
+	gap: 2px;
+}
+.pi-task-manager .pi-task-scope button { border-color: transparent; }
+.pi-task-manager .pi-task-scope button[aria-pressed=true] {
+	color: var(--cl-1);
+	background: var(--cl-surface);
+	border-color: var(--cl-line-soft);
+	font-weight: var(--weight-label);
+}
+.pi-task-manager .cc-task-start { gap: 8px; }
+@media (max-width: 880px) {
+	.pi-utilities .cc-modal-tabs.cc-sliding-tabs > button { padding-inline: 7px; font-size: var(--fs-sm); }
+}

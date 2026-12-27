@@ -1,0 +1,43 @@
+/* Keep each policy next to its scope, with details in the same scroll pane. */
+.pi-preferences > section + section {
+	border-top: 1px solid var(--cl-line-soft);
+	margin-top: 18px;
+	padding-top: 18px;
+}
+.modal .live-settings .pi-preferences .live-settings-intro {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	flex-wrap: wrap;
+	margin-bottom: 12px;
+}
+.modal .live-settings .pi-preferences .live-settings-intro h3 {
+	margin: 0;
+	font-size: var(--fs-heading);
+	font-weight: var(--weight-heading);
+}
+.pi-preferences .pi-open-rules,
+.pi-preferences summary {
+	width: fit-content;
+	border: 0;
+	background: transparent;
+	color: var(--cl-clay);
+	font-size: var(--fs-sm);
+	font-weight: var(--weight-label);
+	cursor: pointer;
+}
+.pi-preferences .pi-open-rules {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	min-height: 32px;
+	padding: 0 8px;
+	border-radius: var(--r-md);
+}
+.pi-preferences .pi-open-rules:disabled { color: var(--cl-3); cursor: default; }
+.pi-preferences .pi-open-rules:enabled:hover { background: var(--cl-hover); }
+.pi-preferences summary { padding-block: 4px; }
+.pi-preferences summary:hover { text-decoration: underline; }
+.pi-preferences .pi-search-pricing { display: block; margin: -8px 0 12px 44px; }
+.pi-preferences .cc-settings-grid-2 { row-gap: 0; }

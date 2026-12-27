@@ -2,14 +2,15 @@ import { useExitGuard } from "./useExitGuard.ts";
 import { cancellationTargets, isActiveTask as isActive, taskDescendants } from "../task-scope.ts";
 import { ExternalEffortSelect } from "./ExternalEffortSelect.tsx";
 import { useEffect, useState } from "react";
-import { ArrowDownToLine, Check, Circle, Clock, Eye, GitBranch, GitMerge, ListTodo, LoaderCircle, Play, Send, Square, Trash2, Users, Workflow } from "lucide-react";
+import { ArrowDownToLine, Check, Circle, Clock, Cloud, Eye, GitBranch, GitMerge, ListTodo, LoaderCircle, Play, Send, Square, Trash2, Users, Workflow } from "lucide-react";
 import { Modal } from "../prototype/ui.tsx";
+import "./utility-panel.css";
 import { TranscriptView } from "./TranscriptView.tsx";
 import { ExternalApprovalCard } from "./ExternalApprovalCard.tsx";
 import { ExternalTaskChanges } from "./ExternalTaskChanges.tsx";
 import { ExternalTaskComparisons } from "./ExternalTaskComparisons.tsx";
 import { ExternalTaskTimeline } from "./ExternalTaskTimeline.tsx";
-import { PermissionDialog } from "./PermissionDialog.tsx";
+import { pendingApprovalTool, PermissionDialog } from "./PermissionDialog.tsx";
 import { CheckpointsDialog } from "./CheckpointsDialog.tsx";
 import { SlidingTabList } from "./SegmentedTabs.tsx";
 import { SelectPopover } from "./SelectPopover.tsx";
@@ -466,14 +467,14 @@ export function TasksDrawer({
 	);
 	return (
 		<Modal title="后台任务、子 Agent 与 Worktree (/tasks)" close={close} wide>
-			<div className="simple-dialog">
+			<div className="simple-dialog pi-utilities pi-task-manager">
 				<SlidingTabList className="cc-modal-tabs" role="tablist">
 					<button type="button" role="tab" aria-selected={tab === "tasks"} onClick={() => setTab("tasks")}>
-						任务与子 Agent{tabCount(totalTasks)}
+						<Users size={13} /> 任务与子 Agent{tabCount(totalTasks)}
 					</button>
 					{conversationId && (
 						<button type="button" role="tab" aria-selected={tab === "remote"} onClick={() => setTab("remote")}>
-							远端任务{tabCount(remoteJobs.length)}
+							<Cloud size={13} /> 远端任务{tabCount(remoteJobs.length)}
 						</button>
 					)}
 					<button type="button" role="tab" aria-selected={tab === "todos"} onClick={() => setTab("todos")}>
@@ -502,7 +503,7 @@ export function TasksDrawer({
 				{tab === "tasks" && (
 					<div className="cc-controls-body">
 						{conversationId && !detailTask && !extDetail && (
-							<div className="cc-tool-ctrl-actions" role="group" aria-label="任务范围">
+							<div className="cc-tool-ctrl-actions pi-task-scope" role="group" aria-label="任务范围">
 								{[false, true].map(all => (
 									<button key={String(all)} type="button" aria-pressed={showAll === all}
 										className={`cc-mini-btn ${showAll === all ? "active" : ""}`}
@@ -622,7 +623,7 @@ export function TasksDrawer({
 									/>
 								))}
 								<div className="cc-task-transcript">
-									<TranscriptView transcript={detail.history} />
+									<TranscriptView transcript={detail.history} approvalTool={pendingApprovalTool(detail.pendingUI[0])} />
 								</div>
 								{!detail.pendingUI.length && !detailTask.quarantined && detailTask.status !== "queued" && (
 									<form className="cc-task-start" onSubmit={(e) => void sendPiFollowUp(e)}>
@@ -898,7 +899,7 @@ export function TasksDrawer({
 				{tab === "cron" && (
 					<div className="cc-controls-body">
 						<p className="subtle-note" role="note">
-							注意：定时唤醒与 `/loop` 仅在父会话空闲时触发，<strong>会自动消耗额度</strong>；任务 7 天后自动失效，可在设置中全局关闭。
+							定时唤醒与 <code>/loop</code> 仅在父会话空闲时触发，<strong>会自动消耗额度</strong>。任务 7 天后失效，可在设置中全局关闭。
 						</p>
 						<div className="cc-list-scroll">
 							{cronJobs.map((job) => (

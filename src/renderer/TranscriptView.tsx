@@ -3,7 +3,7 @@ import { copyText } from "./clipboard.ts";
 import { commandLogNotice } from "../command-log.ts";
 import { sessionDollars } from "../session-usage.ts";
 import {
-	isExecutionStep, outputLimitNotice, promptText, stepDuration, summarizeSteps, summarizeTurn, toolOutcome,
+	approvalToolId, backgroundRead, isExecutionStep, outputLimitNotice, promptText, stepDuration, summarizeSteps, summarizeTurn, toolOutcome,
 	type ExecutionStep, type ToolOutcome,
 } from "./transcript-presentation.ts";
 import { answerTime, transcriptRows, type TranscriptRow } from "./transcript-index.ts";
@@ -11,7 +11,7 @@ import { TranscriptWindow, useDisclosure, type TranscriptNavigation } from "./Tr
 import "./transcript.css";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { ArrowDownToLine, Bot, Check, Circle, CircleAlert, ChevronRight, Copy, ExternalLink, Eye, FilePen, FileText, GitFork, Globe, ListChecks, LoaderCircle, RotateCcw, Search, Sparkles, Square, Terminal as TerminalIcon } from "lucide-react";
+import { ArrowDownToLine, Bot, Check, CircleAlert, ChevronRight, Copy, ExternalLink, Eye, FilePen, FileText, GitFork, Globe, ListChecks, RotateCcw, Search, Sparkles, Square, Terminal as TerminalIcon } from "lucide-react";
 import { Modal } from "../prototype/ui.tsx";
 import { AnimatedDetails, SmoothCollapse } from "./SmoothCollapse.tsx";
 import { formatCompactDuration, formatCompactTokens, formatTaskProgressSummary } from "../delegation-format.ts";
@@ -34,21 +34,10 @@ import { AgentRows, type AgentCall } from "./AgentRows.tsx";
 import { WorkflowTree } from "./WorkflowTree.tsx";
 import { ranOnUltracode } from "../coding-tier.ts";
 import { TodoUpdateRow } from "./TodoChecklist.tsx";
-import { previousTodoLists, todoDelta, type TodoLike } from "./todo-list.ts";
+import { confirmedTodoHistory, type TodoHistory } from "./todo-list.ts";
 import { stripAnsi } from "./ansi.ts";
 import { ErrorBoundary } from "./ErrorBoundary.tsx";
 import type { WorkflowRecord } from "../workflow-types.ts";
-
-export interface TodoItem {
-	id: string;
-	content: string;
-	/** Present-continuous form shown while the item is in progress. */
-	activeForm?: string;
-	status: "pending" | "in_progress" | "completed";
-	estimatedSeconds?: number;
-	startedAt?: number;
-	completedAt?: number;
-}
 
 type Assistant = Extract<Message, { role: "assistant" }>;
 type ImagePreview = { src: string; alt: string };
@@ -491,6 +480,7 @@ function TaskNotificationCard({ details, onOpenTask }: { details: unknown; onOpe
 
 export function TranscriptView({
 	transcript: state,
+	todoHistory: providedTodoHistory,
 	tasks = [],
 	externalTasks = [],
 	taskProgressMap = {},
@@ -525,6 +515,7 @@ export function TranscriptView({
 	navigation,
 }: {
 	transcript: Transcript;
+	todoHistory?: TodoHistory;
 	tasks?: DesktopTask[];
 	externalTasks?: ExternalTask[];
 	taskProgressMap?: Record<string, TaskProgress>;
@@ -569,19 +560,7 @@ export function TranscriptView({
 		onOpenWerewolfChange?.(next);
 	};
 	const werewolfReport = werewolfReviews?.find((review) => review.id === werewolfReportId);
-	const todoHistory = useMemo(() => previousTodoLists(function* () {
-		const failedIds = new Set(state.messages.flatMap((item) => item.role === "toolResult" && item.isError ? [item.toolCallId] : []));
-		const resultIds = new Set(state.messages.flatMap((item) => item.role === "toolResult" ? [item.toolCallId] : []));
-		for (const message of state.messages) {
-			if (message.role !== "assistant") continue;
-			for (const block of message.content) {
-				if (block.type !== "toolCall" || block.name !== "TodoWrite") continue;
-				const todos = todoArgs(block.arguments);
-				// Only a call that returned changed the list; one still running or cut off did not.
-				if (todos && resultIds.has(block.id) && !failedIds.has(block.id)) yield { id: block.id, todos };
-			}
-		}
-	}()), [state.messages]);
+	const todoHistory = useMemo(() => providedTodoHistory ?? confirmedTodoHistory(state.messages), [providedTodoHistory, state.messages]);
 	const verificationEvidence = useMemo(() => collectVerificationEvidence(state.messages, backgroundMonitors), [state.messages, backgroundMonitors]);
 	const messageIndices = useMemo(() => new Map(state.messages.map((message, index) => [message, index])), [state.messages]);
 	const toolResultsById = useMemo(() => {
@@ -611,9 +590,7 @@ export function TranscriptView({
 		}
 		return map;
 	}, [workflows]);
-	const approvals = approvalTool ? Object.entries(state.tools)
-		.filter(([, tool]) => tool.name === approvalTool && tool.status === "running") : [];
-	const waitingToolId = approvals.length === 1 ? approvals[0][0] : undefined;
+	const waitingToolId = approvalToolId(state, approvalTool);
 	const allUnits = useMemo(() => rows ?? transcriptRows(state.messages), [rows, state.messages]);
 	return (
 		<div className="cl-transcript">
@@ -791,6 +768,8 @@ export function TranscriptView({
 					.filter((b): b is Extract<typeof b, { type: "text" }> => b.type === "text")
 					.map((b) => b.text)
 					.join("\n\n");
+				const pendingReceipt = index === allUnits.length - 1 && last.stopReason === "toolUse" &&
+					Boolean(waitingToolId) && !werewolfReview && !expand;
 				return (
 					<ErrorBoundary key={`turn-${unit.messages[0].timestamp}-${index}`} variant="inline" label="助手回复">
 					<article
@@ -862,7 +841,8 @@ export function TranscriptView({
 							/>
 						)}
 						{!isStreaming && (last.model || werewolfReview || turnText.trim() || Boolean(verdict?.checks.length)) && (
-							<footer className="cl-ai-meta" data-answer-time={answerTime(last)}>
+							<footer className="cl-ai-meta" data-answer-time={answerTime(last)}
+								data-pending-receipt={pendingReceipt ? turnText.trim() ? "with-copy" : "only" : undefined}>
 								{Boolean(verdict?.checks.length) && (
 									<AnimatedDetails
 										className="cc-turn-checks"
@@ -972,8 +952,7 @@ function turnItems({
 	isStreaming: boolean;
 	waitingToolId?: string;
 	taskProgressMap: Record<string, TaskProgress>;
-	/** The list each TodoWrite call replaced, so its row can say what changed. */
-	todoHistory: Map<string, readonly TodoLike[] | undefined>;
+	todoHistory: TodoHistory;
 	/** Transcript search is open: rows that hide content open so it can be found. */
 	expandAll: boolean;
 	onOpenTask?: (taskId: string) => void;
@@ -995,6 +974,12 @@ function turnItems({
 	const renderAgentBlock = (calls: AgentCall[]) => (
 		<AgentRows key={calls[0].id} calls={calls} onOpenTask={onOpenTask} onBackgroundTask={onBackgroundTask} onStopTask={onStopTask} />
 	);
+	// Specialized rows must use the same live batch as ordinary tool cards.
+	const batchWaiting = waitingToolId !== undefined && state.batch?.[waitingToolId] === "preparing";
+	const outcomeFor = (id: string, result: Extract<Message, { role: "toolResult" }> | undefined) => {
+		const batchStatus = state.batch && Object.hasOwn(state.batch, id) ? state.batch[id] : undefined;
+		return toolOutcome(result, state.tools[id], isStreaming, batchStatus, batchWaiting);
+	};
 	message.content.forEach((block, part) => {
 		const key = `${message.timestamp}-${part}`;
 		if (block.type === "toolCall" && block.name === "Agent") {
@@ -1008,8 +993,7 @@ function turnItems({
 				task,
 				taskProgress: task ? taskProgressMap[task.id] : undefined,
 				waitingForApproval: block.id === waitingToolId,
-				// A call from a finished message with no result, task or live progress was cut off.
-				orphaned: !isStreaming && !result && !task && !state.tools[block.id],
+				outcome: outcomeFor(block.id, result),
 			};
 			if (agentBlock) {
 				agentBlock.calls.push(call);
@@ -1076,22 +1060,15 @@ function turnItems({
 		if (block.type !== "toolCall") return;
 		const result = toolResultsById.get(block.id);
 		const progress = state.tools[block.id];
-		const outcome = toolOutcome(result, progress, isStreaming);
-		const todos = block.name === "TodoWrite" ? todoArgs(block.arguments) : undefined;
-		// A rejected or failed call changed nothing; the generic card shows its error.
-		if (todos && outcome !== "error") {
+		const background = block.name === "BashOutput" && result
+			? backgroundRead(result, asRecord(block.arguments).bash_id) : undefined;
+		const outcome = background?.outcome ?? outcomeFor(block.id, result);
+		const update = block.name === "TodoWrite" ? todoHistory.updates.get(block.id) : undefined;
+		if (update) {
 			items.push({
 				key: block.id,
 				block,
-				node: (
-					<TodoUpdateRow
-						key={block.id}
-						todos={todos}
-						delta={todoDelta(todoHistory.get(block.id), todos)}
-						state={outcome === "done" ? "ok" : outcome === "running" ? "run" : "stopped"}
-						forceOpen={expandAll}
-					/>
-				),
+				node: <TodoUpdateRow key={block.id} todos={update.todos} delta={update.delta} forceOpen={expandAll} />,
 			});
 			return;
 		}
@@ -1103,6 +1080,7 @@ function turnItems({
 			step: isExecutionStep(block.name) ? {
 				name: block.name,
 				description: typeof description === "string" ? description : undefined,
+				background,
 				outcome,
 				waiting: block.id === waitingToolId,
 				startedAt: progress?.startedAt,
@@ -1117,6 +1095,7 @@ function turnItems({
 					args={block.arguments}
 					progress={progress}
 					waitingForApproval={block.id === waitingToolId}
+					background={background}
 					result={result}
 					matchedTask={matchedTask}
 					taskProgress={matchedTask ? taskProgressMap[matchedTask.id] : undefined}
@@ -1131,15 +1110,6 @@ function turnItems({
 		});
 	});
 	return items;
-}
-
-/** The checklist a TodoWrite call wrote, or undefined when its arguments are not a list yet. */
-function todoArgs(args: unknown): TodoItem[] | undefined {
-	const todos = args && typeof args === "object" ? (args as { todos?: unknown }).todos : undefined;
-	if (!Array.isArray(todos)) return undefined;
-	return todos.filter((item): item is TodoItem =>
-		Boolean(item) && typeof item === "object" && typeof (item as TodoItem).id === "string" && typeof (item as TodoItem).content === "string" &&
-		["pending", "in_progress", "completed"].includes((item as TodoItem).status));
 }
 
 type EditSpotlight = {
@@ -1183,7 +1153,7 @@ function groupTurnItems(
 				if (item.live) live.push(item.node);
 				continue;
 			}
-			if (item.step?.outcome === "running") live.push(item.node);
+			if (item.step?.outcome === "running" && !item.step.waiting) live.push(item.node);
 			if (item.step?.outcome === "done" && (b.name === "edit" || b.name === "write")) {
 				const a = asRecord(b.arguments);
 				const path = typeof a.path === "string" ? a.path : typeof a.file_path === "string" ? a.file_path : "文件";
@@ -1346,24 +1316,25 @@ function ToolGroup({
 	forceExpand?: boolean;
 	children: ReactNode;
 }) {
-	const { summary, metrics, running, failed, incomplete } = header;
+	const { summary, metrics, running, waiting, failed, incomplete, backgroundLabel } = header;
 	const [open, setOpen] = useDisclosure(disclosureId, false);
 	const isOpen = Boolean(open || forceExpand);
 	const completeCounts = editSpotlights.every((item) => item.kind === "edit" && item.diffStat !== undefined);
 	const totalAdd = editSpotlights.reduce((sum, item) => sum + (item.kind === "edit" ? item.diffStat?.additions ?? 0 : 0), 0);
 	const totalDel = editSpotlights.reduce((sum, item) => sum + (item.kind === "edit" ? item.diffStat?.removals ?? 0 : 0), 0);
 	return (
-		<div className={`cl-tool-group ${running ? "running" : failed ? "error" : incomplete ? "unknown" : "done"} ${isOpen ? "is-open" : ""}`}>
+		<div className={`cl-tool-group ${waiting ? "waiting" : running ? "running" : failed ? "error" : incomplete ? "unknown" : "done"} ${isOpen ? "is-open" : ""}`}>
 			<button type="button" className="cc-tool-row cc-tool-group-head" onClick={() => setOpen(!open)}
 				aria-expanded={isOpen} aria-description={metrics || undefined}>
-				<span className={`cc-dot ${running ? "run" : failed ? "err" : incomplete ? "unknown" : "ok"}`} />
+				{(!waiting || failed || incomplete) && <span className={`cc-dot ${running ? "run" : failed ? "err" : incomplete || backgroundLabel ? "unknown" : "ok"}`} />}
 				<span className="cc-tool-head">
 					<span className="cc-tool-verb cc-tool-group-summary" title={summary}>{summary}</span>
 				</span>
-				{failed ? <span className="cc-tool-error-label">有失败步骤</span> : incomplete && <span className="cc-tool-badge">结果不全</span>}
+				{failed ? <span className="cc-tool-error-label">{backgroundLabel ?? "有失败步骤"}</span>
+					: (incomplete || backgroundLabel) && <span className="cc-tool-badge">{backgroundLabel ?? "结果不全"}</span>}
 				{metrics && (
 					<span className="cc-step-metrics" aria-hidden="true"
-						title={running ? "当前工具步骤" : "从首个工具开始到最后一个工具结束，含步骤间等待"}>
+						title={waiting ? "本组执行步骤" : running ? "当前工具步骤" : "从首个工具开始到最后一个工具结束，含步骤间等待"}>
 						{metrics}
 					</span>
 				)}
@@ -1376,9 +1347,9 @@ function ToolGroup({
 				<ChevronRight size={13} className="cl-tool-chevron" />
 			</button>
 			<SmoothCollapse open={isOpen}>{children}</SmoothCollapse>
-			{!isOpen && (live.length > 0 || editSpotlights.length > 0) && (
+			{!isOpen && (live.length > 0 || (!waiting && editSpotlights.length > 0)) && (
 				<div className="cc-tool-group-body">
-					{editSpotlights.map(item => (
+					{!waiting && editSpotlights.map(item => (
 						<EditSpotlightRow
 							key={item.id}
 							item={item}
@@ -1400,13 +1371,12 @@ interface ToolPresentation {
 	treeSummary?: string;
 	editPairs?: { oldText: string; newText: string }[];
 	lineContent?: { content: string; startLine?: number };
-	todos?: TodoItem[];
 }
 
 function toolGlyph(name: string): ReactNode {
 	if (name === "read") return <FileText size={11.5} />;
 	if (name === "edit" || name === "write" || name === "NotebookEdit") return <FilePen size={11.5} />;
-	if (name === "bash") return <TerminalIcon size={11.5} />;
+	if (name === "bash" || name === "BashOutput") return <TerminalIcon size={11.5} />;
 	if (name === "grep" || name === "find" || name === "ls") return <Search size={11.5} />;
 	if (name === "WebFetch" || name === "WebSearch") return <Globe size={11.5} />;
 	if (name === "TodoWrite" || name.startsWith("Todo")) return <ListChecks size={11.5} />;
@@ -1472,11 +1442,12 @@ export function toolFileTarget(name: string, args: unknown): { path: string; lin
 
 function presentTool(name: string, args: unknown, output: string | undefined, status: ToolOutcome, details: unknown): ToolPresentation {
 	const info = describeTool(name, args, output, status, details);
+	if (status === "queued") return { verb: info.verb, target: info.target, badge: "待执行" };
 	if (status !== "error" && status !== "unknown") return info;
 	// Proposed edits and file contents in the arguments are not evidence of a completed write.
 	return {
 		verb: info.verb,
-		target: name === "TodoWrite" ? "" : info.target,
+		target: info.target,
 		badge: status === "error" ? "失败" : "未收到结果",
 		treeSummary: output?.trim().split("\n")[0].slice(0, 140) || undefined,
 	};
@@ -1564,15 +1535,11 @@ function describeTool(name: string, args: unknown, output: string | undefined, s
 	}
 
 	if (name === "TodoWrite") {
-		const rawTodos = todoArgs(a) ?? [];
-		const doneCount = rawTodos.filter((t) => t.status === "completed").length;
-		const inProgress = rawTodos.find((t) => t.status === "in_progress");
+		// Only confirmed checklists have a TodoUpdateRow. Never render a proposal as progress.
 		return {
 			verb: "任务清单",
-			target: `已完成 ${doneCount}/${rawTodos.length}`,
-			badge: inProgress ? "进行中" : "已更新",
-			treeSummary: inProgress ? `正在进行：${inProgress.content}` : `已更新 ${rawTodos.length} 项任务清单`,
-			todos: rawTodos,
+			target: "",
+			badge: status === "done" ? "清单未确认" : "更新中",
 		};
 	}
 
@@ -1789,6 +1756,7 @@ function ToolCard({
 	status,
 	name,
 	args,
+	background,
 	progress,
 	waitingForApproval,
 	result,
@@ -1805,6 +1773,7 @@ function ToolCard({
 	status: ToolOutcome;
 	name: string;
 	args: unknown;
+	background?: ExecutionStep["background"];
 	progress?: ToolProgress;
 	waitingForApproval?: boolean;
 	result?: Extract<Message, { role: "toolResult" }>;
@@ -1832,7 +1801,11 @@ function ToolCard({
 	const images = result
 		? result.content.filter((block): block is Extract<typeof block, { type: "image" }> => block.type === "image")
 		: [];
-	const info = presentTool(name, args, output, status, result?.details);
+	const info: ToolPresentation = name === "BashOutput" ? {
+		verb: asRecord(args).status_only === true ? "查询后台状态" : "读取后台输出",
+		target: background?.shellId ?? "",
+		badge: background?.label ?? (status === "queued" ? "待执行" : status === "running" ? "查询中" : status === "error" ? "查询失败" : "状态未知"),
+	} : presentTool(name, args, output, status, result?.details);
 	const matchedActive = matchedTask ? ["queued", "running", "waiting_for_input"].includes(matchedTask.status) : false;
 	const matchedKind: "pi" | "external" = matchedTask && "executor" in matchedTask ? "external" : "pi";
 	const canBackground =
@@ -1841,7 +1814,7 @@ function ToolCard({
 		matchedKind === "pi" &&
 		!(matchedTask as DesktopTask).runInBackground &&
 		Boolean((matchedTask as DesktopTask).readOnly || (matchedTask as DesktopTask).worktreeId);
-	const effectiveStatus = matchedTask
+	const effectiveStatus = waitingForApproval ? "waiting" : matchedTask
 		? matchedTask.status === "failed" || matchedTask.status === "cancelled" || matchedTask.status === "interrupted"
 			? "error"
 			: matchedTask.status === "completed"
@@ -1850,9 +1823,9 @@ function ToolCard({
 		: status;
 	const missingResult = status === "unknown" || status === "error";
 	const [open, setOpen] = useDisclosure(`tool-${disclosureId}`);
-	const hasInlineBody = Boolean((info.editPairs && info.editPairs.length > 0) || (info.todos && info.todos.length > 0));
+	const hasInlineBody = Boolean(info.editPairs?.length);
 	const isOpen = forceExpand || (open ?? ((status === "running" && !waitingForApproval) || (!waitingForApproval && hasInlineBody)));
-	const showLiveTimer = effectiveStatus === "running" && !waitingForApproval && !matchedTask && typeof progress?.startedAt === "number";
+	const showLiveTimer = effectiveStatus === "running" && !matchedTask && typeof progress?.startedAt === "number";
 	const [tickNow, setTickNow] = useState(() => Date.now());
 	useEffect(() => {
 		if (!showLiveTimer) return;
@@ -1879,7 +1852,7 @@ function ToolCard({
 				{effectiveStatus === "running" ? (
 					<span className="cc-dot run" />
 				) : (
-					<span className="cc-tool-icon" aria-hidden="true">{toolGlyph(name)}</span>
+					<span className="cc-tool-icon" aria-hidden="true" data-query={name === "BashOutput" || undefined}>{toolGlyph(name)}</span>
 				)}
 				<span className="cc-tool-head">
 					<span className="cc-tool-verb" title={info.verb}>{info.verb}</span>
@@ -1936,22 +1909,6 @@ function ToolCard({
 					)}
 				</div>
 			)}
-			<SmoothCollapse open={Boolean(isOpen && info.todos && info.todos.length > 0)}>
-				<div className="cl-tool-body cc-inline-edit-body cc-todo-card">
-					{(info.todos ?? []).map((item) => (
-						<div key={item.id} className={`cc-todo-row ${item.status}`}>
-							{item.status === "completed" ? (
-								<Check size={12} className="ok" />
-							) : item.status === "in_progress" ? (
-								<LoaderCircle size={12} className="spin run" />
-							) : (
-								<Circle size={11} className="pending" />
-							)}
-							<span>{item.content}</span>
-						</div>
-					))}
-				</div>
-			</SmoothCollapse>
 			<SmoothCollapse open={Boolean(isOpen && (!waitingForApproval || open) && info.editPairs && info.editPairs.length > 0)}>
 				<div className="cl-tool-body cc-inline-edit-body">
 					{(info.editPairs ?? []).map((pair, idx) => (
@@ -1961,7 +1918,7 @@ function ToolCard({
 					))}
 				</div>
 			</SmoothCollapse>
-			<SmoothCollapse open={isOpen && (!info.editPairs || info.editPairs.length === 0) && !info.todos}>
+			<SmoothCollapse open={isOpen && !hasInlineBody}>
 				<div className="cl-tool-body">
 					{images.map((img, idx) => {
 						const src = `data:${img.mimeType};base64,${img.data}`;
@@ -1990,7 +1947,7 @@ function ToolCard({
 								command={command}
 								output={displayOutput}
 								partial={Boolean(logNotice || archivedOutput || displayOutput !== output || status === "running")}
-								empty={waitingForApproval ? "待确认" : status === "running" ? "正在执行…" : status === "unknown" ? "未收到结果" : "无输出"}
+								empty={waitingForApproval ? "待确认" : status === "queued" ? "待执行" : status === "running" ? "正在执行…" : status === "unknown" ? "未收到结果" : "无输出"}
 							/>
 						) : displayOutput ? (
 							<pre className={name === "bash" ? "cc-bash-out" : ""}>{displayOutput}</pre>
@@ -2013,7 +1970,7 @@ function ToolCard({
 					{archivedOutput && <ArchivedToolOutput key={archivedOutput.id} reference={archivedOutput} />}
 				</div>
 			</SmoothCollapse>
-			{archivedOutput && Boolean((info.editPairs && info.editPairs.length > 0) || info.todos) && (
+			{archivedOutput && hasInlineBody && (
 				<SmoothCollapse open={isOpen}>
 					<div className="cl-tool-body">
 						<ArchivedToolOutput key={archivedOutput.id} reference={archivedOutput} />

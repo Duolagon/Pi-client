@@ -1,15 +1,9 @@
-/* ═══════════════════════════════════════════════════════════════════════════
-   Pi Desktop — Mist Light Surface Refinement & 6-Tier Agentic Motion System
-   ═══════════════════════════════════════════════════════════════════════════ */
-
+/* Short feedback for controls, a single transition for a changing surface.
+   Keep the conversation still while the three-body indicator is running. */
 :root {
 	--ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
-	--ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
-	--ease-pop: cubic-bezier(0.34, 1.56, 0.64, 1);
-	--dur-micro: 100ms;
-	--dur-fast: 150ms;
-	--dur: 220ms;
-	--dur-panel: 250ms;
+	--ease-out-expo: var(--ease-out);
+	--ease-pop: var(--ease-spring);
 
 	/* Refined 雾白 Mist Light palette — crisp white canvas on cool porcelain rail */
 	--cl-bg: #ffffff;
@@ -57,71 +51,44 @@
 @keyframes cc-fade-up {
 	from {
 		opacity: 0;
-		transform: translateY(8px) scale(0.992);
+		transform: translateY(2px);
 	}
 	to {
 		opacity: 1;
-		transform: translateY(0) scale(1);
+		transform: translateY(0);
 	}
 }
 
 @keyframes cc-popover-in {
 	from {
 		opacity: 0;
-		transform: translateY(5px) scale(0.975);
+		transform: translateY(3px);
 	}
 	to {
 		opacity: 1;
-		transform: translateY(0) scale(1);
+		transform: translateY(0);
 	}
 }
 
 @keyframes cc-popover-down {
 	from {
 		opacity: 0;
-		transform: translateY(-5px) scale(0.975);
+		transform: translateY(-3px);
 	}
 	to {
 		opacity: 1;
-		transform: translateY(0) scale(1);
+		transform: translateY(0);
 	}
 }
 
 @keyframes cc-modal-in {
 	from {
 		opacity: 0;
-		transform: translateY(10px) scale(0.975);
+		transform: translateY(4px);
 	}
 	to {
 		opacity: 1;
-		transform: translateY(0) scale(1);
-	}
-}
-
-@keyframes cc-shimmer-sweep {
-	0% {
-		background-position: 200% 0;
-	}
-	100% {
-		background-position: -200% 0;
-	}
-}
-
-@keyframes cc-orb-breathe {
-	0%,
-	100% {
-		transform: scale(0.9);
-		opacity: 0.72;
-		box-shadow:
-			0 0 0 0 color-mix(in srgb, var(--cl-clay) 38%, transparent),
-			0 0 4px color-mix(in srgb, var(--cl-clay) 25%, transparent);
-	}
-	50% {
-		transform: scale(1.12);
-		opacity: 1;
-		box-shadow:
-			0 0 0 6px color-mix(in srgb, var(--cl-clay) 18%, transparent),
-			0 0 12px color-mix(in srgb, var(--cl-clay) 50%, transparent);
+		transform: translateY(0);
 	}
 }
 
@@ -130,8 +97,8 @@
 	grid-template-rows: 0fr;
 	opacity: 0;
 	transition:
-		grid-template-rows 240ms var(--ease-spring),
-		opacity 180ms ease;
+		grid-template-rows var(--dur-panel) var(--ease-spring),
+		opacity var(--dur-fast) ease;
 }
 
 .cc-smooth-collapse.is-expanded {
@@ -145,55 +112,7 @@
 }
 
 .cc-shimmer-text {
-	background: linear-gradient(
-		90deg,
-		#475569 0%,
-		#475569 28%,
-		#2563eb 45%,
-		#60a5fa 50%,
-		#2563eb 55%,
-		#475569 72%,
-		#475569 100%
-	);
-	background-size: 240% 100%;
-	-webkit-background-clip: text;
-	background-clip: text;
-	color: transparent;
-	animation: cc-shimmer-sweep 1.85s linear infinite;
-}
-
-:root[data-theme="dark"] .cc-shimmer-text {
-	background: linear-gradient(
-		90deg,
-		#94a3b8 0%,
-		#94a3b8 28%,
-		#60a5fa 45%,
-		#f8fafc 50%,
-		#60a5fa 55%,
-		#94a3b8 72%,
-		#94a3b8 100%
-	);
-	background-size: 240% 100%;
-	-webkit-background-clip: text;
-	background-clip: text;
-	color: transparent;
-}
-
-:root[data-theme="grail"] .cc-shimmer-text {
-	background: linear-gradient(
-		90deg,
-		#9aa5d4 0%,
-		#9aa5d4 28%,
-		#f2c96b 45%,
-		#fff9e6 50%,
-		#8ea2ff 56%,
-		#9aa5d4 72%,
-		#9aa5d4 100%
-	);
-	background-size: 240% 100%;
-	-webkit-background-clip: text;
-	background-clip: text;
-	color: transparent;
+	color: var(--cl-2);
 }
 
 /* ── 2. Architectural Canvas, Sidebar & Panel Choreography ── */
@@ -216,7 +135,7 @@
 }
 
 .live-app {
-	transition: grid-template-columns 200ms ease;
+	transition: grid-template-columns var(--dur-panel) ease;
 }
 .live-app.is-full-review,
 body.cc-resizing .live-app {
@@ -229,7 +148,7 @@ body.cc-resizing .live-app {
 	block-size: 0;
 	min-width: 0;
 	overflow: clip;
-	transition: block-size 200ms ease;
+	transition: block-size var(--dur-panel) ease;
 }
 body.cc-resizing .cc-terminal-track {
 	transition: none !important;
@@ -310,24 +229,24 @@ body.cc-resizing .cc-terminal-track {
 /* ── 3. Modals, Popovers & Tactile Micro-interactions ── */
 
 .modal[open] .modal-shell {
-	animation: cc-modal-in 210ms var(--ease-out-expo) both;
+	animation: cc-modal-in var(--dur-panel) var(--ease-out-expo) both;
 }
 
 .modal::backdrop {
-	transition: opacity 180ms ease;
+	transition: opacity var(--dur-fast) ease;
 }
 
 .cc-slash-menu,
 .cl-skills-list,
 .cc-sandbox-popover {
-	animation: cc-popover-in 180ms var(--ease-out-expo) both;
+	animation: cc-popover-in var(--dur-fast) var(--ease-out-expo) both;
 	border-color: var(--cl-line);
 	box-shadow: var(--elev-3);
 }
 
 .cc-more-menu,
 .cc-ws-menu {
-	animation: cc-popover-down 170ms var(--ease-out-expo) both;
+	animation: cc-popover-down var(--dur-fast) var(--ease-out-expo) both;
 	border-color: var(--cl-line);
 	box-shadow: var(--elev-3);
 }
@@ -363,7 +282,6 @@ button:not(:disabled):active {
 	justify-content: flex-end;
 	align-items: center;
 	gap: 8px;
-	animation: cc-fade-up 240ms var(--ease-out-expo) both;
 }
 
 .cl-conversation .cl-user-bubble {
@@ -384,10 +302,6 @@ button:not(:disabled):active {
 /* Hide legacy terminal '>' chevron inside modern right-aligned user bubble */
 .cl-user-bubble .cc-prompt-chevron {
 	display: none;
-}
-
-.cl-msg-ai {
-	animation: cc-fade-up 240ms var(--ease-out-expo) both;
 }
 
 /* Remove CLI-style heavy black dot in front of AI prose */
@@ -420,12 +334,7 @@ button:not(:disabled):active {
 }
 
 .cl-think.thinking-active summary .cc-think-label {
-	background: linear-gradient(90deg, var(--cl-3) 0%, var(--cl-clay) 50%, var(--cl-3) 100%);
-	background-size: 200% 100%;
-	-webkit-background-clip: text;
-	background-clip: text;
-	color: transparent;
-	animation: cc-shimmer-sweep 2s linear infinite;
+	color: var(--cl-2);
 }
 
 /* Refined Tool Group & Timeline Step Rail */
@@ -449,12 +358,7 @@ button:not(:disabled):active {
 }
 
 .cl-tool-group.running .cc-tool-group-summary {
-	background: linear-gradient(90deg, var(--cl-1) 0%, var(--cl-clay) 50%, var(--cl-1) 100%);
-	background-size: 220% 100%;
-	-webkit-background-clip: text;
-	background-clip: text;
-	color: transparent;
-	animation: cc-shimmer-sweep 2.2s linear infinite;
+	color: var(--cl-1);
 }
 
 .cc-tool-group-body {
@@ -499,12 +403,11 @@ button:not(:disabled):active {
 
 .cc-dot.run {
 	background: var(--cl-clay);
-	animation: cc-orb-breathe 1.7s ease-in-out infinite;
 }
 
 .cc-tool-verb {
 	font-size: 13px;
-	font-weight: 550;
+	font-weight: var(--weight-label);
 }
 
 .cl-tool-name {
@@ -553,40 +456,13 @@ button:not(:disabled):active {
 	box-shadow: var(--elev-1);
 }
 
-/* Breathing Working Indicator with Shimmer & Continuous Vertical Timeline Rail */
+/* Keep the canvas size stable as the status text changes. */
 three-body-loader {
 	flex: none;
 	pointer-events: none;
 }
-
-.cl-working {
-	padding: 5px 0;
-	gap: 9px;
-	font-size: 13px;
-	animation: cc-fade-up 200ms var(--ease-out-expo) both;
-}
-
-.cl-transcript:has(> .cl-msg-ai:last-child > .cl-tool-group:last-child):has(+ .cl-working) {
-	padding-bottom: 2px;
-}
-
-.cl-transcript:has(> .cl-msg-ai:last-child > .cl-tool-group:last-child) + .cl-working {
-	position: relative;
-	padding: 4px 0 12px 20px;
-}
-
-.cl-transcript:has(> .cl-msg-ai:last-child > .cl-tool-group:last-child) + .cl-working::before {
-	content: "";
-	position: absolute;
-	left: 7px;
-	top: -4px;
-	bottom: 10px;
-	width: 1.5px;
-	background: var(--cl-line);
-}
-
-.cl-working-text {
-	font-weight: 500;
+.live-app:has(three-body-loader[active]) :is(.grail-emblem-orbit, .cc-ww-orbit) {
+	animation: none;
 }
 
 /* Assistant turn footer polish */
@@ -618,9 +494,9 @@ three-body-loader {
 	box-shadow: var(--elev-2);
 	gap: 8px;
 	transition:
-		border-color 200ms ease,
-		box-shadow 200ms ease,
-		transform 200ms var(--ease-spring);
+		border-color var(--dur-panel) ease,
+		box-shadow var(--dur-panel) ease,
+		transform var(--dur-panel) var(--ease-spring);
 }
 
 .cl-composer-box:focus-within {
@@ -637,7 +513,7 @@ three-body-loader {
 	background: var(--cl-soft);
 	box-shadow: none;
 	margin-bottom: 6px;
-	animation: cc-fade-up 200ms var(--ease-out-expo) both;
+	animation: cc-fade-up var(--dur-panel) var(--ease-out-expo) both;
 }
 
 .cc-plan-bar,
@@ -649,7 +525,7 @@ three-body-loader {
 	border-radius: 12px;
 	border-color: var(--cl-line);
 	box-shadow: var(--elev-1);
-	animation: cc-fade-up 210ms var(--ease-out-expo) both;
+	animation: cc-fade-up var(--dur-panel) var(--ease-out-expo) both;
 }
 
 /* Use the same row structure before and during a reply. */
@@ -712,9 +588,8 @@ three-body-loader {
 	background: transparent;
 	border: none;
 	padding: 0 4px;
-	font-size: 11px;
+	font-size: var(--fs-sm);
 	color: var(--cl-3);
-	opacity: 0.85;
 	flex-shrink: 0;
 }
 
@@ -814,7 +689,7 @@ three-body-loader {
 	color: var(--cl-3);
 	opacity: 0.75;
 	flex-shrink: 0;
-	transition: transform 180ms var(--ease-spring);
+	transition: transform var(--dur-fast) var(--ease-spring);
 }
 
 .cc-select-popover.is-open .cc-select-chevron {
@@ -837,12 +712,12 @@ three-body-loader {
 
 .cc-select-menu.dir-up {
 	bottom: calc(100% + 6px);
-	animation: cc-popover-in 170ms var(--ease-out-expo) both;
+	animation: cc-popover-in var(--dur-fast) var(--ease-out-expo) both;
 }
 
 .cc-select-menu.dir-down {
 	top: calc(100% + 6px);
-	animation: cc-popover-down 170ms var(--ease-out-expo) both;
+	animation: cc-popover-down var(--dur-fast) var(--ease-out-expo) both;
 }
 
 .cc-select-menu.align-left {
@@ -907,7 +782,7 @@ three-body-loader {
 	text-align: left;
 	font-size: 12.5px;
 	color: var(--cl-1);
-	transition: background 100ms ease;
+	transition: background var(--dur-micro) ease;
 }
 
 .cc-select-option:hover:not(:disabled),
@@ -916,7 +791,7 @@ three-body-loader {
 }
 
 .cc-select-option.selected {
-	font-weight: 550;
+	font-weight: var(--weight-label);
 	color: var(--cl-clay);
 }
 
@@ -945,7 +820,7 @@ three-body-loader {
 	opacity: 0;
 	transform: scale(0.8);
 	flex-shrink: 0;
-	transition: opacity 120ms ease, transform 160ms var(--ease-pop);
+	transition: opacity var(--dur-micro) ease, transform var(--dur-fast) var(--ease-pop);
 }
 
 .cc-select-check.visible {
@@ -975,9 +850,9 @@ three-body-loader {
 	height: 30px;
 	padding: 0 12px;
 	gap: 5px;
-	border-radius: 9px;
-	font-size: 12.5px;
-	font-weight: 560;
+	border-radius: var(--r-md);
+	font-size: var(--fs-md);
+	font-weight: var(--weight-label);
 	white-space: nowrap;
 	flex-shrink: 0;
 	transition:
@@ -996,13 +871,14 @@ three-body-loader {
 	box-shadow: 0 4px 12px -2px color-mix(in srgb, var(--cl-clay) 52%, transparent);
 }
 
-.cl-send.stop {
-	background: var(--cl-red);
-	color: #ffffff;
+.cl-send.stop:not(:disabled) {
+	background: var(--cl-text);
+	color: var(--cl-bg);
+	box-shadow: none;
 }
-
 .cl-send.stop:not(:disabled):hover {
-	box-shadow: 0 4px 12px -2px color-mix(in srgb, var(--cl-red) 45%, transparent);
+	background: var(--cl-2);
+	box-shadow: none;
 }
 
 /* Integrated single-card top status strip inside .cl-composer-box */
@@ -1022,8 +898,10 @@ three-body-loader {
 }
 
 .cc-dock-header.is-live {
-	background: color-mix(in srgb, var(--cl-clay-soft) 55%, var(--cl-surface));
-	border-bottom-color: color-mix(in srgb, var(--cl-clay) 14%, var(--cl-line-soft));
+	background: transparent;
+	padding-block: 6px;
+	margin: -10px 0 2px;
+	padding-inline: 0;
 }
 
 .cc-dock-header-left {
@@ -1044,7 +922,7 @@ three-body-loader {
 }
 
 .cc-dock-step {
-	font-weight: 620;
+	font-weight: var(--weight-heading);
 	color: var(--cl-clay);
 	flex-shrink: 0;
 }
@@ -1090,7 +968,7 @@ three-body-loader {
 	font-size: 12.5px;
 	color: var(--cl-2);
 	text-align: left;
-	transition: background 140ms ease;
+	transition: background var(--dur-fast) ease;
 }
 
 .cc-edit-spotlight-row:hover {
@@ -1111,7 +989,7 @@ three-body-loader {
 }
 
 .cc-edit-spotlight-verb {
-	font-weight: 560;
+	font-weight: var(--weight-label);
 	color: var(--cl-1);
 	flex-shrink: 0;
 }
@@ -1127,13 +1005,13 @@ three-body-loader {
 }
 
 .cc-edit-spotlight-path strong {
-	font-weight: 560;
+	font-weight: var(--weight-label);
 	color: var(--cl-1);
 }
 
 .cc-edit-spotlight-row .cl-tool-chevron {
 	margin-left: 2px;
-	transition: transform 200ms var(--ease-spring);
+	transition: transform var(--dur-panel) var(--ease-spring);
 }
 
 .cc-edit-spotlight.is-open > .cc-edit-spotlight-row .cl-tool-chevron {
@@ -1281,7 +1159,7 @@ three-body-loader {
 	font-size: 14px;
 	line-height: 1;
 	color: var(--cl-3);
-	transition: transform 180ms var(--ease-spring);
+	transition: transform var(--dur-fast) var(--ease-spring);
 }
 
 .cc-conversation-status.is-open > summary::before {
@@ -1300,11 +1178,11 @@ three-body-loader {
 @keyframes cc-modal-out {
 	from {
 		opacity: 1;
-		transform: translateY(0) scale(1);
+		transform: translateY(0);
 	}
 	to {
 		opacity: 0;
-		transform: translateY(8px) scale(0.972);
+		transform: translateY(3px);
 	}
 }
 
@@ -1312,17 +1190,6 @@ three-body-loader {
 	from {
 		opacity: 0;
 		transform: translateY(4px);
-	}
-	to {
-		opacity: 1;
-		transform: translateY(0);
-	}
-}
-
-@keyframes cc-conv-fade-in {
-	from {
-		opacity: 0.35;
-		transform: translateY(3px);
 	}
 	to {
 		opacity: 1;
@@ -1338,7 +1205,7 @@ three-body-loader {
 	overflow: hidden;
 	background: rgba(15, 23, 42, 0.24);
 	backdrop-filter: blur(5px);
-	animation: cc-backdrop-out 175ms ease forwards;
+	animation: cc-backdrop-out var(--dur-fast) ease forwards;
 }
 
 .cc-ghost-txt::before {
@@ -1351,13 +1218,8 @@ three-body-loader {
 }
 
 .cc-exit-ghost-modal {
-	animation: cc-modal-out 170ms var(--ease-out-expo) forwards !important;
+	animation: cc-modal-out var(--dur-fast) var(--ease-out-expo) forwards !important;
 	will-change: transform, opacity;
-}
-
-/* Conversation switch gentle cross-fade */
-.cl-transcript {
-	animation: cc-conv-fade-in 170ms var(--ease-out-expo) both;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -1393,15 +1255,15 @@ three-body-loader {
 
 .cc-seg-glider.is-animated {
 	transition:
-		transform 230ms var(--ease-spring),
-		width 230ms var(--ease-spring),
-		height 200ms var(--ease-spring);
+		transform var(--dur-panel) var(--ease-spring),
+		width var(--dur-panel) var(--ease-spring),
+		height var(--dur-panel) var(--ease-spring);
 }
 
 .cc-sliding-tabs > button {
 	position: relative;
 	z-index: 1;
-	transition: color 150ms ease;
+	transition: color var(--dur-fast) ease;
 }
 
 .cc-sliding-tabs > button[aria-selected="true"],
@@ -1464,7 +1326,7 @@ three-body-loader {
 
 .cc-tab-panel,
 .cc-settings-pane {
-	animation: cc-tab-fade-in 180ms var(--ease-out-expo) both;
+	animation: cc-tab-fade-in var(--dur-fast) var(--ease-out-expo) both;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -1503,7 +1365,7 @@ three-body-loader {
 	padding: 0 9px;
 	border-radius: 6px;
 	font-size: 11.5px;
-	font-weight: 550;
+	font-weight: var(--weight-label);
 	background: var(--cl-surface);
 }
 
@@ -1579,9 +1441,9 @@ three-body-loader {
 	border: 1px solid var(--cl-line) !important;
 	background: var(--cl-surface) !important;
 	transition:
-		border-color 150ms ease,
-		background 150ms ease,
-		box-shadow 150ms ease !important;
+		border-color var(--dur-fast) ease,
+		background var(--dur-fast) ease,
+		box-shadow var(--dur-fast) ease !important;
 }
 
 .cc-ask-opt:hover:not(:disabled) {
@@ -1606,7 +1468,7 @@ three-body-loader {
 	justify-content: center;
 	flex-shrink: 0;
 	color: var(--cl-on-accent);
-	transition: background 150ms ease, border-color 150ms ease, transform 160ms var(--ease-pop);
+	transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, transform var(--dur-fast) var(--ease-pop);
 }
 
 .cc-ask-check.multi {
@@ -1664,7 +1526,7 @@ three-body-loader {
 	font-size: 14px;
 	line-height: 1;
 	color: var(--cl-3);
-	transition: transform 180ms var(--ease-spring);
+	transition: transform var(--dur-fast) var(--ease-spring);
 }
 
 .workspace-review-git.is-open > summary::before,
@@ -1679,13 +1541,13 @@ three-body-loader {
 }
 
 .cc-file-base {
-	font-weight: 560;
+	font-weight: var(--weight-label);
 	color: var(--cl-1);
 }
 
 .cc-status-tag {
 	font-size: 11px;
-	font-weight: 550;
+	font-weight: var(--weight-label);
 	padding: 1px 6px;
 	border-radius: var(--r-pill);
 	flex-shrink: 0;
@@ -1714,7 +1576,7 @@ three-body-loader {
 
 .workspace-review-files .cc-change-row {
 	border-radius: 7px;
-	transition: background 120ms ease;
+	transition: background var(--dur-micro) ease;
 }
 
 .workspace-review-files .cc-change-open {
@@ -1744,7 +1606,6 @@ three-body-loader {
 
 .cc-preview-dot.pending {
 	background: var(--cl-clay);
-	animation: cc-orb-breathe 1.5s ease-in-out infinite;
 }
 
 /* Integrated Terminal Panel */
@@ -1822,7 +1683,7 @@ three-body-loader {
 
 .modal .modal-shell > header h2 {
 	font-size: 14.5px;
-	font-weight: 620;
+	font-weight: var(--weight-heading);
 	letter-spacing: -0.01em;
 }
 
@@ -1843,7 +1704,7 @@ three-body-loader {
 	background: var(--cl-surface);
 	color: var(--cl-1);
 	font-size: 13px;
-	font-weight: 450;
+	font-weight: var(--weight-body);
 	justify-content: space-between;
 	box-shadow: var(--elev-1);
 }
@@ -1869,7 +1730,7 @@ three-body-loader {
 .modal-shell textarea {
 	border-radius: 9px;
 	border: 1px solid var(--cl-line);
-	transition: border-color 150ms ease, box-shadow 150ms ease;
+	transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
 }
 
 .modal-shell .search-dialog-input input {
@@ -1911,7 +1772,7 @@ three-body-loader {
 	position: relative;
 	flex-shrink: 0;
 	cursor: pointer;
-	transition: background 180ms var(--ease-spring), opacity 150ms ease;
+	transition: background var(--dur-fast) var(--ease-spring), opacity var(--dur-fast) ease;
 }
 
 .live-setting-toggle:not(.cc-external-check) > input[type="checkbox"]::after {
@@ -1924,7 +1785,7 @@ three-body-loader {
 	border-radius: 50%;
 	background: #ffffff;
 	box-shadow: 0 1px 3px rgba(15, 23, 42, 0.24);
-	transition: transform 200ms var(--ease-spring);
+	transition: transform var(--dur-panel) var(--ease-spring);
 }
 
 .live-setting-toggle:not(.cc-external-check) > input[type="checkbox"]:checked {
@@ -2004,15 +1865,15 @@ three-body-loader {
 	color: var(--cl-2);
 	text-align: left;
 	transition:
-		background 150ms ease,
-		color 150ms ease,
-		box-shadow 150ms ease;
+		background var(--dur-fast) ease,
+		color var(--dur-fast) ease,
+		box-shadow var(--dur-fast) ease;
 }
 
 .cc-settings-nav-btn svg {
 	color: var(--cl-3);
 	flex-shrink: 0;
-	transition: color 150ms ease;
+	transition: color var(--dur-fast) ease;
 }
 
 .cc-settings-nav-btn:hover {
@@ -2065,7 +1926,7 @@ three-body-loader {
 	width: 100%;
 	padding: 11px 0;
 	font-size: 13px;
-	font-weight: 550;
+	font-weight: var(--weight-label);
 	color: var(--cl-2);
 	text-align: left;
 }
@@ -2078,7 +1939,7 @@ three-body-loader {
 	font-size: 15px;
 	line-height: 1;
 	color: var(--cl-3);
-	transition: transform 180ms var(--ease-spring);
+	transition: transform var(--dur-fast) var(--ease-spring);
 }
 
 .cc-settings-chevron.open {
@@ -2137,7 +1998,7 @@ three-body-loader {
 	background: var(--cl-soft);
 	padding: 0 12px;
 	height: 40px;
-	transition: border-color 150ms ease, background 150ms ease, box-shadow 150ms ease;
+	transition: border-color var(--dur-fast) ease, background var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
 }
 
 .search-dialog-input:focus-within {
@@ -2149,7 +2010,7 @@ three-body-loader {
 .search-results button {
 	border-radius: 9px;
 	padding: 8px 11px;
-	transition: background 110ms ease;
+	transition: background var(--dur-micro) ease;
 }
 
 .search-results button.active {
@@ -2167,21 +2028,11 @@ three-body-loader {
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
-   12. Flagship Interactive Effects: Pointer Spotlight, Live Timer,
-       Spring Physics, Tactile Micro-Motion & Raycast Launcher Polish
+   12. Window resize, dock and navigation feedback
    ═══════════════════════════════════════════════════════════════════════════ */
 
 :root[data-resizing="true"] .live-app {
 	transition: none !important;
-}
-
-@keyframes cc-beam-sweep {
-	0% {
-		transform: translateX(-110%);
-	}
-	100% {
-		transform: translateX(210%);
-	}
 }
 
 @keyframes cc-send-launch {
@@ -2189,64 +2040,23 @@ three-body-loader {
 		transform: scale(1);
 	}
 	38% {
-		transform: translateY(-3px) scale(1.05);
+		transform: translateY(-1px);
 	}
 	100% {
-		transform: translateY(0) scale(1);
+		transform: translateY(0);
 	}
 }
 
 @keyframes cc-copy-pop {
 	0% {
-		transform: scale(0.88);
+		transform: scale(0.95);
 	}
 	55% {
-		transform: scale(1.07);
+		transform: scale(1.02);
 	}
 	100% {
 		transform: scale(1);
 	}
-}
-
-@keyframes cc-arrow-bob {
-	0%,
-	100% {
-		transform: translateY(0);
-	}
-	50% {
-		transform: translateY(2.5px);
-	}
-}
-
-@keyframes cc-accent-bar-in {
-	from {
-		opacity: 0;
-		transform: scaleY(0.35);
-	}
-	to {
-		opacity: 1;
-		transform: scaleY(1);
-	}
-}
-
-/* 12.1 Pointer-Tracking Specular Spotlight on Cards & Composer Dock (no overflow clip!) */
-:is(.cc-status-card, .cc-tool-ctrl-row, .cc-agent-item, .cc-rewind-item, .cc-doctor-row, .cc-subagent-row, .cc-pr-card)[data-spot="true"] {
-	background-image: radial-gradient(
-		250px circle at var(--mx, 50%) var(--my, 50%),
-		color-mix(in srgb, var(--cl-clay) 13.5%, transparent) 0%,
-		color-mix(in srgb, var(--cl-clay) 4.5%, transparent) 44%,
-		transparent 74%
-	);
-}
-
-:root[data-theme="dark"] :is(.cc-status-card, .cc-tool-ctrl-row, .cc-agent-item, .cc-rewind-item, .cc-doctor-row, .cc-subagent-row, .cc-pr-card)[data-spot="true"],
-:root[data-theme="grail"] :is(.cc-status-card, .cc-tool-ctrl-row, .cc-agent-item, .cc-rewind-item, .cc-doctor-row, .cc-subagent-row, .cc-pr-card)[data-spot="true"] {
-	background-image: radial-gradient(
-		280px circle at var(--mx, 50%) var(--my, 50%),
-		color-mix(in srgb, var(--cl-clay) 16.5%, transparent) 0%,
-		color-mix(in srgb, var(--cl-clay) 5.5%, transparent) 44%,
-		transparent 74%
-	);
 }
 
 /* 12.2 Live Elapsed Timer inside .cc-dock-header */
@@ -2254,37 +2064,22 @@ three-body-loader {
 .cc-dock-header {
 	position: relative;
 	overflow: visible;
-	transition: background 240ms ease, border-color 240ms ease;
+	transition: background var(--dur-panel) ease, border-color var(--dur-panel) ease;
 }
 
 .cc-dock-timer {
-	display: inline-flex;
-	align-items: center;
-	padding: 1px 6px;
 	margin-left: 2px;
-	border-radius: 999px;
-	background: color-mix(in srgb, var(--cl-clay) 12%, transparent);
-	color: var(--cl-clay);
-	font-family: var(--mono);
-	font-size: 11px;
-	font-weight: 600;
+	color: var(--cl-3);
+	font-size: var(--fs-sm);
 	font-variant-numeric: tabular-nums;
 	flex-shrink: 0;
 }
 
-.cl-composer.is-running .cl-composer-box {
-	border-color: color-mix(in srgb, var(--cl-clay) 34%, var(--cl-line));
-	box-shadow:
-		var(--elev-2),
-		0 0 0 1px color-mix(in srgb, var(--cl-clay) 10%, transparent),
-		0 10px 30px -12px color-mix(in srgb, var(--cl-clay) 22%, transparent);
-}
-
 .cl-send.is-launching svg {
-	animation: cc-send-launch 300ms var(--ease-pop) both;
+	animation: cc-send-launch var(--dur-panel) var(--ease-pop) both;
 }
 
-/* 12.3 Tactile Diff Stat Pills, Code Copy Pop & Completion Celebration Card */
+/* 12.3 Diff, copy and completion feedback */
 .cc-tool-diff-stat .add,
 .cc-tool-diff-stat .del {
 	padding: 1px 5px;
@@ -2301,20 +2096,14 @@ three-body-loader {
 }
 
 .cc-edit-spotlight-row {
-	transition:
-		background 150ms ease,
-		transform 160ms var(--ease-spring);
-}
-
-.cc-edit-spotlight-row:hover {
-	transform: translateX(2px);
+	transition: background var(--dur-micro) ease;
 }
 
 .cc-codeblock {
 	border-radius: 11px;
 	border: 1px solid var(--cl-line);
 	box-shadow: var(--elev-1);
-	transition: border-color 180ms ease, box-shadow 180ms ease;
+	transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
 }
 
 .cc-codeblock:hover {
@@ -2327,72 +2116,40 @@ three-body-loader {
 	color: var(--cl-green) !important;
 	background: var(--cl-green-soft) !important;
 	border-radius: 6px;
-	animation: cc-copy-pop 260ms var(--ease-pop) both;
+	animation: cc-copy-pop var(--dur-panel) var(--ease-pop) both;
 }
 
 .cc-omen-verified {
 	padding: 1px 7px;
 	border-radius: 999px;
 	background: var(--cl-green-soft);
-	font-weight: 550;
+	font-weight: var(--weight-label);
 }
 
 .cc-completion-card {
 	position: relative;
 	border-left: 3px solid var(--cl-clay);
-	transition:
-		transform 190ms var(--ease-spring),
-		box-shadow 190ms ease,
-		border-color 190ms ease;
 }
 
-.cc-completion-card:hover {
-	transform: translateY(-1px);
-	box-shadow: var(--elev-2);
-}
-
-/* 12.4 Lively Micro-Icon Choreography & Navigation Glides */
-.cl-side-new svg {
-	transition: transform 220ms var(--ease-pop);
-}
-
-.cl-side-new:hover:not(:disabled) svg {
-	transform: rotate(90deg) scale(1.08);
-}
-
-.cc-top-btn svg {
-	transition: transform 200ms var(--ease-pop);
-}
-
-.cc-top-btn:hover:not(:disabled) svg {
-	transform: translateY(-1px) scale(1.08);
-}
-
-.cl-conv.selected::before {
-	animation: cc-accent-bar-in 220ms var(--ease-pop) both;
-}
-
-/* Floating frosted glass Jump-to-Latest pill with bobbing arrow */
+/* Jump to the latest message */
 .cc-jump-latest {
 	backdrop-filter: blur(12px) saturate(150%);
 	background: color-mix(in srgb, var(--cl-surface) 86%, transparent);
 	border: 1px solid color-mix(in srgb, var(--cl-clay) 28%, var(--cl-line));
 	box-shadow: var(--elev-2);
-	transition: transform 180ms var(--ease-spring), box-shadow 180ms ease, border-color 180ms ease;
+	transition: transform var(--dur-fast) var(--ease-spring), box-shadow var(--dur-fast) ease, border-color var(--dur-fast) ease;
 }
 
 .cc-jump-latest:hover {
-	transform: translateY(-2px);
 	border-color: var(--cl-clay);
 	box-shadow: var(--elev-3);
 }
 
 .cc-jump-latest svg {
 	color: var(--cl-clay);
-	animation: cc-arrow-bob 1.6s ease-in-out infinite;
 }
 
-/* 12.5 Raycast-Grade Slash `/` & `@` Launcher Popover & Frosted Menus */
+/* 12.4 Slash and reference popovers */
 .cc-slash-menu,
 .cc-select-menu {
 	backdrop-filter: blur(18px) saturate(160%);
@@ -2402,12 +2159,11 @@ three-body-loader {
 .cc-slash-item {
 	position: relative;
 	border-radius: 8px;
-	transition: background 120ms ease, transform 140ms var(--ease-spring);
+	transition: background var(--dur-micro) ease;
 }
 
 .cc-slash-item.active {
 	background: var(--cl-clay-soft);
-	transform: translateX(2px);
 }
 
 .cc-slash-item.active::before {
@@ -2430,15 +2186,15 @@ three-body-loader {
 /* 12.6 Spring Overshoot Glider & iOS Switch Thumb-Stretch Physics */
 .cc-seg-glider.is-animated {
 	transition:
-		transform 250ms cubic-bezier(0.22, 1.12, 0.36, 1),
-		width 250ms cubic-bezier(0.22, 1.12, 0.36, 1),
-		height 200ms var(--ease-spring);
+		transform var(--dur-panel) cubic-bezier(0.22, 1.12, 0.36, 1),
+		width var(--dur-panel) cubic-bezier(0.22, 1.12, 0.36, 1),
+		height var(--dur-panel) var(--ease-spring);
 }
 
 .live-setting-toggle:not(.cc-external-check) > input[type="checkbox"]::after {
 	transition:
-		transform 220ms cubic-bezier(0.22, 1.15, 0.36, 1),
-		width 140ms var(--ease-spring);
+		transform var(--dur-panel) cubic-bezier(0.22, 1.15, 0.36, 1),
+		width var(--dur-fast) var(--ease-spring);
 }
 
 .live-setting-toggle:not(.cc-external-check):active > input[type="checkbox"]:not(:disabled)::after {
@@ -2450,37 +2206,36 @@ three-body-loader {
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
-   13. Full-Surface Interactive Overhaul (18-Item Audit Completion)
-       Bidirectional Popovers, AnimatedDetails, Streaming Caret, Lightbox,
+   13. Popovers, details, lightbox,
        Telemetry HUD, Drag-Drop, Subagent Drill, Diff Review, PR & Charts
    ═══════════════════════════════════════════════════════════════════════════ */
 
 @keyframes cc-surface-out-up {
 	from {
 		opacity: 1;
-		transform: translateY(0) scale(1);
+		transform: translateY(0);
 	}
 	to {
 		opacity: 0;
-		transform: translateY(5px) scale(0.968);
+		transform: translateY(3px);
 	}
 }
 
 @keyframes cc-surface-out-down {
 	from {
 		opacity: 1;
-		transform: translateY(0) scale(1);
+		transform: translateY(0);
 	}
 	to {
 		opacity: 0;
-		transform: translateY(-5px) scale(0.968);
+		transform: translateY(-3px);
 	}
 }
 
 @keyframes cc-surface-out-banner {
 	from {
 		opacity: 1;
-		transform: translateY(0) scale(1);
+		transform: translateY(0);
 	}
 	to {
 		opacity: 0;
@@ -2499,18 +2254,6 @@ three-body-loader {
 	}
 }
 
-@keyframes cc-caret-blink {
-	0%,
-	100% {
-		opacity: 1;
-		transform: scaleY(1);
-	}
-	50% {
-		opacity: 0.22;
-		transform: scaleY(0.86);
-	}
-}
-
 @keyframes cc-chip-pop {
 	from {
 		opacity: 0;
@@ -2522,22 +2265,10 @@ three-body-loader {
 	}
 }
 
-@keyframes cc-badge-pop {
-	0% {
-		transform: scale(0.78);
-	}
-	55% {
-		transform: scale(1.16);
-	}
-	100% {
-		transform: scale(1);
-	}
-}
-
 @keyframes cc-drill-in {
 	from {
 		opacity: 0;
-		transform: translateX(16px);
+		transform: translateX(6px);
 	}
 	to {
 		opacity: 1;
@@ -2580,29 +2311,9 @@ three-body-loader {
 	}
 }
 
-@keyframes cc-row-cascade {
-	from {
-		opacity: 0;
-		transform: translateY(6px);
-	}
-	to {
-		opacity: 1;
-		transform: translateY(0);
-	}
-}
-
 @keyframes cc-spin-loop {
 	to {
 		transform: rotate(360deg);
-	}
-}
-
-@keyframes cc-skeleton-wave {
-	0% {
-		background-position: 200% 0;
-	}
-	100% {
-		background-position: -200% 0;
 	}
 }
 
@@ -2620,20 +2331,20 @@ three-body-loader {
 
 .cc-exit-dir-up {
 	transform-origin: bottom center;
-	animation: cc-surface-out-up 150ms var(--ease-out-expo) forwards !important;
+	animation: cc-surface-out-up var(--dur-fast) var(--ease-out-expo) forwards !important;
 }
 
 .cc-exit-dir-down {
 	transform-origin: top center;
-	animation: cc-surface-out-down 150ms var(--ease-out-expo) forwards !important;
+	animation: cc-surface-out-down var(--dur-fast) var(--ease-out-expo) forwards !important;
 }
 
 .cc-exit-dir-banner {
-	animation: cc-surface-out-banner 150ms ease forwards !important;
+	animation: cc-surface-out-banner var(--dur-fast) ease forwards !important;
 }
 
 .cc-exit-dir-pill {
-	animation: cc-surface-out-pill 145ms ease forwards !important;
+	animation: cc-surface-out-pill var(--dur-fast) ease forwards !important;
 }
 
 .cl-skills-list-ghost {
@@ -2669,7 +2380,7 @@ three-body-loader {
 	padding: 6px 13px;
 	border-radius: 999px;
 	font-size: 12px;
-	font-weight: 550;
+	font-weight: var(--weight-label);
 	color: var(--cl-1);
 	backdrop-filter: blur(12px) saturate(150%);
 	background: color-mix(in srgb, var(--cl-surface) 86%, transparent);
@@ -2689,7 +2400,7 @@ details.cc-animated-details > summary::-webkit-details-marker {
 }
 
 details.cc-animated-details > summary .cl-tool-chevron {
-	transition: transform 200ms var(--ease-spring);
+	transition: transform var(--dur-panel) var(--ease-spring);
 }
 
 details.cc-animated-details.is-open > summary .cl-tool-chevron {
@@ -2716,24 +2427,7 @@ details.cl-think.is-open .cc-think-preview {
 	display: none;
 }
 
-/* 13.3 Streaming Caret (inline leaf targets only — never drops onto a new block row!), User Bubble Actions & Lightbox */
-.cc-ai-text.is-streaming .cl-markdown > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
-.cc-ai-text.is-streaming .cl-markdown > :is(ul, ol):last-child > li:last-child:not(:has(> p, > ul, > ol))::after,
-.cc-ai-text.is-streaming .cl-markdown > :is(ul, ol):last-child > li:last-child > p:last-child::after,
-.cc-ai-text.is-streaming .cl-markdown > blockquote:last-child > p:last-child::after,
-.cc-ai-text.is-streaming .cl-markdown > .cc-codeblock:last-child pre > code::after {
-	content: "";
-	display: inline-block;
-	width: 2.5px;
-	height: 1.05em;
-	margin-left: 3px;
-	vertical-align: -0.15em;
-	border-radius: 2px;
-	background: var(--cl-clay);
-	box-shadow: 0 0 8px color-mix(in srgb, var(--cl-clay) 55%, transparent);
-	animation: cc-caret-blink 0.95s ease-in-out infinite;
-}
-
+/* 13.3 User bubble actions and lightbox */
 .cl-msg-user {
 	align-items: flex-start;
 	gap: 8px;
@@ -2763,7 +2457,7 @@ details.cl-think.is-open .cc-think-preview {
 	opacity: 0;
 	pointer-events: none;
 	transform: translateX(4px);
-	transition: opacity 150ms ease, transform 160ms var(--ease-spring);
+	transition: opacity var(--dur-fast) ease, transform var(--dur-fast) var(--ease-spring);
 }
 
 .cl-msg-user:hover > .cc-user-actions,
@@ -2779,7 +2473,7 @@ details.cl-think.is-open .cc-think-preview {
 
 .cl-msg-user > .cc-user-actions button.is-copied {
 	color: var(--cl-green);
-	animation: cc-copy-pop 240ms var(--ease-pop) both;
+	animation: cc-copy-pop var(--dur-panel) var(--ease-pop) both;
 }
 
 .cc-zoomable-img {
@@ -2790,7 +2484,7 @@ details.cl-think.is-open .cc-think-preview {
 	background: transparent;
 	cursor: zoom-in;
 	border-radius: 9px;
-	transition: transform 180ms var(--ease-spring), box-shadow 180ms ease;
+	transition: transform var(--dur-fast) var(--ease-spring), box-shadow var(--dur-fast) ease;
 }
 
 .cc-zoomable-img:hover {
@@ -2850,7 +2544,7 @@ details.cl-think.is-open .cc-think-preview {
 	align-items: center;
 	justify-content: center;
 	pointer-events: none;
-	animation: cc-popover-in 150ms var(--ease-out-expo) both;
+	animation: cc-popover-in var(--dur-fast) var(--ease-out-expo) both;
 }
 
 .cc-composer-dropzone-badge {
@@ -2867,7 +2561,7 @@ details.cl-think.is-open .cc-think-preview {
 }
 
 .cc-attachment-chip {
-	animation: cc-chip-pop 190ms var(--ease-pop) both;
+	animation: cc-chip-pop var(--dur-fast) var(--ease-pop) both;
 }
 
 .cc-attach-thumb {
@@ -2902,7 +2596,7 @@ details.cl-think.is-open .cc-think-preview {
 	border-radius: 6px;
 	color: inherit;
 	font-size: inherit;
-	transition: background 140ms ease, color 140ms ease;
+	transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
 .cc-status-hud-trigger > * + *::before {
@@ -2935,7 +2629,7 @@ details.cl-think.is-open .cc-think-preview {
 
 .cc-ctx-ring-fill {
 	stroke: var(--cl-clay);
-	transition: stroke-dashoffset 320ms var(--ease-spring), stroke 200ms ease;
+	transition: stroke-dashoffset var(--dur-panel) var(--ease-spring), stroke var(--dur-panel) ease;
 }
 
 .cc-ctx-ring.warn .cc-ctx-ring-fill {
@@ -2958,8 +2652,7 @@ details.cl-think.is-open .cc-think-preview {
 	padding: 12px 13px;
 	border-radius: 13px;
 	border: 1px solid var(--cl-line);
-	background: color-mix(in srgb, var(--cl-surface) 94%, transparent);
-	backdrop-filter: blur(18px) saturate(160%);
+	background: var(--cl-surface);
 	box-shadow: var(--elev-3);
 	z-index: 45;
 	display: flex;
@@ -2967,7 +2660,7 @@ details.cl-think.is-open .cc-think-preview {
 	gap: 10px;
 	text-align: left;
 	color: var(--cl-1);
-	animation: cc-popover-in 175ms var(--ease-out-expo) both;
+	animation: cc-popover-in var(--dur-fast) var(--ease-out-expo) both;
 }
 
 .cc-telemetry-hud > * {
@@ -3065,7 +2758,7 @@ details.cl-think.is-open .cc-think-preview {
 	border-radius: 99px;
 	background: var(--cl-clay);
 	transform-origin: left center;
-	animation: cc-bar-grow 360ms var(--ease-spring) both;
+	animation: cc-bar-grow var(--dur-panel) var(--ease-spring) both;
 }
 
 .cc-telemetry-bar-fill.warn {
@@ -3136,7 +2829,7 @@ details.cl-think.is-open .cc-think-preview {
 	position: relative;
 	flex-shrink: 0;
 	cursor: pointer;
-	transition: background 180ms var(--ease-spring), opacity 150ms ease;
+	transition: background var(--dur-fast) var(--ease-spring), opacity var(--dur-fast) ease;
 }
 
 .cc-sandbox-toggle > input[type="checkbox"]::after {
@@ -3150,8 +2843,8 @@ details.cl-think.is-open .cc-think-preview {
 	background: #ffffff;
 	box-shadow: 0 1px 3px rgba(15, 23, 42, 0.24);
 	transition:
-		transform 220ms cubic-bezier(0.22, 1.15, 0.36, 1),
-		width 140ms var(--ease-spring);
+		transform var(--dur-panel) cubic-bezier(0.22, 1.15, 0.36, 1),
+		width var(--dur-fast) var(--ease-spring);
 }
 
 .cc-sandbox-toggle > input[type="checkbox"]:checked {
@@ -3174,7 +2867,7 @@ details.cl-think.is-open .cc-think-preview {
 .cl-banner,
 .cl-trust-banner,
 .cc-find-bar {
-	animation: cc-popover-down 180ms var(--ease-out-expo) both;
+	animation: cc-popover-down var(--dur-fast) var(--ease-out-expo) both;
 }
 
 .cc-find-count {
@@ -3198,10 +2891,6 @@ details.cl-think.is-open .cc-think-preview {
 	animation: cc-find-hit-pulse 1.05s ease-out both;
 }
 
-.cc-top-count {
-	animation: cc-badge-pop 240ms var(--ease-pop) both;
-}
-
 .cc-attn-beacon {
 	width: 6.5px;
 	height: 6.5px;
@@ -3212,29 +2901,23 @@ details.cl-think.is-open .cc-think-preview {
 .cc-attn-beacon.is-approval {
 	background: var(--cl-amber);
 	box-shadow: 0 0 0 3px var(--cl-amber-soft);
-	animation: cc-orb-breathe 1.6s ease-in-out infinite;
 }
 
 .cc-attn-beacon.is-running {
 	background: var(--cl-clay);
-	animation: cc-orb-breathe 1.8s ease-in-out infinite;
 }
 
-/* 13.6 Subagent Tool Pulse, Spatial Drill-In & Unified Capsule Composer */
+/* 13.6 Subagent detail and composer */
 .cc-subagent-row {
-	transition: background 130ms ease, transform 150ms var(--ease-spring);
+	transition: background var(--dur-fast) ease, transform var(--dur-fast) var(--ease-spring);
 }
 
 .cc-subagent-row.selected {
 	box-shadow: inset 2.5px 0 0 var(--cl-clay);
 }
 
-.cc-subagent-tool-pulse {
-	animation: cc-badge-pop 220ms var(--ease-pop) both;
-}
-
 .cc-subagent-view {
-	animation: cc-drill-in 220ms var(--ease-out-expo) both;
+	animation: cc-drill-in var(--dur-panel) var(--ease-out-expo) both;
 }
 
 .cc-subagent-composer-wrap {
@@ -3253,7 +2936,7 @@ details.cl-think.is-open .cc-think-preview {
 	border: 1px solid var(--cl-line);
 	background: var(--cl-surface);
 	box-shadow: var(--elev-2);
-	transition: border-color 180ms ease, box-shadow 180ms ease;
+	transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
 }
 
 .cc-subagent-capsule:focus-within {
@@ -3286,7 +2969,7 @@ details.cl-think.is-open .cc-think-preview {
 button.cc-review-line {
 	position: relative;
 	text-decoration: none;
-	transition: color 120ms ease, background 120ms ease;
+	transition: color var(--dur-micro) ease, background var(--dur-micro) ease;
 }
 
 .cc-diff-line:hover button.cc-review-line,
@@ -3312,7 +2995,7 @@ button.cc-review-line::after {
 	text-align: center;
 	font-weight: 700;
 	box-shadow: 0 1px 4px color-mix(in srgb, var(--cl-clay) 42%, transparent);
-	transition: opacity 130ms ease, transform 180ms var(--ease-pop);
+	transition: opacity var(--dur-fast) ease, transform var(--dur-fast) var(--ease-pop);
 	pointer-events: none;
 }
 
@@ -3334,7 +3017,7 @@ button.cc-review-line:focus-visible::after {
 	border-radius: 99px;
 	background: var(--cl-clay);
 	opacity: 0;
-	transition: opacity 160ms ease, transform 180ms var(--ease-spring);
+	transition: opacity var(--dur-fast) ease, transform var(--dur-fast) var(--ease-spring);
 }
 
 .cc-inspector-resize:hover::before,
@@ -3363,10 +3046,10 @@ body.cc-resizing .cc-inspector-resize::after {
 	width: 100%;
 	padding: 7px 10px;
 	font-size: 12.5px;
-	font-weight: 560;
+	font-weight: var(--weight-label);
 	color: var(--cl-1);
 	border-radius: 10px;
-	transition: background 140ms ease;
+	transition: background var(--dur-fast) ease;
 }
 
 .cc-pr-toggle:hover {
@@ -3375,7 +3058,7 @@ body.cc-resizing .cc-inspector-resize::after {
 
 .cc-pr-toggle .cl-tool-chevron {
 	margin-left: auto;
-	transition: transform 200ms var(--ease-spring);
+	transition: transform var(--dur-panel) var(--ease-spring);
 }
 
 .cc-pr-toggle .cl-tool-chevron.open {
@@ -3493,7 +3176,7 @@ body.cc-resizing .cc-inspector-resize::after {
 	font-size: 12px;
 	font-weight: 500;
 	cursor: pointer;
-	transition: border-color 140ms ease, background-color 140ms ease;
+	transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease;
 }
 
 .cc-pr-merge-method:hover:not(:disabled) {
@@ -3548,21 +3231,10 @@ body.cc-resizing .cc-inspector-resize::after {
 	color: var(--cl-2);
 }
 
-/* PreviewPanel Scan Beam & True Spring Viewport Morph (100cqi -> 375px computed px interpolation!) */
+/* Preview viewport resize */
 .cc-preview-bar {
 	position: relative;
 	overflow: hidden;
-}
-
-.cc-preview-bar.is-checking::after {
-	content: "";
-	position: absolute;
-	bottom: 0;
-	left: 0;
-	width: 45%;
-	height: 2px;
-	background: linear-gradient(90deg, transparent, var(--cl-clay), #60a5fa, transparent);
-	animation: cc-beam-sweep 1.5s linear infinite;
 }
 
 .cc-preview-stage {
@@ -3572,11 +3244,11 @@ body.cc-resizing .cc-inspector-resize::after {
 .cc-preview-stage > iframe {
 	width: 100cqi;
 	transition:
-		width 300ms var(--ease-spring),
-		height 280ms var(--ease-spring),
-		border-radius 280ms var(--ease-spring),
-		border-color 220ms ease,
-		box-shadow 280ms ease;
+		width var(--dur-panel) var(--ease-spring),
+		height var(--dur-panel) var(--ease-spring),
+		border-radius var(--dur-panel) var(--ease-spring),
+		border-color var(--dur-panel) ease,
+		box-shadow var(--dur-panel) ease;
 }
 
 .cc-preview-stage > iframe.mobile {
@@ -3641,7 +3313,7 @@ body.cc-resizing .cc-inspector-resize::after {
 	background: var(--cl-soft);
 	color: var(--cl-2);
 	flex-shrink: 0;
-	transition: color 140ms ease, background 140ms ease;
+	transition: color var(--dur-fast) ease, background var(--dur-fast) ease;
 }
 
 .search-results button.active .cc-palette-icon {
@@ -3707,24 +3379,16 @@ body.cc-resizing .cc-inspector-resize::after {
 	height: 52px;
 	border-radius: 10px;
 	border: 1px solid var(--cl-line-soft);
-	background: linear-gradient(
-		90deg,
-		var(--cl-soft) 0%,
-		color-mix(in srgb, var(--cl-clay) 7%, var(--cl-soft)) 50%,
-		var(--cl-soft) 100%
-	);
-	background-size: 220% 100%;
-	animation: cc-skeleton-wave 1.5s linear infinite;
+	background: var(--cl-soft);
 }
 
 .cc-skeleton-card.tall {
 	height: 92px;
 }
 
-/* UsageStatsDialog Animated Bars, Context Legend Hover & Doctor Staggered Cascade */
+/* Usage charts and context legend */
 .cc-usage-table tbody tr {
-	animation: cc-row-cascade 220ms var(--ease-out-expo) calc(var(--row-i, 0) * 22ms) both;
-	transition: background 120ms ease;
+	transition: background var(--dur-micro) ease;
 }
 
 .cc-usage-table tbody tr:hover {
@@ -3733,8 +3397,8 @@ body.cc-resizing .cc-inspector-resize::after {
 
 .cc-usage-bar {
 	transform-origin: left center;
-	animation: cc-bar-grow 480ms var(--ease-spring) calc(var(--row-i, 0) * 28ms) both;
-	transition: width 320ms var(--ease-spring), filter 150ms ease;
+	animation: cc-bar-grow var(--dur-panel) var(--ease-spring) both;
+	transition: width var(--dur-panel) var(--ease-spring), filter var(--dur-fast) ease;
 }
 
 .cc-usage-table tbody tr:hover .cc-usage-bar {
@@ -3743,8 +3407,8 @@ body.cc-resizing .cc-inspector-resize::after {
 
 .cc-ctx-seg {
 	transform-origin: left center;
-	animation: cc-bar-grow 420ms var(--ease-spring) both;
-	transition: width 320ms var(--ease-spring), opacity 160ms ease, filter 160ms ease;
+	animation: cc-bar-grow var(--dur-panel) var(--ease-spring) both;
+	transition: width var(--dur-panel) var(--ease-spring), opacity var(--dur-fast) ease, filter var(--dur-fast) ease;
 }
 
 .cc-context-bar.has-hover .cc-ctx-seg {
@@ -3762,17 +3426,12 @@ body.cc-resizing .cc-inspector-resize::after {
 	border-radius: 6px;
 	padding: 2px 6px;
 	margin: -2px -6px;
-	transition: background 140ms ease, color 140ms ease;
+	transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
 .cc-context-legend > span.is-active {
 	background: var(--cl-clay-soft);
 	color: var(--cl-1);
-}
-
-.cc-doctor-row,
-.cc-grail-findings > li {
-	animation: cc-row-cascade 220ms var(--ease-out-expo) calc(var(--row-i, 0) * 32ms) both;
 }
 
 .cc-spin {
@@ -3784,7 +3443,7 @@ body.cc-resizing .cc-inspector-resize::after {
 	color: var(--cl-green) !important;
 	border-color: color-mix(in srgb, var(--cl-green) 35%, var(--cl-line)) !important;
 	background: var(--cl-green-soft) !important;
-	animation: cc-copy-pop 240ms var(--ease-pop) both;
+	animation: cc-copy-pop var(--dur-panel) var(--ease-pop) both;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -3841,7 +3500,7 @@ body.cc-resizing .cc-inspector-resize::after {
 
 .cc-archive-viewer > pre.is-loading {
 	opacity: 0.55;
-	transition: opacity 150ms ease;
+	transition: opacity var(--dur-fast) ease;
 }
 
 .cc-archive-error {
@@ -3870,7 +3529,7 @@ body.cc-resizing .cc-inspector-resize::after {
 	border-radius: 9px;
 	border: 1px solid var(--cl-line-soft);
 	background: var(--cl-surface);
-	transition: background 130ms ease, border-color 130ms ease, box-shadow 130ms ease;
+	transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
 }
 
 .cc-tree-node:hover {
@@ -4016,8 +3675,8 @@ body.cc-resizing .cc-inspector-resize::after {
 	background: var(--cl-soft);
 	color: var(--cl-2);
 	font-size: 12px;
-	font-weight: 550;
-	transition: background 150ms ease, border-color 150ms ease, color 150ms ease;
+	font-weight: var(--weight-label);
+	transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
 .cc-switch-pill .cc-switch-track {
@@ -4026,7 +3685,7 @@ body.cc-resizing .cc-inspector-resize::after {
 	height: 15px;
 	border-radius: 999px;
 	background: color-mix(in srgb, var(--cl-3) 38%, var(--cl-line));
-	transition: background 160ms ease;
+	transition: background var(--dur-fast) ease;
 	flex-shrink: 0;
 }
 
@@ -4039,7 +3698,7 @@ body.cc-resizing .cc-inspector-resize::after {
 	border-radius: 50%;
 	background: #ffffff;
 	box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
-	transition: transform 180ms var(--ease-spring);
+	transition: transform var(--dur-fast) var(--ease-spring);
 }
 
 .cc-switch-pill.on {
@@ -4178,7 +3837,7 @@ body.cc-resizing .cc-inspector-resize::after {
 	border-radius: 99px;
 	background: var(--cl-clay);
 	opacity: 0;
-	transition: opacity 150ms ease, transform 180ms var(--ease-spring);
+	transition: opacity var(--dur-fast) ease, transform var(--dur-fast) var(--ease-spring);
 }
 
 .cc-terminal-resize:hover::before,
@@ -4390,7 +4049,7 @@ body.cc-resizing .live-app {
 	height: 24px;
 	padding: 0 10px;
 	font-size: 12px;
-	font-weight: 550;
+	font-weight: var(--weight-label);
 	border-radius: 6px;
 	border: 1px solid color-mix(in srgb, var(--cl-red) 32%, var(--cl-line));
 	background: var(--cl-surface);
@@ -4442,7 +4101,7 @@ body.cc-resizing .live-app {
 	justify-content: center;
 	flex-shrink: 0;
 	font-size: 12px;
-	font-weight: 650;
+	font-weight: var(--weight-heading);
 	border: 1px solid var(--cl-line);
 	background: var(--cl-soft);
 	color: var(--cl-2);
@@ -4519,7 +4178,7 @@ body.cc-resizing .live-app {
 	color: var(--cl-clay) !important;
 	border-color: color-mix(in srgb, var(--cl-clay) 36%, var(--cl-line)) !important;
 	background: color-mix(in srgb, var(--cl-clay-soft) 65%, transparent) !important;
-	font-weight: 550;
+	font-weight: var(--weight-label);
 }
 
 .cc-dock-setup-cta:hover {
@@ -4597,7 +4256,7 @@ body.cc-resizing .live-app {
 .cc-file-tree-row.active {
 	background: var(--cl-clay-soft);
 	color: var(--cl-clay);
-	font-weight: 550;
+	font-weight: var(--weight-label);
 }
 
 .cc-tree-dir-caret {
@@ -4734,7 +4393,7 @@ body.cc-resizing .live-app {
 	border-top: 1px solid var(--cl-line-soft);
 	background: color-mix(in srgb, var(--cl-soft) 65%, var(--cl-surface));
 	font-size: 12px;
-	font-weight: 550;
+	font-weight: var(--weight-label);
 	color: var(--cl-2);
 	cursor: pointer;
 	transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
@@ -4803,32 +4462,15 @@ body.cc-resizing .live-app {
 	.cc-codeblock-expand {
 		transition: none !important;
 	}
-	.cc-shimmer-text,
-	.cl-think.thinking-active summary .cc-think-label,
-	.cl-tool-group.running .cc-tool-group-summary,
-	.cc-jump-latest svg,
 	.cc-conv-menu,
-	.cl-transcript,
 	.cc-tab-panel,
 	.cc-settings-pane,
-	.cc-ai-text.is-streaming .cl-markdown ::after,
-	.cc-skeleton-card,
 	.cc-usage-bar,
-	.cc-usage-table tbody tr,
 	.cc-ctx-seg,
-	.cc-doctor-row,
-	.cc-grail-findings > li,
 	.cc-spin,
 	.spin,
-	.cc-subagent-view,
-	.cc-preview-bar.is-checking::after {
+	.cc-subagent-view {
 		animation: none !important;
-	}
-	.cc-shimmer-text,
-	.cl-think.thinking-active summary .cc-think-label,
-	.cl-tool-group.running .cc-tool-group-summary {
-		color: var(--cl-2) !important;
-		background: none !important;
 	}
 }
 

@@ -9,6 +9,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { _electron as electron } from "playwright";
+import { verifyApprovalBoundaries } from "./verify-approval-boundaries.mjs";
+import { verifyReviewRegressions } from "./verify-review-regressions.mjs";
 import { verifyDesktopLayout } from "./verify-ui-v2.mjs";
 import { verifyEditorSurfaces } from "./verify-editor-surfaces.mjs";
 import { verifyCommitDraft } from "./verify-commit-draft.mjs";
@@ -119,6 +121,7 @@ const env = {
 	PI_DESKTOP_WORKSPACE: project,
 	PI_OFFLINE: "1",
 	PI_TEST_GOAL_LOG: join(root, "goal-requests.log"),
+	PI_TEST_EXIT_MARKER: process.argv.includes("--approval-boundaries") ? join(root, "exit-demo-engine") : undefined,
 	ACP_TEST_CONFIG: "1",
 };
 for (const key of Object.keys(env))
@@ -179,6 +182,13 @@ async function verifyClient() {
 		await list.waitFor({ state: "hidden" });
 	};
 	const selectControl = (name) => page.getByRole("combobox", { name, exact: true });
+	const selectTier = async (value) => {
+		await page.getByRole("button", { name: "添加内容", exact: true }).click();
+		await page.getByRole("button", { name: "编排档位", exact: true }).click();
+		const tiers = page.getByRole("group", { name: "编排档位", exact: true });
+		await tiers.locator(`button[value="${value}"]`).click();
+		await tiers.waitFor({ state: "hidden" });
+	};
 	const assertChatEdges = async (card) => {
 		const boxes = await Promise.all([".cl-transcript", ".cl-composer-box", card].map((selector) => page.locator(selector).boundingBox()));
 		assert.ok(boxes.every(Boolean), `Visible transcript, composer and ${card}`);
@@ -197,6 +207,17 @@ async function verifyClient() {
 		await page.screenshot({ path: join(screenshots, `client-${theme}.png`), scale: "css", animations: "disabled" });
 	};
 	await ready();
+	if (process.argv.includes("--approval-boundaries")) {
+		await verifyApprovalBoundaries({ application, page, project, snapshot, ready, idle, submit,
+			exitMarker: env.PI_TEST_EXIT_MARKER, screenshots: workspaceScreenshots });
+		assert.deepEqual(pageErrors, []);
+		return;
+	}
+	if (process.argv.includes("--review-regressions")) {
+		await verifyReviewRegressions({ application, page, project, snapshot, idle, submit, screenshots: workspaceScreenshots });
+		assert.deepEqual(pageErrors, []);
+		return;
+	}
 	if (process.argv.includes("--ui-v2")) {
 		await verifyDesktopLayout({ application, page, root, openMore, selectValue, selectControl, screenshots: workspaceScreenshots });
 		assert.deepEqual(pageErrors, []);
@@ -290,7 +311,7 @@ async function verifyClient() {
 			await window.pi.saveSettings({ permission: settings.permission, theme: settings.theme,
 				multiAgent: { controller: { model: { provider: "desktop-codex-cli", id: "fixture-large" }, nativeEffort: "low" } } });
 		});
-		await selectValue(selectControl("编排档位"), "multi");
+		await selectTier("multi");
 		await submit("验证 Codex 长历史主控");
 		await page.getByText("Codex 主控长历史回放成功", { exact: true }).waitFor();
 		await idle();
@@ -848,7 +869,12 @@ async function verifyClient() {
 	await waitingLoader.waitFor();
 	assert.equal(await page.locator("three-body-loader[active]").count(), 1);
 	assert.equal(await waitingLoader.getAttribute("aria-hidden"), "true");
-	assert.deepEqual(await waitingLoader.locator("canvas").evaluate(node => [node.clientWidth, node.clientHeight]), [32, 32]);
+	assert.deepEqual(await waitingLoader.locator("canvas").evaluate(node => [node.clientWidth, node.clientHeight]), [24, 24]);
+	assert.equal(await page.locator(".cc-dock-header .cl-working").count(), 1);
+	assert.equal(await page.locator(".cl-conv-row.selected .cl-conv-status").count(), 0);
+	assert.deepEqual(await page.evaluate(() => document.getAnimations()
+		.filter(item => item.playState === "running" && item.effect?.getTiming().iterations === Infinity)
+		.map(item => item.animationName)), [], "Streaming already has one animated canvas");
 	await page.emulateMedia({ reducedMotion: "no-preference" });
 	await page.locator('.cl-working three-body-loader[data-era="乱纪元"]').waitFor();
 	await page.emulateMedia({ reducedMotion: "reduce" });
@@ -1049,6 +1075,21 @@ async function verifyClient() {
 			await page.getByRole("button", { name: "代码修改", exact: true }).click();
 			await page.locator(".live-app.has-compact-inspector").waitFor();
 			await assertChatEdges(".cc-active-request");
+			const meter = page.locator(".cc-status-hud-trigger");
+			await meter.click();
+			const hud = page.locator(".cc-telemetry-hud");
+			await hud.waitFor();
+			await page.waitForFunction(() => {
+				const panel = document.querySelector(".cc-telemetry-hud");
+				if (!panel) return false;
+				const rect = panel.getBoundingClientRect();
+				const bounds = panel.closest(".cl-conversation").getBoundingClientRect();
+				return rect.left >= bounds.left && rect.right <= bounds.right && rect.top >= bounds.top;
+			});
+			await hud.getByRole("button").last().focus();
+			await page.keyboard.press("Escape");
+			assert.ok(await meter.evaluate(n => n === document.activeElement));
+			await page.locator(".cc-active-request").waitFor();
 			const timing = await page.getByRole("combobox", { name: "补充指令发送时机", exact: true }).boundingBox();
 			for (const label of ["选择模型", "思考强度"]) {
 				const control = await page.getByRole("combobox", { name: label, exact: true }).boundingBox();
@@ -1136,6 +1177,8 @@ async function verifyClient() {
 	assert.ok(Math.abs(chatHeader.height - reviewHeader.height) <= 1, "Chat and review headers must align");
 	assert.ok(moreTools.x + moreTools.width <= reviewHeader.x, "The toolbar must fit within the chat column");
 	await assertChatEdges(".cc-completion-card");
+	assert.equal(await page.getByRole("button", { name: "审查本轮改动", exact: true }).count(), 0);
+	await page.locator(".cc-completion-card").getByRole("button", { name: "查看回滚选项" }).waitFor();
 	await expandSidebar.click();
 	await page.getByRole("complementary", { name: "项目与会话" }).waitFor();
 	await page.getByRole("button", { name: "审查本轮改动", exact: true }).click();
@@ -1642,7 +1685,7 @@ async function verifyClient() {
 	}, "AGENTS.md write");
 	await page.getByRole("tab", { name: /运行状态/ }).click();
 	await page.getByText("工具与 MCP 挂载", { exact: true }).waitFor();
-	const modeLabels = { ask: "手动确认", read: "只读模式", acceptEdits: "接受编辑", plan: "计划模式", auto: "全部放行", dontAsk: "不询问（未放行即拒绝）" };
+	const modeLabels = { ask: "手动确认", read: "只读模式", acceptEdits: "接受编辑", plan: "计划模式", auto: "全部放行", dontAsk: "默认拒绝（未放行即拒绝）" };
 	assert.equal(await page.locator(".cc-status-card", { hasText: "权限与思考强度" }).locator("strong").innerText(), modeLabels[permissionOf(await snapshot())]);
 	await page.getByRole("button", { name: "关闭对话框", exact: true }).click();
 
@@ -1995,6 +2038,7 @@ async function verifyClient() {
 	await attention.getByRole("button", { name: /审批拒绝验证/ }).first().click();
 	await page.getByRole("region", { name: "允许写入文件？", exact: true }).waitFor();
 	assert.equal(await waitingLoader.count(), 0, "Approval should replace the running animation");
+	assert.equal(await page.locator(".cc-dock-state-label, .cc-dock-timer, .cl-conv-row.selected .cl-conv-status").count(), 0);
 	assert.equal(await input.inputValue(), "只属于第一条会话的草稿");
 	assert.equal((await snapshot()).active.id, approvalSession.id);
 	assert.equal((await snapshot()).activity[secondSession.id], "running");
@@ -2088,6 +2132,10 @@ async function verifyClient() {
 	await page.locator(".cc-subagent-row").filter({ hasText: "E2E 子审批" }).click();
 	await page.getByRole("button", { name: "返回主会话", exact: true }).waitFor();
 	await childApproval.getByText("should be denied", { exact: true }).waitFor();
+	const childDecision = page.locator(".cc-subagent-view .cl-tool-group.waiting");
+	await childDecision.locator(".cc-tool-group-head").click();
+	await childDecision.locator(".cc-tool-awaiting").waitFor();
+	assert.doesNotMatch(await childDecision.innerText(), /正在写入|已运行/);
 	await page.getByRole("button", { name: "返回主会话", exact: true }).click();
 	await reviewChild.click();
 	await childApproval.getByRole("button", { name: "拒绝", exact: true }).click();
@@ -2914,11 +2962,15 @@ async function verifyClient() {
 		assert.equal(await toast.evaluate(el => getComputedStyle(el).pointerEvents), "none");
 	}
 	await submit("验证独立 Worktree 的编辑器定位");
-	const worktreeRow = page.locator(".cc-subagent-row").filter({ hasText: "独立 Worktree 定位" });
-	await worktreeRow.waitFor();
+	// The live panel disappears as soon as a short child finishes. Use its
+	// persistent transcript entry, which also verifies access after completion.
+	const worktreeRow = page.locator(".cc-subagent-run-row").filter({ hasText: "独立 Worktree 定位" });
+	await worktreeRow.getByRole("button", { name: "打开", exact: true }).waitFor();
+	await page.waitForFunction(async () => (await window.pi.tasks.list()).some(item =>
+		item.title === "独立 Worktree 定位" && item.status === "completed"));
 	const worktreeTask = await page.evaluate(async () => (await window.pi.tasks.list()).find((item) => item.title === "独立 Worktree 定位"));
 	assert.ok(worktreeTask?.worktreeId && worktreeTask?.workingDirectory);
-	await worktreeRow.click();
+	await worktreeRow.getByRole("button", { name: "打开", exact: true }).click();
 	await page.getByRole("button", { name: "返回主会话", exact: true }).waitFor();
 	await page.getByRole("button", { name: "读取 1 个文件", exact: true }).click();
 	await application.evaluate(({ shell }) => {
@@ -3009,13 +3061,13 @@ async function verifyClient() {
 	assert.equal(await page.locator(".cc-dock-header .cc-ultracode-badge").count(), 0, "no badge once the keyword turn ended");
 	const plainPrompt = page.locator(".cl-msg-user").filter({ hasText: "任务清单展示验证" }).last();
 	assert.equal(await plainPrompt.locator(".cc-prompt-tier").count(), 0, "earlier standard prompts carry no marker");
-	await selectValue(selectControl("编排档位"), "ultracode");
+	await selectTier("ultracode");
 	await page.locator(".cc-dock-header .cc-ultracode-badge").filter({ hasText: /^ultracode$/ }).waitFor();
 	await composerBox.fill("ultracode 再来一次");
 	assert.equal(await page.locator(".cc-keyword-mirror").count(), 0, "a standing ultracode conversation needs no keyword");
 	await composerBox.fill("");
 	if (process.env.PI_ULTRACODE_SCREENSHOT) await page.locator(".cl-conversation").screenshot({ path: process.env.PI_ULTRACODE_SCREENSHOT, scale: "css", animations: "disabled" });
-	await selectValue(selectControl("编排档位"), "standard");
+	await selectTier("standard");
 	await page.locator(".cc-dock-header .cc-ultracode-badge").waitFor({ state: "detached" });
 	checks.push("the ultracode keyword glows while typed, runs only its own turn, marks that prompt, and a standing ultracode conversation shows a dock badge");
 
@@ -3147,7 +3199,7 @@ async function verifyClient() {
 	assert.equal((await snapshot()).settings.multiAgent.executors["pi-model"].effort,"low");
 	checks.push("multi-only settings save and reopen all controller and executor fields and prompt before discarding a draft");
 
-	await selectValue(selectControl("编排档位"), "multi");
+	await selectTier("multi");
 	const multiBadge = page.locator(".cc-dock-header .cc-multi-badge").filter({ hasText: /^multi(?: ·|$)/ });
 	await multiBadge.waitFor();
 	if (workspaceScreenshots) await page.locator(".cl-composer-box").screenshot({ path: join(workspaceScreenshots, "multi-tier.png"), scale: "css", animations: "disabled" });

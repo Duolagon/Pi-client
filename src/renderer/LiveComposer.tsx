@@ -1,9 +1,9 @@
-import { PERMISSION_LABEL, THINKING_HINT } from "./model-labels.ts";
+import { PERMISSION_LABEL, PERMISSION_SHORT_LABEL, THINKING_HINT } from "./model-labels.ts";
 import { SubscriptionStrip, type AccountView } from "./SubscriptionUsage.tsx";
 import { CHATGPT_PROVIDER } from "../chatgpt-types.ts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ultracodeKeywordRanges } from "../coding-tier.ts";
-import { ArrowUp, Plus, AtSign, Slash, Blocks, Workflow, Eye, File, Folder, Paperclip, ShieldCheck, Square, X } from "lucide-react";
+import { ArrowUp, Plus, AtSign, Slash, Blocks, Workflow, Check, ChevronRight, ChevronLeft, Eye, File, Folder, Paperclip, ShieldCheck, Square, X } from "lucide-react";
 import { Modal } from "../prototype/ui.tsx";
 import type { Command, FileEntry, FileReferenceAvailability, Message, CodingTier, PermissionMode, Project, SandboxStatus, Snapshot, ThinkingLevel } from "../shared.ts";
 import { SandboxControl } from "./SandboxControl.tsx";
@@ -19,20 +19,17 @@ import "./composer-controls.css";
 
 import { draftPrompt, maximumImageDataLength, type ComposerAttachment, type ComposerDraft, type Prompt } from "../composer-draft.ts";
 
+const tierChoices = [
+	{ value: "standard", label: "标准", hint: "日常任务，按需委派" },
+	{ value: "ultracode", label: "多路并行", hint: "并行处理并复核" },
+	{ value: "multi", label: "外部协作", hint: "调用外部代码助手" },
+] as const;
 const DEFAULT_DESKTOP_KEYBINDINGS = { submit: "Enter" };
 const CYCLABLE_PERMISSIONS: PermissionMode[] = ["ask", "acceptEdits", "plan", "read"];
 const REFERENCE_STATUS_LABEL: Record<FileReferenceAvailability, string> = {
 	ready: "发送时可读取",
 	untrusted: "项目尚未授权载入",
 	unavailable: "无法自动载入",
-};
-const PERMISSION_SHORT_LABEL: Record<PermissionMode, string> = {
-	ask: "手动确认",
-	acceptEdits: "接受编辑",
-	plan: "计划模式",
-	auto: "全部放行",
-	dontAsk: "不询问",
-	read: "只读",
 };
 export type BuiltinSlashAction =
 	| "compact"
@@ -166,6 +163,7 @@ export function LiveComposer({
 	gitBranch,
 	usage,
 	dockStatus,
+	waitingForInput,
 	backgroundWork,
 	onOpenBackgroundWork,
 	fail,
@@ -205,6 +203,7 @@ export function LiveComposer({
 	gitBranch?: string;
 	usage: SessionUsage;
 	/** Live top-strip status fused inside the top rim of the unified composer card. */
+	waitingForInput: boolean;
 	dockStatus?: {
 		active: boolean;
 		stepBadge?: string;
@@ -242,7 +241,16 @@ export function LiveComposer({
 	const [selection, setSelection] = useState({ start: draft.length, end: draft.length });
 	const [editorFocused, setEditorFocused] = useState(false);
 	const [delivery, setDelivery] = useState<NonNullable<Prompt["streamingBehavior"]>>("followUp");
-	const [addOpen, setAddOpen] = useState(false);
+	const [addMenu, setAddMenu] = useState<"add" | "tier" | null>(null);
+	const addOpen = addMenu !== null;
+	const tier = tierChoices.find(item => item.value === snapshot.active?.codingTier) ?? tierChoices[0];
+	const setAddOpen = (open: boolean) => setAddMenu(open ? "add" : null);
+	const showTiers = (show: boolean) => {
+		setAddMenu(show ? "tier" : "add");
+		requestAnimationFrame(() => addRef.current?.querySelector<HTMLButtonElement>(
+			show ? 'button[aria-pressed="true"]' : '.pi-tier-link',
+		)?.focus());
+	};
 	const addRef = useRef<HTMLDivElement>(null);
 	useEffect(() => {
 		if (!addOpen) return;
@@ -713,7 +721,7 @@ export function LiveComposer({
 			dock.style.removeProperty("--pi-draft-growth");
 		};
 	}, [measureMenu, welcome]);
-	const inlineUsage = !running && !dockStatus && hasModel;
+	const inlineUsage = (!running || waitingForInput) && !dockStatus && hasModel;
 	const telemetry = snapshot.active && (
 		<StatusLine
 			usage={usage}
@@ -731,7 +739,9 @@ export function LiveComposer({
 	const status = snapshot.active && showStatus && (
 		<div className={`cc-dock-header ${dockStatus?.active ? "is-live" : ""}`}>
 			<div className="cc-dock-header-left">
-				{dockStatus?.active && !running && <ThreeBodyLoader size={24} />}
+				{dockStatus?.active && (
+					<span className="cl-working"><ThreeBodyLoader key={snapshot.active.id} size={24} /></span>
+				)}
 				{dockStatus && !dockStatus.active && <span className="cc-dock-orb" aria-hidden="true" />}
 				{(snapshot.active?.codingTier === "ultracode" || snapshot.active?.turnTier === "ultracode") && (
 					<span
@@ -747,9 +757,9 @@ export function LiveComposer({
 					<span className="cc-multi-badge" title="本会话为 multi 档位：主控模型拆分任务，交给 Codex / Claude Code / Kimi Code 执行">multi{snapshot.settings.multiProfiles?.active ? " · " + snapshot.settings.multiProfiles.active : ""}</span>
 				)}
 				{dockStatus?.stepBadge && <span className="cc-dock-step">{dockStatus.stepBadge}</span>}
-				{dockStatus && <span className="cc-dock-state-label" title={dockStatus.label}>{dockStatus.label}</span>}
+				{dockStatus && <span role="status" className="cc-dock-state-label" title={dockStatus.label}>{dockStatus.label}</span>}
 				{dockStatus?.detail && <span className="cc-dock-state-detail">· {dockStatus.detail}</span>}
-				{running && (
+				{running && !waitingForInput && (
 					<span className="cc-dock-timer" aria-hidden="true">
 						{`${String(Math.floor(runElapsedSec / 60)).padStart(2, "0")}:${String(runElapsedSec % 60).padStart(2, "0")}`}
 					</span>
@@ -788,11 +798,9 @@ export function LiveComposer({
 								aria-selected={idx === activeSlashIndex}
 								id={`cc-slash-${idx}`}
 								className={`cc-slash-item ${idx === activeSlashIndex ? "active" : ""}`}
-								onMouseEnter={() => setSlashIndex(idx)}
-								onMouseDown={(event) => {
-									event.preventDefault();
-									selectSlash(item.name);
-								}}
+								onMouseMove={() => { if (idx !== activeSlashIndex) setSlashIndex(idx); }}
+								onMouseDown={event => event.preventDefault()}
+								onClick={() => selectSlash(item.name)}
 							>
 								<span className="cc-slash-name">/{item.name}</span>
 								{item.description && <span className="cc-slash-desc">{item.description}</span>}
@@ -815,11 +823,9 @@ export function LiveComposer({
 								aria-selected={idx === activeAtIndex}
 								id={`cc-at-${idx}`}
 								className={`cc-slash-item ${idx === activeAtIndex ? "active" : ""}`}
-								onMouseEnter={() => setAtIndex(idx)}
-								onMouseDown={(event) => {
-									event.preventDefault();
-									selectAtFile(file);
-								}}
+								onMouseMove={() => { if (idx !== activeAtIndex) setAtIndex(idx); }}
+								onMouseDown={event => event.preventDefault()}
+								onClick={() => selectAtFile(file)}
 							>
 								{file.directory ? <Folder size={13} /> : <File size={13} />}
 								<span className="cc-slash-name">@{file.path}{file.directory ? "/" : ""}</span>
@@ -1133,6 +1139,12 @@ export function LiveComposer({
 					<div className="cc-dock-left">
 						<div className="pi-add" ref={addRef} onKeyDown={event => {
 							const trigger = addRef.current?.querySelector("button");
+							if (addMenu === "tier" && (event.key === "Escape" || event.key === "ArrowLeft")) {
+								event.preventDefault();
+								event.stopPropagation();
+								showTiers(false);
+								return;
+							}
 							if (event.key === "Escape" && addOpen) {
 								event.preventDefault();
 								event.stopPropagation();
@@ -1141,7 +1153,7 @@ export function LiveComposer({
 							}
 							if (event.key === "ArrowDown" || event.key === "ArrowUp") {
 								event.preventDefault();
-								setAddOpen(true);
+								if (!addOpen) setAddOpen(true);
 								const step = event.key === "ArrowDown" ? 1 : -1;
 								requestAnimationFrame(() => {
 									const items = [...(addRef.current?.querySelectorAll<HTMLButtonElement>(".pi-add-list button:enabled") ?? [])];
@@ -1151,9 +1163,25 @@ export function LiveComposer({
 							}
 						}}>
 							<button type="button" className="cl-icon-btn" aria-label="添加内容" aria-expanded={addOpen}
-								title="添加附件、引用文件或使用技能" onClick={() => setAddOpen(!addOpen)}><Plus size={19} /></button>
-							{addOpen && <div className="pi-add-list" role="group" aria-label="添加内容与工具" onClick={event => {
-								if ((event.target as Element).closest("button:enabled")) setAddOpen(false);
+								title="附件、引用、技能与编排档位" onClick={() => setAddOpen(!addOpen)}><Plus size={19} /></button>
+							{addMenu === "tier" && <div className="pi-add-list pi-tier-list" role="group" aria-label="编排档位">
+								<button type="button" onClick={() => showTiers(false)}><ChevronLeft size={15} />编排档位</button>
+								{tierChoices.map(choice => (
+									<button type="button" key={choice.value} value={choice.value}
+										aria-pressed={choice.value === tier.value}
+										disabled={changing || !snapshot.active || snapshot.active.kind === "subagent"}
+										onClick={() => {
+											setAddOpen(false);
+											addRef.current?.querySelector("button")?.focus();
+											if (tier.value !== choice.value) setCodingTier(choice.value);
+										}}>
+										<span>{choice.label}<small>{choice.hint}</small></span>
+										{choice.value === tier.value && <Check size={15} aria-hidden />}
+									</button>
+								))}
+							</div>}
+							{addMenu === "add" && <div className="pi-add-list" role="group" aria-label="添加内容与工具" onClick={event => {
+								if ((event.target as Element).closest("button:enabled:not(.pi-tier-link)")) setAddOpen(false);
 							}}>
 								<button type="button" onClick={() => { addRef.current?.querySelector("button")?.focus(); fileInput.current?.click(); }}>
 									<Paperclip size={15} />添加附件</button>
@@ -1164,6 +1192,14 @@ export function LiveComposer({
 								{snapshot.commands.length > 0 && <button type="button" className="pi-skill-item" onClick={() => {
 									setSkillsFilter(""); setSkillsIndex(0); setSkillsOpen(true);
 								}}><Blocks size={15} />技能与命令</button>}
+								<button type="button" aria-label="编排档位" className="pi-tier-link"
+									disabled={changing || !snapshot.active || snapshot.active.kind === "subagent"}
+									onKeyDown={event => {
+										if (event.key === "ArrowRight") { event.preventDefault(); showTiers(true); }
+									}}
+									onClick={() => showTiers(true)}>
+									<Workflow size={15} />编排档位<span>{tier.label}</span><ChevronRight size={14} />
+								</button>
 							</div>}
 						</div>
 						<div className="pi-model-group" role="group" aria-label="模型与思考强度">
@@ -1225,21 +1261,6 @@ export function LiveComposer({
 								onChange={onUpdateSandbox}
 							/>
 						</div>
-						<SelectPopover
-							ariaLabel="编排档位"
-							className={snapshot.active?.codingTier && snapshot.active.codingTier !== "standard" ? "pi-tier custom" : "pi-tier"}
-							icon={<Workflow size={16} />}
-							pillClassName="ghost"
-							title={"执行模式 · " + (snapshot.active?.codingTier === "multi" ? "外部协作" : snapshot.active?.codingTier === "ultracode" ? "多路并行" : "标准")}
-							value={snapshot.active?.codingTier ?? "standard"}
-							disabled={changing || !snapshot.active || snapshot.active?.kind === "subagent"}
-							options={[
-								{ value: "standard", label: "标准", shortLabel: "标准", hint: "日常任务，按需委派" },
-								{ value: "ultracode", label: "多路并行", shortLabel: "多路并行", hint: "Ultracode · 并行处理并复核" },
-								{ value: "multi", label: "外部协作", shortLabel: "外部协作", hint: "Multi · 调用外部代码助手" },
-							]}
-							onChange={(val) => setCodingTier(val as CodingTier)}
-						/>
 					</div>
 					<div className="cc-dock-right">
 						{inlineUsage && telemetry}
@@ -1281,7 +1302,7 @@ export function LiveComposer({
 													role="option"
 													aria-selected={idx === activeSkill}
 													className={idx === activeSkill ? "active" : undefined}
-													onMouseEnter={() => setSkillsIndex(idx)}
+													onMouseMove={() => { if (idx !== activeSkill) setSkillsIndex(idx); }}
 													onClick={() => pickSkill(item.name)}
 													title={"/" + item.name + (item.description ? "\n" + item.description : "")}
 												>

@@ -1,4 +1,5 @@
 import { formatCompactDuration, formatCompactTokens } from "../delegation-format.ts";
+import type { ToolOutcome } from "./transcript-presentation.ts";
 import type { DesktopTask, ExternalTask, TaskProgress, TaskProgressActivity } from "../shared.ts";
 
 /** Tool names a child reports, shown the way Claude Code prints them: `Read(src/a.ts)`. */
@@ -101,13 +102,40 @@ function lastLine(text: string | undefined): string | undefined {
 	return line ? line.slice(0, 160) : undefined;
 }
 
-export type AgentRowState = "run" | "ok" | "err";
+export type AgentRowState = "run" | "ok" | "err" | "queued" | "waiting";
+
+/** The launch receipt can arrive before a background child has finished. */
+export function agentRowState({ task, taskProgress, outcome, waitingForApproval }: {
+	task?: Pick<DesktopTask | ExternalTask, "status">;
+	taskProgress?: Pick<TaskProgress, "waitingForApproval">;
+	outcome: ToolOutcome;
+	waitingForApproval?: boolean;
+}): AgentRowState {
+	if (task) {
+		if (task.status === "queued") return "queued";
+		if (task.status === "waiting_for_input") return "waiting";
+		if (task.status === "running") return taskProgress?.waitingForApproval ? "waiting" : "run";
+		return task.status === "completed" ? "ok" : "err";
+	}
+	if (outcome === "queued") return "queued";
+	if (outcome === "running") return waitingForApproval ? "waiting" : "run";
+	return outcome === "done" ? "ok" : "err";
+}
 
 /** Header text of a group of agents launched from one message: `3 个 Agent 运行中`, `3 个 Agent 完成`. */
 export function agentGroupTitle(states: AgentRowState[]): string {
 	const count = states.length;
 	const running = states.filter((state) => state === "run").length;
 	const failed = states.filter((state) => state === "err").length;
+	const queued = states.filter(state => state === "queued").length;
+	const waiting = states.filter(state => state === "waiting").length;
+	if (queued || waiting) {
+		const pending = [
+			waiting && `${waiting} 个待确认`, queued && `${queued} 个待执行`,
+			running && `${running} 个运行中`, failed && `${failed} 个失败`,
+		];
+		return `${count} 个 Agent · ${pending.filter(Boolean).join(" · ")}`;
+	}
 	if (running > 0) return `${count} 个 Agent 运行中${running < count ? `（${count - running} 个已结束）` : ""}`;
 	if (failed > 0) return `${count} 个 Agent 已结束 · ${failed} 个失败`;
 	return `${count} 个 Agent 完成`;

@@ -214,6 +214,24 @@
 .cl-transcript .cc-tool-verb.cc-tool-group-summary {
 	max-width: 100%;
 }
+.cl-transcript .cl-tool-group.waiting > .cc-tool-group-head {
+	width: fit-content;
+	max-width: 100%;
+}
+.cl-transcript .cl-tool-group.waiting .cc-tool-group-summary {
+	color: var(--cl-2);
+	font-weight: 500;
+}
+/* A pending tool call has no final answer time. Its running receipt remains
+   available by opening the execution record, including during search. */
+.cl-transcript .cl-tool-group.waiting:not(.is-open) ~ .cl-ai-meta[data-pending-receipt="only"],
+.cl-transcript .cl-tool-group.waiting:not(.is-open) ~ .cl-ai-meta[data-pending-receipt="with-copy"] .cc-turn-meta {
+	display: none;
+}
+.cl-transcript .cl-tool.done .cc-tool-icon[data-query] {
+	color: var(--cl-2);
+	background: var(--cl-soft);
+}
 .cl-transcript :is(.cc-step-metrics, .cc-step-duration, .cc-step-number) {
 	color: var(--cl-2);
 	font-size: 12px;

@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import { ArrowDownToLine, ChevronRight, Eye, Square } from "lucide-react";
 import type { DesktopTask, ExternalTask, Message, TaskProgress } from "../shared.ts";
+import type { ToolOutcome } from "./transcript-presentation.ts";
 import type { ToolProgress } from "./messages.ts";
 import { SmoothCollapse } from "./SmoothCollapse.tsx";
 import { ArchivedToolOutput } from "./ArchivedToolOutput.tsx";
 import { toolOutputReference } from "../tool-output-types.ts";
-import { agentGroupTitle, agentRowMetrics, agentRowStatusLine, isActiveTask, type AgentRowState } from "./agent-row.ts";
+import { agentGroupTitle, agentRowState, agentRowMetrics, agentRowStatusLine, isActiveTask, type AgentRowState } from "./agent-row.ts";
 
 export interface AgentCall {
 	id: string;
@@ -16,8 +17,7 @@ export interface AgentCall {
 	taskProgress?: TaskProgress;
 	/** The host is asking the user whether to allow this call. */
 	waitingForApproval?: boolean;
-	/** The call's message finished without a result, task or live progress (a cut-off turn). */
-	orphaned?: boolean;
+	outcome: ToolOutcome;
 }
 
 interface Handlers {
@@ -46,22 +46,13 @@ function resultText(result: AgentCall["result"]): string {
 	return result ? result.content.filter((block) => block.type === "text").map((block) => block.text).join("\n") : "";
 }
 
-type RowState = AgentRowState;
-
-function rowState(call: AgentCall): RowState {
-	if (call.task) {
-		if (isActiveTask(call.task)) return "run";
-		return call.task.status === "completed" ? "ok" : "err";
-	}
-	if (call.result) return call.result.isError ? "err" : "ok";
-	if (call.orphaned) return "err";
-	return call.progress?.status === "error" ? "err" : call.progress?.status === "done" ? "ok" : "run";
-}
+const groupPriority: AgentRowState[] = ["waiting", "run", "queued", "err"];
 
 /** Status line for a call whose child task is not (or no longer) in the task list. */
-function unmatchedStatus(call: AgentCall, state: RowState): string {
+function unmatchedStatus(call: AgentCall, state: AgentRowState): string {
 	const text = resultText(call.result).trim();
-	if (call.orphaned) return "未完成 · 本轮在子 Agent 启动前结束";
+	if (state === "queued") return "待执行";
+	if (call.outcome === "unknown") return "未完成 · 本轮在子 Agent 启动前结束";
 	if (state === "run") return call.progress?.output?.trim().split("\n").at(-1)?.slice(0, 160) || "启动中…";
 	if (state === "err") return `失败 · ${text.split("\n")[0].slice(0, 140) || "未能启动"}`;
 	if (text.startsWith("Async agent launched")) return "已在后台启动，完成后结果自动回传";
@@ -74,11 +65,12 @@ function AgentRow({ call, now, branch, handlers }: { call: AgentCall; now: numbe
 	const description = typeof args.description === "string" && args.description.trim() ? args.description.trim() : "子 Agent 任务";
 	const subagentType = typeof args.subagent_type === "string" && args.subagent_type !== "general-purpose" ? args.subagent_type : undefined;
 	const executor = call.task && "executor" in call.task ? call.task.executor : typeof args.executor === "string" ? args.executor : undefined;
-	const state = rowState(call);
+	const state = agentRowState(call);
 	const task = call.task;
 	const background = Boolean(task && "runInBackground" in task && task.runInBackground) || args.run_in_background === true;
-	const metrics = task && !call.waitingForApproval ? agentRowMetrics(task, call.taskProgress, now) : undefined;
-	const status = call.waitingForApproval && !task
+	const metrics = task && state !== "waiting" && state !== "queued" ? agentRowMetrics(task, call.taskProgress, now) : undefined;
+	const waitingForLaunch = state === "waiting" && !task;
+	const status = waitingForLaunch
 		? "等待你确认是否允许启动…"
 		: task ? agentRowStatusLine(task, call.taskProgress) : unmatchedStatus(call, state);
 	const archived = toolOutputReference(call.result?.details);
@@ -107,14 +99,14 @@ function AgentRow({ call, now, branch, handlers }: { call: AgentCall; now: numbe
 				<span className="cc-subagent-run-desc">{description}</span>
 				{tag && <span className="cc-subagent-run-tag">{tag}</span>}
 				{background && active && <span className="cc-subagent-run-tag bg">后台</span>}
-				{call.waitingForApproval && <span className="cc-tool-badge cc-tool-awaiting">待确认</span>}
+				{waitingForLaunch && <span className="cc-tool-badge cc-tool-awaiting">待确认</span>}
 				{metrics && <span className="cc-subagent-run-metrics">{metrics}</span>}
 				<ChevronRight size={13} className="cl-tool-chevron" />
 			</button>
 			<div className="cc-subagent-run-status">
 				<span className="cc-subagent-run-rail" aria-hidden="true">{branch === "mid" ? "│" : " "}</span>
 				<span className="cc-tree-arm" aria-hidden="true">⎿</span>
-				<span className={`cc-subagent-run-status-text ${state === "run" && !call.waitingForApproval ? "cc-shimmer-text" : ""} ${state}`}>{status}</span>
+				<span className={`cc-subagent-run-status-text ${state === "run" ? "cc-shimmer-text" : ""} ${state}`}>{status}</span>
 				{canBackground && handlers.onBackgroundTask && (
 					<button type="button" className="cc-inline-task-btn" title="转到后台运行 (Ctrl+B)" onClick={() => handlers.onBackgroundTask!(task!.id)}>
 						<ArrowDownToLine size={11} /> 后台
@@ -157,11 +149,11 @@ function AgentRow({ call, now, branch, handlers }: { call: AgentCall; now: numbe
  * render as one block with tree branches, the way Claude Code shows a parallel fan-out.
  */
 export function AgentRows({ calls, ...handlers }: { calls: AgentCall[] } & Handlers) {
-	const states = calls.map(rowState);
+	const states = calls.map(agentRowState);
 	const anyRunning = states.includes("run");
 	const now = useTick(anyRunning);
 	const grouped = calls.length > 1;
-	const state: RowState = anyRunning ? "run" : states.includes("err") ? "err" : "ok";
+	const state = groupPriority.find(candidate => states.includes(candidate)) ?? "ok";
 	// One wrapper for both shapes, so the first row keeps its state when a second call streams in.
 	return (
 		<div className={grouped ? `cc-subagent-run-group ${state}` : "cc-subagent-run-single"}>

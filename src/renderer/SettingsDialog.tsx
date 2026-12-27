@@ -1,3 +1,4 @@
+import { PERMISSION_LABEL, PERMISSION_SHORT_LABEL } from "./model-labels.ts";
 import { useExitGuard } from "./useExitGuard.ts";
 import { ModelBudgetEditor } from "./ModelBudgetEditor.tsx";
 import { parseBudgets } from "../model-budget.ts";
@@ -5,7 +6,7 @@ import { ChatGPTConnection } from "./ChatGPTConnection.tsx";
 import { CHATGPT_PROVIDER } from "../chatgpt-types.ts";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { editorErrorMessage as settingsErrorMessage } from "./useEditorGuard.ts";
-import { Bell, BookOpen, Bot, Globe, Network, Plug, Route, Search, ShieldCheck, SlidersHorizontal, Wrench } from "lucide-react";
+import { Bell, BookMarked, BookOpen, Bot, Globe, Network, Plug, Route, Search, ShieldCheck, Webhook, Wrench } from "lucide-react";
 import type {
 	ConnectionInput,
 	ConnectionMode,
@@ -34,6 +35,7 @@ import { MODEL_ROUTING_ROLES, type ModelRoutingRole } from "../agent-types.ts";
 import { reviewRoutes } from "../model-routing.ts";
 import { MultiProfileEditor } from "./MultiProfileEditor.tsx";
 import "./settings-dialog.css";
+import "./settings-preferences.css";
 
 const ROUTING_LABELS: Record<ModelRoutingRole, { title: string; hint: string }> = {
 	explore: { title: "Explore（检索）", hint: "只读找代码，适合便宜快速的模型" },
@@ -62,11 +64,11 @@ const searchFields: Record<Section, SearchField[]> = {
 	],
 	appearance: [
 		{ label: "外观", keywords: "theme light dark grail 主题 深色 暗色 夜间 黑色 浅色 亮色 跟随系统 圣杯" },
-		{ label: "默认权限", keywords: "只读" },
-		{ label: "输出风格", keywords: "output style" },
+		{ label: "默认权限", keywords: [...Object.values(PERMISSION_SHORT_LABEL), ...Object.values(PERMISSION_LABEL), "不询问", "dontAsk"].join(" ") },
+		{ label: "输出风格", keywords: "output style 自定义风格 output-styles" },
 		{ label: "打开文件的编辑器", keywords: "editor" },
-		{ label: "启用网络搜索 WebSearch", keywords: "web search 联网 DeepSeek Search API Key" },
-		{ label: "开启 macOS 命令沙箱", keywords: "sandbox seatbelt 禁止 Bash 命令访问网络" },
+		{ label: "启用网络搜索 WebSearch", keywords: "web search 联网工具 DeepSeek Search API Key" },
+		{ label: "开启 macOS 命令沙箱", keywords: "sandbox seatbelt 禁止 Bash 命令访问网络 内置文件保护" },
 	],
 	agents: [
 		{ label: "子 Agent 默认后台运行", keywords: "subagent 子agent" },
@@ -728,10 +730,12 @@ export function SettingsDialog({
 	const visibleNavItems = filterSections(navQuery);
 	const modifier = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent) ? "⌘" : "Ctrl + ";
 	const hubItems = [
-		{ id: "tools" as const, label: "工具开关与权限规则", keywords: "tools permissions allow deny 规则 工具", icon: Wrench },
+		{ id: "tools" as const, label: "工具开关", keywords: "tools 工具", icon: Wrench },
+		{ id: "permissions" as const, label: "权限规则", keywords: "permissions allow deny 规则 允许 拒绝", icon: ShieldCheck },
 		{ id: "mcp" as const, label: "MCP 服务器配置", keywords: "mcp server stdio http oauth", icon: Plug },
 		{ id: "agents" as const, label: "自定义子 Agent", keywords: "custom agents prompt role", icon: Bot },
-		{ id: "skills" as const, label: "Skills 与生命周期 Hooks", keywords: "skills hooks pretooluse slash", icon: SlidersHorizontal },
+		{ id: "skills" as const, label: "Skills 技能", keywords: "/skills slash", icon: BookMarked },
+		{ id: "hooks" as const, label: "生命周期 Hooks", keywords: "/hooks pretooluse posttooluse posttoolusefailure", icon: Webhook },
 		{ id: "memory" as const, label: "项目记忆与 AGENTS.md", keywords: "memory rules claude.md agents.md 记忆", icon: BookOpen },
 	];
 	const visibleHubItems = onOpenHub
@@ -1284,163 +1288,183 @@ export function SettingsDialog({
 					</div>
 				)}
 				{activeSection === "appearance" && (
-					<div className="cc-settings-card">
-						<div className="live-settings-intro">
-							<h3>权限策略与界面外观</h3>
-							<p className="subtle-note">设置默认权限、主题、输出风格、编辑器和命令沙箱。</p>
-						</div>
-						<div className="field-label">
-							默认权限
-							<SelectPopover
-								ariaLabel="默认权限"
-								field
-								direction="down"
-								value={permission}
-								disabled={pending || busy}
-								options={[
-									{ value: "ask", label: "手动确认：写文件和运行工具前询问" },
-									{ value: "acceptEdits", label: "接受编辑：项目内文件编辑自动允许，命令仍按规则询问" },
-									{ value: "plan", label: "计划模式：只读调研、子 Agent 与写入 .pi/plans/，批准后实施" },
-									{ value: "auto", label: "全部放行（危险）：除规则外不再询问，命令以本机权限运行" },
-									{ value: "dontAsk", label: "不询问（未放行即拒绝）：不弹审批，规则或安全默认未放行的操作直接拒绝" },
-									{ value: "read", label: "只读：仅允许读取与搜索" },
-								]}
-								onChange={(val) => setPermission(val as PermissionMode)}
-							/>
-							<small>为未单独设置权限的会话使用。输入框旁的权限选择只影响当前会话。</small>
-						</div>
-						<div className="field-label">
-							外观
-							<SelectPopover
-								ariaLabel="外观"
-								field
-								direction="down"
-								value={theme}
-								disabled={pending}
-								options={[
-									{ value: "light", label: "浅色（雾白 Mist）" },
-									{ value: "dark", label: "深色（石墨 Graphite）" },
-									{ value: "grail", label: "圣杯（二次元星夜）" },
-									{ value: "system", label: "跟随系统" },
-								]}
-								onChange={(val) => setTheme(val as Settings["theme"])}
-							/>
-						</div>
-						<div className="field-label">
-							输出风格
-							<SelectPopover
-								ariaLabel="输出风格"
-								field
-								direction="down"
-								value={outputStyle}
-								disabled={pending}
-								options={[
-									...(!outputStyles.some((style) => style.name === outputStyle)
-										? [{ value: outputStyle, label: outputStyle }]
-										: []),
-									...outputStyles.map((style) => ({
-										value: style.name,
-										label: `${style.name}${style.description ? `：${style.description}` : ""}${style.source === "user" ? "（用户）" : style.source === "project" ? "（项目）" : ""}`,
-									})),
-								]}
-								onChange={(val) => setOutputStyle(val)}
-							/>
-							<small>只作用于主会话，子 Agent 不受影响。自定义风格放在 ~/.claude/output-styles 或已信任项目的 .claude/output-styles（Markdown）。下一轮对话生效。</small>
-						</div>
-						<div className="field-label">
-							打开文件的编辑器
-							<SelectPopover
-								ariaLabel="打开文件的编辑器"
-								field
-								direction="down"
-								value={editor}
-								disabled={pending}
-								options={[
-									{ value: "vscode", label: "VS Code" },
-									{ value: "cursor", label: "Cursor" },
-									{ value: "system", label: "系统默认应用" },
-								]}
-								onChange={(val) => setEditor(val as EditorChoice)}
-							/>
-						</div>
-						<label className="live-setting-toggle">
-							<input
-								type="checkbox"
-								aria-label="启用网络搜索 WebSearch"
-								checked={webSearchEnabled}
-								disabled={pending || busy}
-								onChange={(event) => setWebSearchEnabled(event.target.checked)}
-							/>
-							<span>启用网络搜索（WebSearch：DeepSeek 模型自动使用免费内置搜索；其他模型走 DeepSeek Search API，约 $0.75 / 1000 次）</span>
-						</label>
-						{webSearchEnabled && (
-							<div className="live-setting-sub">
-								<label className="field-label">
-									DeepSeek Search API Key
-									<input
-										type="password"
-										aria-label="DeepSeek Search API Key"
-										autoComplete="off"
-										value={webSearchApiKey}
-										disabled={pending || busy}
-										placeholder={
-											clearWebSearchKey
-												? "保存后清除专用 Key"
-												: settings.webSearchApiKeyConfigured
-													? "已配置专用 Key（留空保持不变）"
-													: settings.configuredProviders.includes("deepseek")
-														? "留空将自动复用已配置的 DeepSeek 模型 Key"
-														: "填写 DeepSeek API Key（sk-...）"
-										}
-										onChange={(event) => {
-											setWebSearchApiKey(event.target.value);
-											if (clearWebSearchKey) setClearWebSearchKey(false);
-										}}
-									/>
-								</label>
-								{settings.webSearchApiKeyConfigured && (
-									<button
-										type="button"
-										className="cc-mini-btn"
-										disabled={pending || busy}
-										onClick={() => {
-											setWebSearchApiKey("");
-											setClearWebSearchKey(!clearWebSearchKey);
-										}}
-									>
-										{clearWebSearchKey ? "撤销清除" : "清除专用 Search Key"}
-									</button>
-								)}
+					<div className="cc-settings-card pi-preferences">
+						<section aria-label="权限与沙箱">
+							<div className="live-settings-intro">
+								<h3>权限与沙箱</h3>
+								{onOpenHub && <button type="button" className="pi-open-rules" data-settings-link
+									aria-haspopup="dialog" disabled={hasUnsavedSettings || pending}
+									title={hasUnsavedSettings ? "请先保存当前更改再打开权限规则" : "管理工具、路径和命令的权限规则"}
+									onClick={() => onOpenHub("permissions")}>
+									<ShieldCheck size={15} aria-hidden />管理权限规则
+								</button>}
 							</div>
-						)}
-						<label className="live-setting-toggle">
-							<input
-								type="checkbox"
-								aria-label="开启 macOS 命令沙箱"
-								checked={sandbox}
-								disabled={pending || busy || (!sandbox && sandboxInfo?.supported === false)}
-								onChange={(event) => setSandbox(event.target.checked)}
-							/>
-							<span>macOS Seatbelt 命令沙箱与内置文件保护</span>
-						</label>
-						{sandbox && (
-							<div className="live-setting-sub">
-								<label className="live-setting-toggle">
-									<input
-										type="checkbox"
-										aria-label="禁止 Bash 命令访问网络"
-										checked={sandboxOffline}
-										disabled={pending || busy}
-										onChange={(event) => setSandboxOffline(event.target.checked)}
-									/>
-									<span>禁止 Bash 命令访问网络</span>
-								</label>
-								<small>适用于模型的 Bash 和单次命令。交互终端、MCP、Hooks 和模型连接使用各自的权限。</small>
+							<div className="field-label">
+								默认权限
+								<SelectPopover
+									ariaLabel="默认权限"
+									field
+									direction="down"
+									value={permission}
+									disabled={pending || busy}
+									options={[
+										{ value: "ask", label: "手动确认：写文件和运行工具前询问" },
+										{ value: "acceptEdits", label: "接受编辑：项目内文件编辑自动允许，命令仍按规则询问" },
+										{ value: "plan", label: "计划模式：只读调研、子 Agent 与写入 .pi/plans/，批准后实施" },
+										{ value: "auto", label: "全部放行（危险）：除规则外不再询问，命令以本机权限运行" },
+										{ value: "dontAsk", label: `${PERMISSION_SHORT_LABEL.dontAsk}：未被规则或安全默认值放行的操作直接拒绝，不弹出审批` },
+										{ value: "read", label: "只读：仅允许读取与搜索" },
+									]}
+									onChange={(val) => setPermission(val as PermissionMode)}
+								/>
+								<small>适用于未单独设置权限的会话。输入框旁的选择仅影响当前会话。</small>
 							</div>
-						)}
-						{sandboxInfo && !sandboxInfo.supported && (
-							<p className="subtle-note">当前运行环境不支持嵌套 Seatbelt 沙箱：{sandboxInfo.reason}</p>
-						)}
+							<label className="live-setting-toggle">
+								<input
+									type="checkbox"
+									aria-label="开启 macOS 命令沙箱"
+									checked={sandbox}
+									disabled={pending || busy || (!sandbox && sandboxInfo?.supported === false)}
+									onChange={(event) => setSandbox(event.target.checked)}
+								/>
+								<span>macOS Seatbelt 命令沙箱与内置文件保护</span>
+							</label>
+							{sandbox && (
+								<div className="live-setting-sub">
+									<label className="live-setting-toggle">
+										<input
+											type="checkbox"
+											aria-label="禁止 Bash 命令访问网络"
+											checked={sandboxOffline}
+											disabled={pending || busy}
+											onChange={(event) => setSandboxOffline(event.target.checked)}
+										/>
+										<span>禁止 Bash 命令访问网络</span>
+									</label>
+									<small>仅限制模型的 Bash 和单次命令。交互终端、MCP、Hooks 和模型连接使用各自的权限。</small>
+								</div>
+							)}
+							{sandboxInfo && !sandboxInfo.supported && (
+								<p className="subtle-note">当前运行环境不支持嵌套 Seatbelt 沙箱：{sandboxInfo.reason}</p>
+							)}
+						</section>
+						<section aria-label="界面与编辑器">
+							<div className="live-settings-intro"><h3>界面与编辑器</h3></div>
+							<div className="cc-settings-grid-2">
+								<div className="field-label">
+									外观
+									<SelectPopover
+										ariaLabel="外观"
+										field
+										direction="down"
+										value={theme}
+										disabled={pending}
+										options={[
+											{ value: "light", label: "浅色（雾白 Mist）" },
+											{ value: "dark", label: "深色（石墨 Graphite）" },
+											{ value: "grail", label: "圣杯（二次元星夜）" },
+											{ value: "system", label: "跟随系统" },
+										]}
+										onChange={(val) => setTheme(val as Settings["theme"])}
+									/>
+								</div>
+								<div className="field-label">
+									打开文件的编辑器
+									<SelectPopover
+										ariaLabel="打开文件的编辑器"
+										field
+										direction="down"
+										value={editor}
+										disabled={pending}
+										options={[
+											{ value: "vscode", label: "VS Code" },
+											{ value: "cursor", label: "Cursor" },
+											{ value: "system", label: "系统默认应用" },
+										]}
+										onChange={(val) => setEditor(val as EditorChoice)}
+									/>
+								</div>
+							</div>
+							<div className="field-label">
+								输出风格
+								<SelectPopover
+									ariaLabel="输出风格"
+									field
+									direction="down"
+									value={outputStyle}
+									disabled={pending}
+									options={[
+										...(!outputStyles.some((style) => style.name === outputStyle)
+											? [{ value: outputStyle, label: outputStyle }]
+											: []),
+										...outputStyles.map((style) => ({
+											value: style.name,
+											label: `${style.name}${style.description ? `：${style.description}` : ""}${style.source === "user" ? "（用户）" : style.source === "project" ? "（项目）" : ""}`,
+										})),
+									]}
+									onChange={(val) => setOutputStyle(val)}
+								/>
+								<small>下一轮主会话生效，不影响子 Agent。</small>
+								<details>
+									<summary>如何添加自定义风格</summary>
+									<small>将 Markdown 文件放入 <code>~/.claude/output-styles</code> 或已信任项目的 <code>.claude/output-styles</code> 目录。</small>
+								</details>
+							</div>
+						</section>
+						<section aria-label="联网工具">
+							<div className="live-settings-intro"><h3>联网工具</h3></div>
+							<label className="live-setting-toggle">
+								<input
+									type="checkbox"
+									aria-label="启用网络搜索 WebSearch"
+									checked={webSearchEnabled}
+									disabled={pending || busy}
+									onChange={(event) => setWebSearchEnabled(event.target.checked)}
+								/>
+								<span>启用网络搜索（WebSearch）</span>
+							</label>
+							<small className="pi-search-pricing">DeepSeek 模型使用免费内置搜索。其他模型调用 DeepSeek Search API，约 $0.75 / 1000 次。</small>
+							{webSearchEnabled && (
+								<div className="live-setting-sub">
+									<label className="field-label">
+										DeepSeek Search API Key
+										<input
+											type="password"
+											aria-label="DeepSeek Search API Key"
+											autoComplete="off"
+											value={webSearchApiKey}
+											disabled={pending || busy}
+											placeholder={
+												clearWebSearchKey
+													? "保存后清除专用 Key"
+													: settings.webSearchApiKeyConfigured
+														? "已配置专用 Key（留空保持不变）"
+														: settings.configuredProviders.includes("deepseek")
+															? "留空将自动复用已配置的 DeepSeek 模型 Key"
+															: "填写 DeepSeek API Key（sk-...）"
+											}
+											onChange={(event) => {
+												setWebSearchApiKey(event.target.value);
+												if (clearWebSearchKey) setClearWebSearchKey(false);
+											}}
+										/>
+									</label>
+									{settings.webSearchApiKeyConfigured && (
+										<button
+											type="button"
+											className="cc-mini-btn"
+											disabled={pending || busy}
+											onClick={() => {
+												setWebSearchApiKey("");
+												setClearWebSearchKey(!clearWebSearchKey);
+											}}
+										>
+											{clearWebSearchKey ? "撤销清除" : "清除专用 Search Key"}
+										</button>
+									)}
+								</div>
+							)}
+						</section>
 					</div>
 				)}
 				{activeSection === "budget" && (

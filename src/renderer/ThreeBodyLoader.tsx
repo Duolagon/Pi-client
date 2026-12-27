@@ -5,7 +5,14 @@ import "./three-body-loader.js";
 function followTheme(loader: HTMLElement | null) {
 	if (!loader) return;
 	const root = document.documentElement;
-	const sync = () => loader.setAttribute("palette", root.dataset.theme === "light" ? "ink" : "chalk");
+	const sync = () => {
+		const theme = getComputedStyle(root);
+		const palette = ["--cl-clay", "--cl-text", "--cl-3"].map(token => theme.getPropertyValue(token).trim());
+		// The canvas appends alpha bytes to the trail colors. Fall back safely
+		// if an optional theme uses functional colors or isn't loaded yet.
+		loader.setAttribute("palette", palette.every(color => /^#[a-f0-9]{6}$/i.test(color))
+			? palette.join(",") : root.dataset.theme === "light" ? "ink" : "chalk");
+	};
 	sync();
 	const observer = new MutationObserver(sync);
 	observer.observe(root, { attributes: true, attributeFilter: ["data-theme"] });

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { mkdir, stat } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { DesktopService } from "./backend.ts";
+import { createGrailStateReader } from "./grail-workspace.ts";
 import { installWorkspaceHandlers } from "./workspace-ipc.ts";
 import { installSessionHandlers } from "./session-ipc.ts";
 import { installControlHandlers } from "./control-ipc.ts";
@@ -102,7 +103,8 @@ function watchGrailWorkspace(project: string | undefined) {
 			timer = setTimeout(() => {
 				if (grailWorkspaceWatch?.close !== close || !window || window.webContents.isDestroyed()) return;
 				const conversationId = grailWatchConversationId;
-				if (conversationId && service.grailWatchProject(conversationId) === project)
+				const active = service.grailWatchTarget();
+				if (active && active.conversationId === conversationId && active.project === project)
 					window.webContents.send("pi:grail:event", { type: "grail_workspace_changed", conversationId });
 			}, 650);
 		});
@@ -663,16 +665,12 @@ function installHandlers() {
 	});
 	handle("pi:grail:start", (id) => service.startGrail(string(id, "会话 ID", 200)));
 	handle("pi:grail:cancel", (id) => service.cancelGrail(string(id, "会话 ID", 200)));
-	handle("pi:grail:state", async (id) => {
-		const conversationId = string(id, "会话 ID", 200);
-		const state = await service.grailState(conversationId);
-		const project = service.grailWatchProject(conversationId);
-		if (project && window) {
-			grailWatchConversationId = conversationId;
-			watchGrailWorkspace(state.readiness === "ready" || state.readiness === "clean" || state.readiness === "needs-trust" ? project : undefined);
-		}
-		return state;
+	const readGrailState = createGrailStateReader(service, target => {
+		if (!window) return;
+		grailWatchConversationId = target?.conversationId;
+		watchGrailWorkspace(target?.project);
 	});
+	handle("pi:grail:state", (id) => readGrailState(string(id, "会话 ID", 200)));
 	handle("pi:grail:seal", (id) => service.sealGrailWish(string(id, "会话 ID", 200)));
 	handle("pi:werewolf:state", (id) => service.werewolfState(string(id, "会话 ID", 200)));
 	handle("pi:werewolf:configure", (id, options) => service.configureWerewolf(string(id, "会话 ID", 200), object(options)));

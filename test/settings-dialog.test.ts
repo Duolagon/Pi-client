@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { build } from "esbuild";
+import { PERMISSION_LABEL, PERMISSION_SHORT_LABEL } from "../src/renderer/model-labels.ts";
 
 // Run the actual TSX helpers under node:test. No DOM, Electron process or files on disk.
 const compiled = await build({
@@ -16,6 +17,12 @@ const compiled = await build({
 const { parseHeaderLines, searchField } = await import(
 	"data:text/javascript;base64," + Buffer.from(compiled.outputFiles[0].contents).toString("base64")
 );
+
+test("every composer permission label and legacy alias resolves to the default permission control", () => {
+	for (const term of [...Object.values(PERMISSION_LABEL), ...Object.values(PERMISSION_SHORT_LABEL), "不询问", "未放行即拒绝", "dontAsk"]) {
+		assert.equal(searchField("appearance", term.toLowerCase())?.label, "默认权限", term);
+	}
+});
 
 test("settings shortcuts target the control rather than just matching a section", () => {
 	assert.equal(searchField("connection", "密钥").label, "API Key");

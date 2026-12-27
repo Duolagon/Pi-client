@@ -4,11 +4,11 @@ import { test } from "node:test";
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
 import { wrapDesktopWorkspaceContext } from "../src/file-references.ts";
 import {
-	isExecutionStep, outputLimitNotice, presentGoals, promptText, stepDuration, summarizeSteps, summarizeTurn, toolOutcome,
+	backgroundRead, isExecutionStep, outputLimitNotice, presentGoals, promptText, stepDuration, summarizeSteps, summarizeTurn, toolOutcome,
 	type ExecutionStep,
 } from "../src/renderer/transcript-presentation.ts";
 
-test("the active step follows execution order, prioritizes approvals and never claims queued work has run", () => {
+test("inline approval leaves a quiet record, keeping concurrent steps and failures discoverable", () => {
 	const pending: ExecutionStep = { name: "read", outcome: "running" };
 	assert.equal(summarizeSteps([pending]).summary, "准备读取文件");
 	const steps: ExecutionStep[] = [
@@ -20,14 +20,90 @@ test("the active step follows execution order, prioritizes approvals and never c
 		running: true, failed: false, incomplete: false, summary: "正在写入文件", metrics: "第 1 步",
 	});
 	steps[1].waiting = true;
-	assert.equal(summarizeSteps(steps).summary, "待确认运行命令");
-	assert.equal(summarizeSteps(steps).metrics, "第 2 步");
+	assert.deepEqual(summarizeSteps(steps), {
+		waiting: true, running: false, failed: false, incomplete: false, summary: "执行记录", metrics: "3 步",
+	});
+	assert.equal(summarizeSteps([...steps, { name: "edit", outcome: "error" }]).failed, true);
+	assert.equal(summarizeSteps([...steps, { name: "read", outcome: "unknown" }]).incomplete, true);
 	steps[1].outcome = "error";
 	assert.equal(summarizeSteps(steps).failed, true);
 	assert.equal(summarizeSteps(steps).summary, "正在写入文件");
 	assert.equal(isExecutionStep("Agent"), false);
 	assert.equal(isExecutionStep("WorkflowRun"), false);
 	assert.equal(isExecutionStep("constructor"), false);
+});
+
+test("BashOutput lookups use the receipt, distinguish shell and lookup failures and never preview JSON", () => {
+	const read = (status: string, exit_code: unknown, isError = false) => backgroundRead({
+		details: { status, exit_code, shell_id: "job", stdout: "PRIVATE_OUTPUT" }, isError, content: [],
+	}, "job");
+	assert.equal(isExecutionStep("BashOutput"), true);
+	assert.deepEqual(read("completed", 0), { shellId: "job", outcome: "done", label: "已完成" });
+	assert.equal(read("completed", 3).outcome, "error");
+	assert.equal(read("completed", null).outcome, "unknown");
+	assert.equal(read("completed", "0").outcome, "unknown");
+	assert.equal(read("completed", 0, true).label, "查询失败");
+	assert.equal(read("failed", null).outcome, "error");
+	assert.equal(read("killed", 9).label, "已停止");
+	assert.equal(read("killed", 9).outcome, "unknown");
+	assert.equal(read("running", 2).outcome, "unknown");
+	assert.equal(read("unrecognized", 0).outcome, "unknown");
+	const step = (background: ReturnType<typeof read>): ExecutionStep => ({ name: "BashOutput", outcome: background.outcome, background });
+	const polls = Array.from({ length: 20 }, () => step(read("running", null)));
+	assert.equal(summarizeSteps(polls).summary, "查询后台命令 20 次");
+	assert.equal(summarizeSteps(polls).backgroundLabel, "查询时仍在运行");
+	assert.equal(summarizeSteps(polls).metrics, "");
+	assert.equal(summarizeSteps(polls).running, false);
+	polls.push(step(read("failed", 7)));
+	assert.equal(summarizeSteps(polls).summary, "查询后台命令 21 次");
+	assert.equal(summarizeSteps(polls).backgroundLabel, "失败 · 退出码 7");
+	assert.equal(summarizeSteps(polls).failed, true);
+	polls.push(step({ ...read("completed", 0), shellId: "different" }));
+	assert.equal(summarizeSteps(polls).summary, "查询后台命令 22 次");
+	assert.equal(summarizeSteps(polls).backgroundLabel, undefined);
+	assert.equal(summarizeSteps(polls).failed, true);
+	assert.equal(summarizeSteps([step(read("killed", null))]).incomplete, true);
+});
+
+test("mixed groups show the last observation per shell without claiming live status or masking failures", () => {
+	const read: ExecutionStep = { name: "read", outcome: "done" };
+	const poll = (shell_id: string, status: string, timestamp: number): ExecutionStep => {
+		const background = backgroundRead({
+			details: { shell_id, status, exit_code: status === "completed" ? 0 : null }, content: [], isError: false,
+		}, shell_id);
+		return { name: "BashOutput", outcome: background.outcome, background, result: { timestamp } };
+	};
+	const running = poll("a", "running", 1);
+	const done = poll("a", "completed", 2);
+	const second = poll("b", "completed", 3);
+	const mixed = summarizeSteps([read, running]);
+	assert.equal(mixed.backgroundLabel, "查询时仍在运行");
+	assert.equal(mixed.running, false);
+	assert.equal(mixed.metrics, "2 步");
+	assert.equal(summarizeSteps([read, done]).backgroundLabel, "已完成");
+	assert.equal(summarizeSteps([running, read, done]).backgroundLabel, "已完成");
+	assert.equal(summarizeSteps([done, read, running]).backgroundLabel, "已完成");
+	assert.equal(summarizeSteps([running, read, second]).backgroundLabel, "查询时 1 条仍在运行");
+	assert.equal(summarizeSteps([running, second, read, done]).backgroundLabel, "后台命令均已完成");
+	assert.equal(summarizeSteps([read, poll("a", "failed", 3)]).backgroundLabel, "失败");
+	for (const issue of [
+		poll("a", "failed", 1), poll("a", "unknown", 1),
+		{ ...read, outcome: "error" as const }, { ...read, outcome: "unknown" as const },
+	]) {
+		const group = summarizeSteps([issue, read, done]);
+		assert.equal(group.backgroundLabel, undefined);
+		assert.ok(group.failed || group.incomplete);
+	}
+});
+
+test("legacy shell receipts can recover from JSON without trusting partial or unrelated output", () => {
+	const json = JSON.stringify({ shell_id: "job", status: "failed", exit_code: 1, stderr: "PRIVATE_DETAILS" });
+	const legacy = (text: string, id = "job") => backgroundRead({ content: [{ type: "text", text }], isError: false }, id);
+	assert.deepEqual(legacy(json), { shellId: "job", outcome: "error", label: "失败 · 退出码 1" });
+	assert.equal(legacy(json, "other").outcome, "unknown");
+	assert.equal(legacy(json.slice(0, -1)).outcome, "unknown");
+	assert.equal(legacy("null").outcome, "unknown");
+	assert.equal(legacy('{"exit_code":0,"status":"completed"}').outcome, "unknown");
 });
 
 test("tool-group time covers parallel calls and gaps without counting overlapping work twice", () => {
