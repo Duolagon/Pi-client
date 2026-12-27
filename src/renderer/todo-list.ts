@@ -147,6 +147,27 @@ export function hideChecklist(storage: Pick<Storage, "setItem">, conversationId:
 	storage.setItem(hiddenKey(conversationId), signature);
 }
 
+/** One subscription feeds both the pinned list and drawer. Drop stale responses
+ * even if an event, an unmount or a conversation switch overtakes a read. */
+export function watchTodoBoard(api: Pick<DesktopTodosAPI, "list" | "onEvent">, id: string,
+	apply: (items: TodoRecord[]) => void, failed: () => void) {
+	let version = 0;
+	const load = () => {
+		const request = ++version;
+		void api.list(id).then(items => {
+			if (request === version) apply(items);
+		}, () => {
+			if (request === version) failed();
+		});
+	};
+	const unsubscribe = api.onEvent?.(load);
+	load();
+	return () => {
+		version++;
+		unsubscribe?.();
+	};
+}
+
 export async function completeSharedChecklist(api: Pick<DesktopTodosAPI, "update">, conversationId: string, board: readonly TodoRecord[]) {
 	const open = board.filter(item => item.status !== "completed" && item.status !== "deleted");
 	const results = await Promise.allSettled(open.map(item => api.update(conversationId, { id: item.id, status: "completed" })));
@@ -154,25 +175,49 @@ export async function completeSharedChecklist(api: Pick<DesktopTodosAPI, "update
 	if (failed) throw failed.reason;
 }
 
-function sharedItem(item: TodoRecord, turnStart: number): TodoItem {
-	const suffix = (item.owner ? ` (@${item.owner})` : "") + (item.blockedBy.length ? ` [阻塞于 #${item.blockedBy.join(", #")}]` : "");
-	// Older boards lack an explicit confirmation. Never infer activity from
-	// updatedAt, which can be changed by ownership or description edits.
-	const confirmedAt = item.lastInProgressAt ?? item.startedAt;
-	const paused = item.status === "in_progress" && (confirmedAt ?? 0) < turnStart;
-	let startedAt = item.startedAt;
-	if (startedAt && startedAt < turnStart) {
-		if (item.status === "in_progress") startedAt = paused ? undefined : confirmedAt;
-		if (item.completedAt && item.completedAt >= turnStart) startedAt = undefined;
+/** Keep the full board available to the drawer, but only expose measured times.
+ * A later turn must not turn an old gap into a completed duration. */
+export function sharedTodoRows(messages: readonly Message[], shared: readonly TodoRecord[], streamingIndex: number | null) {
+	if (!shared.length) return [];
+	const boundaries = messages.filter((msg, index) => msg.role === "user" ||
+		(msg.role === "assistant" && index !== streamingIndex && msg.stopReason !== "toolUse"));
+	const turnStart = boundaries.at(-1)?.timestamp ?? 0;
+	const ordered = boundaries.every((msg, index) => Number.isFinite(msg.timestamp) && msg.timestamp > 0 &&
+		(index === 0 || msg.timestamp >= boundaries[index - 1].timestamp));
+	function measured(start: number, end: number) {
+		if (!ordered || end < start) return false;
+		// Locate the turn containing the completion, not the latest turn.
+		// Missing history or an intervening final answer makes the interval unknown.
+		let low = 0, high = boundaries.length;
+		while (low < high) {
+			const mid = (low + high) >>> 1;
+			if (boundaries[mid].timestamp <= end) low = mid + 1;
+			else high = mid;
+		}
+		const boundary = boundaries[low - 1];
+		return boundary?.role === "user" && boundary.timestamp <= start;
 	}
+	return shared.filter(item => item.status !== "deleted").map(item => {
+		// Ownership and description changes update updatedAt but cannot resume a task.
+		const confirmedAt = item.lastInProgressAt ?? item.startedAt;
+		const paused = item.status === "in_progress" && (!ordered || boundaries.at(-1)?.role === "assistant" || (confirmedAt ?? 0) < turnStart);
+		let startedAt = item.startedAt;
+		if (item.status === "in_progress" && startedAt && startedAt < turnStart) startedAt = paused ? undefined : confirmedAt;
+		if (item.status === "completed" && (!startedAt || !item.completedAt || !measured(startedAt, item.completedAt))) startedAt = undefined;
+		return { ...item, startedAt, paused };
+	});
+}
+
+function sharedItem(item: TodoRecord & { paused: boolean }): TodoItem {
+	const suffix = (item.owner ? ` (@${item.owner})` : "") + (item.blockedBy.length ? ` [阻塞于 #${item.blockedBy.join(", #")}]` : "");
 	return {
 		id: item.id,
 		content: item.subject + suffix,
 		...(item.activeForm ? { activeForm: item.activeForm + suffix } : {}),
 		status: item.status === "deleted" ? "pending" : item.status,
 		estimatedSeconds: item.estimatedSeconds,
-		startedAt,
-		paused,
+		startedAt: item.startedAt,
+		paused: item.paused,
 		completedAt: item.completedAt,
 	};
 }
@@ -183,8 +228,7 @@ export function pinnedChecklist(
 ) {
 	const latestSharedTs = shared.reduce((max, item) => Math.max(max, item.updatedAt || item.createdAt || 0), 0);
 	const useShared = shared.length > 0 && latestSharedTs >= (latest?.timestamp ?? 0);
-	const turnStart = useShared ? messages.findLast(msg => msg.role === "user")?.timestamp ?? 0 : 0;
-	const items = useShared ? shared.filter(item => item.status !== "deleted").map(item => sharedItem(item, turnStart)) : latest?.todos ?? [];
+	const items = useShared ? sharedTodoRows(messages, shared, streamingIndex).map(sharedItem) : latest?.todos ?? [];
 	const lastUpdateTs = useShared ? latestSharedTs : latest?.timestamp ?? 0;
 	const sig = useShared ? `shared:${latestSharedTs}` : latest?.signature ?? "";
 	let userTurnsAfter = 0;

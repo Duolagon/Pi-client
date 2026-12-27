@@ -481,7 +481,7 @@ export default function permissions(pi: ExtensionAPI) {
 			description:
 				"Manage a structured task checklist for multi-step work so the user can track progress. " +
 				"The user sees only the latest call, so call it again every time a step finishes or starts: " +
-				"mark finished items completed right away (do not batch them), keep exactly one item in_progress, " +
+				"mark finished items completed right away (do not batch them), keep at most one item in_progress, " +
 				"and rewrite the list when the plan changes. Give each item content in imperative form (\"Run the tests\") and activeForm in present-continuous form (\"Running the tests\"); the in_progress item shows its activeForm. " +
 				"Include estimatedSeconds when a step may take noticeable time so the user sees an ETA. Always pass the whole list.",
 			promptSnippet: "Track multi-step task progress with a structured checklist",
@@ -523,7 +523,7 @@ export default function permissions(pi: ExtensionAPI) {
 			executionMode: "sequential",
 			async execute(_toolCallId, input) {
 				const todos = parseTodoWrite(input);
-				if (!todos) throw new Error("任务清单格式无效。请使用唯一的任务 ID，检查各项内容和状态后重试。");
+				if (!todos) throw new Error("任务清单格式无效。请使用唯一的任务 ID，最多将一项设为 in_progress，检查各项内容和状态后重试。");
 				activeTodoWriteItems = todos;
 				checklist = "simple";
 				callsSinceTodoUpdate = 0;
@@ -534,7 +534,7 @@ export default function permissions(pi: ExtensionAPI) {
 							text: JSON.stringify({
 								todos,
 								message:
-									"Todos have been modified successfully. Ensure that you continue to use the todo list to track your progress: call TodoWrite immediately whenever a step finishes or starts, and keep exactly one item in_progress.",
+									"Todos have been modified successfully. Ensure that you continue to use the todo list to track your progress: call TodoWrite immediately whenever a step finishes or starts, and keep at most one item in_progress.",
 							}),
 						},
 					],

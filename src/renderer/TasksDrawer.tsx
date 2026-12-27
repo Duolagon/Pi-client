@@ -1,7 +1,7 @@
 import { useExitGuard } from "./useExitGuard.ts";
 import { cancellationTargets, isActiveTask as isActive, taskDescendants } from "../task-scope.ts";
 import { ExternalEffortSelect } from "./ExternalEffortSelect.tsx";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ArrowDownToLine, Check, Circle, Clock, Cloud, Eye, GitBranch, GitMerge, ListTodo, LoaderCircle, Play, Send, Square, Trash2, Users, Workflow } from "lucide-react";
 import { Modal } from "../prototype/ui.tsx";
 import "./utility-panel.css";
@@ -20,10 +20,11 @@ import { RemoteJobsPanel } from "./RemoteJobsPanel.tsx";
 import type { RemoteJobRecord } from "../remote-job-types.ts";
 import { useTaskTranscript } from "./useTaskTranscript.ts";
 import { formatCompactDuration, formatCompactTokens, formatTaskProgressSummary } from "../delegation-format.ts";
+import { sharedTodoRows } from "./todo-list.ts";
 import { taskStopLabel } from "./subagent-panel-state.ts";
 import { computeChecklistEta, computeMonitorTiming, computeTodoTiming } from "../task-eta.ts";
 import { truncateText } from "../delegation-limits.ts";
-import type { Conversation, CronJobRecord, DesktopTask, ExternalExecutor, ExternalProvider, ExternalTask, MonitorRecord, TaskProgress, TeamRecord, TodoRecord, WorkflowRecord, WorktreeInfo } from "../shared.ts";
+import type { Conversation, CronJobRecord, DesktopTask, ExternalExecutor, ExternalProvider, ExternalTask, Message, MonitorRecord, TaskProgress, TeamRecord, TodoRecord, WorkflowRecord, WorktreeInfo } from "../shared.ts";
 
 const tabCount = (count: number) => count > 0 ? " (" + count + ")" : "";
 
@@ -74,7 +75,10 @@ export interface TaskLaunchDraft {
 }
 
 export function TasksDrawer({
+	board,
 	drafts,
+	messages,
+	streamingIndex,
 	running,
 	conversations,
 	project,
@@ -89,7 +93,10 @@ export function TasksDrawer({
 	onInsertExample,
 	fail,
 }: {
+	board: readonly TodoRecord[];
 	drafts: Map<string, TaskLaunchDraft>;
+	messages: readonly Message[];
+	streamingIndex: number | null;
 	running: boolean;
 	conversations: Conversation[];
 	project?: string;
@@ -121,7 +128,8 @@ export function TasksDrawer({
 	const [tasks, setTasks] = useState<DesktopTask[]>([]);
 	const [externalTasks, setExternalTasks] = useState<ExternalTask[]>([]);
 	const [monitors, setMonitors] = useState<MonitorRecord[]>([]);
-	const [todos, setTodos] = useState<TodoRecord[]>([]);
+	const todos = useMemo(() => sharedTodoRows(messages, board, streamingIndex), [messages, board, streamingIndex]);
+	const timingActive = running && todos.some(item => item.status === "in_progress" && !item.paused);
 	const [cronJobs, setCronJobs] = useState<CronJobRecord[]>([]);
 	const [workflows, setWorkflows] = useState<WorkflowRecord[]>([]);
 	const [team, setTeam] = useState<TeamRecord | null>(null);
@@ -132,7 +140,7 @@ export function TasksDrawer({
 	const [clockNow, setClockNow] = useState(() => Date.now());
 	const hasActiveItems =
 		monitors.some((m) => m.status === "running") ||
-		(running && todos.some((t) => t.status === "in_progress")) ||
+		timingActive ||
 		tasks.some((t) => t.status === "running" || t.status === "queued" || t.status === "waiting_for_input") ||
 		externalTasks.some((t) => t.status === "running" || t.status === "queued" || t.status === "waiting_for_input");
 	useEffect(() => {
@@ -185,11 +193,10 @@ export function TasksDrawer({
 
 	const refresh = async () => {
 		try {
-			const [taskList, extList, wtList, todoList, monList, cronList, wfList, teamData] = await Promise.all([
+			const [taskList, extList, wtList, monList, cronList, wfList, teamData] = await Promise.all([
 				window.pi.tasks.list(),
 				window.pi.externalAgents.list(),
 				window.pi.worktrees.list(project),
-				conversationId && window.pi.todos?.list ? window.pi.todos.list(conversationId) : Promise.resolve([]),
 				window.pi.monitors?.list ? window.pi.monitors.list() : Promise.resolve([]),
 				window.pi.cron?.list ? window.pi.cron.list(conversationId) : Promise.resolve([]),
 				window.pi.workflow?.list ? window.pi.workflow.list(conversationId) : Promise.resolve([]),
@@ -200,7 +207,6 @@ export function TasksDrawer({
 			setTasks(sortedTasks);
 			setExternalTasks(sortedExt);
 			setWorktrees(wtList);
-			setTodos(todoList);
 			setMonitors(monList);
 			setCronJobs(cronList);
 			setWorkflows(wfList);
@@ -251,11 +257,6 @@ export function TasksDrawer({
 				setExtDetail((prev) => prev?.id === updated.id && updated.eventSequence >= prev.eventSequence ? updated : prev);
 			}
 		});
-		const unsubTodos = window.pi.todos?.onEvent?.(() => {
-			if (conversationId && window.pi.todos?.list) {
-				void window.pi.todos.list(conversationId).then(setTodos).catch(() => {});
-			}
-		});
 		const unsubMonitors = window.pi.monitors?.onEvent?.(() => {
 			if (window.pi.monitors?.list) {
 				void window.pi.monitors.list().then(setMonitors).catch(() => {});
@@ -279,7 +280,6 @@ export function TasksDrawer({
 		return () => {
 			unsubTasks();
 			unsubExternal();
-			unsubTodos?.();
 			unsubMonitors?.();
 			unsubCron?.();
 			unsubWorkflows?.();
@@ -826,7 +826,7 @@ export function TasksDrawer({
 				)}
 
 				{tab === "todos" && (() => {
-					const drawerEta = todos.length > 0 ? computeChecklistEta(todos, clockNow, running) : undefined;
+					const drawerEta = todos.length > 0 ? computeChecklistEta(todos, clockNow, timingActive) : undefined;
 					return (
 					<div className="cc-controls-body">
 						{drawerEta?.summaryLabel && (
@@ -837,7 +837,8 @@ export function TasksDrawer({
 						)}
 						<div className="cc-list-scroll">
 							{todos.map((item) => {
-								const timing = computeTodoTiming(item, clockNow, running);
+								const timing = computeTodoTiming(item, clockNow, timingActive);
+								const live = timingActive && !item.paused;
 								return (
 								<div key={item.id} className="cc-tool-ctrl-row">
 									<div className="cc-tool-ctrl-info">
@@ -845,13 +846,13 @@ export function TasksDrawer({
 											{item.status === "completed" ? (
 												<Check size={13} className="ok" />
 											) : item.status === "in_progress" ? (
-												<LoaderCircle size={13} className={running ? "spin run" : "pending"} />
+												<LoaderCircle size={13} className={live ? "spin run" : "pending"} />
 											) : (
 												<Circle size={12} className="pending" />
 											)}
 											<strong>#{item.id} {item.subject}</strong>
 											<span className={`cc-action-badge ${item.status === "completed" ? "allow" : item.status === "in_progress" ? "ask" : ""}`}>
-												{item.status === "in_progress" && !running ? "已暂停" : item.status}
+												{item.status === "in_progress" && !live ? "已暂停" : item.status}
 											</span>
 											{timing.label && (
 												<span className={`cc-eta-pill ${timing.overdue ? "overdue" : ""}`}>
@@ -861,7 +862,7 @@ export function TasksDrawer({
 											{item.owner && <span className="cc-source-tag">@{item.owner}</span>}
 										</div>
 										<p className="cc-tool-ctrl-desc">
-											{item.status === "in_progress" && item.activeForm ? `${item.activeForm} · ` : ""}
+											{item.status === "in_progress" && live && item.activeForm ? `${item.activeForm} · ` : ""}
 											{item.description}
 											{item.blockedBy.length > 0 ? ` · 阻塞于: #${item.blockedBy.join(", #")}` : ""}
 											{item.blocks.length > 0 ? ` · 阻塞: #${item.blocks.join(", #")}` : ""}

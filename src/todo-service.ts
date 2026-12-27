@@ -18,7 +18,9 @@ const MAX_SUBJECT_LENGTH = 500;
 const MAX_DESCRIPTION_LENGTH = 16000;
 const MAX_LABEL_LENGTH = 500;
 const MAX_OWNER_LENGTH = 128;
-const MAX_EDGE_LIST = 100;
+// Mutations are batched, but each task can depend on every other live task.
+const MAX_EDGES_PER_INPUT = 100;
+const MAX_STORED_EDGES = MAX_TODOS_PER_CONVERSATION - 1;
 const MAX_METADATA_BYTES = 16 * 1024;
 
 interface StoredTodoBoard {
@@ -52,13 +54,14 @@ function assertOptionalEstimatedSeconds(value: unknown): number | undefined {
 	return Math.round(value);
 }
 
-function assertIdList(value: unknown, label: string): string[] {
+function assertIdList(value: unknown, label: string, stored = false): string[] {
 	if (value === undefined) return [];
-	if (!Array.isArray(value) || value.length > MAX_EDGE_LIST) throw new Error(`Invalid ${label}`);
+	if (!Array.isArray(value) || value.length > (stored ? MAX_STORED_EDGES : MAX_EDGES_PER_INPUT)) throw new Error(`Invalid ${label}`);
 	const out: string[] = [];
 	const seen = new Set<string>();
 	for (const entry of value) {
 		if (typeof entry !== "string" || !TODO_ID_PATTERN.test(entry)) throw new Error(`Invalid ${label} entry`);
+		if (stored && seen.has(entry)) throw new Error(`Invalid duplicate ${label} entry`);
 		if (!seen.has(entry)) {
 			seen.add(entry);
 			out.push(entry);
@@ -124,8 +127,8 @@ function parseBoard(raw: unknown): StoredTodoBoard {
 			status,
 			...(item.activeForm !== undefined ? { activeForm: assertBoundedText(item.activeForm, "activeForm", MAX_LABEL_LENGTH) } : {}),
 			...(item.owner !== undefined ? { owner: assertBoundedText(item.owner, "owner", MAX_OWNER_LENGTH) } : {}),
-			blocks: assertIdList(item.blocks, "blocks"),
-			blockedBy: assertIdList(item.blockedBy, "blockedBy"),
+			blocks: assertIdList(item.blocks, "blocks", true),
+			blockedBy: assertIdList(item.blockedBy, "blockedBy", true),
 			...(item.metadata !== undefined ? { metadata: validateMetadata(item.metadata) } : {}),
 			...(typeof item.estimatedSeconds === "number" && Number.isFinite(item.estimatedSeconds) && item.estimatedSeconds >= 1
 				? { estimatedSeconds: Math.min(604_800, Math.round(item.estimatedSeconds)) }
@@ -138,7 +141,36 @@ function parseBoard(raw: unknown): StoredTodoBoard {
 			updatedAt: typeof item.updatedAt === "number" && Number.isFinite(item.updatedAt) ? item.updatedAt : 0,
 		});
 	}
-	return { version: 1, nextId: obj.nextId, items };
+	const board: StoredTodoBoard = { version: 1, nextId: obj.nextId, items };
+	assertBoardGraph(board);
+	return board;
+}
+
+// Validate both halves of each dependency in linear time. Removing incoming
+// edges from a temporary index leaves the stored order and original IDs intact.
+function assertBoardGraph(board: StoredTodoBoard) {
+	const byId = new Map(board.items.map(item => [item.id, item]));
+	if (byId.size !== board.items.length || !Number.isSafeInteger(board.nextId) || byId.has(String(board.nextId)))
+		throw new Error("Invalid todo board identifiers");
+	const incoming = new Map<string, Set<string>>();
+	const ready: TodoRecord[] = [];
+	for (const item of board.items) {
+		if (!TODO_ID_PATTERN.test(item.id) || (item.status === "deleted" && (item.blocks.length || item.blockedBy.length)))
+			throw new Error("Invalid todo board dependency");
+		incoming.set(item.id, new Set(item.blockedBy));
+		if (!item.blockedBy.length) ready.push(item);
+	}
+	let visited = 0;
+	while (ready.length) {
+		const item = ready.pop()!;
+		visited++;
+		for (const targetId of item.blocks) {
+			const prerequisites = incoming.get(targetId);
+			if (!prerequisites?.delete(item.id)) throw new Error("Invalid todo board dependency");
+			if (!prerequisites.size) ready.push(byId.get(targetId)!);
+		}
+	}
+	if (visited !== board.items.length) throw new Error("Invalid todo board cycle or missing dependency");
 }
 
 /** Ensures `blockerId` -> `blockedId` cannot create a cycle in active `blocks` edges. */
@@ -214,6 +246,7 @@ export class TodoService {
 	}
 
 	private async saveBoard(rootConversationId: string, board: StoredTodoBoard): Promise<void> {
+		assertBoardGraph(board);
 		const file = (await managedFile(this.dataDir(), ["todos"], `${rootConversationId}.json`, true))!;
 		await writeManagedFile(file, JSON.stringify(board, null, 2));
 	}

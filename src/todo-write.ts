@@ -20,11 +20,16 @@ export function parseTodoWrite(input: unknown): TodoWriteItem[] | undefined {
 	if (!Array.isArray(todos) || todos.length > todoWriteLimits.items) return;
 	const seen = new Set<string>();
 	const items: TodoWriteItem[] = [];
+	let hasActiveStep = false;
 	for (const value of todos) {
 		if (!value || typeof value !== "object" || Array.isArray(value)) return;
 		const { id, content, activeForm, status, estimatedSeconds } = value as Record<string, unknown>;
 		if (!text(id, todoWriteLimits.id) || seen.has(id) || !text(content, todoWriteLimits.text)) return;
 		if (status !== "pending" && status !== "in_progress" && status !== "completed") return;
+		if (status === "in_progress") {
+			if (hasActiveStep) return;
+			hasActiveStep = true;
+		}
 		if (activeForm !== undefined && !text(activeForm, todoWriteLimits.text)) return;
 		if (estimatedSeconds !== undefined && (typeof estimatedSeconds !== "number" || !Number.isInteger(estimatedSeconds) ||
 			estimatedSeconds < 1 || estimatedSeconds > todoWriteLimits.seconds)) return;

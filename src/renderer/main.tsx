@@ -78,7 +78,7 @@ import { reviewRoutes } from "../model-routing.ts";
 import { TranscriptView } from "./TranscriptView.tsx";
 import { findTranscript, reviewRow, transcriptRows, type TranscriptTarget } from "./transcript-index.ts";
 import { TodoChecklist } from "./TodoChecklist.tsx";
-import { completeSharedChecklist, confirmedTodoHistory, hideChecklist, pinnedChecklist, readHiddenChecklist, todoLabel } from "./todo-list.ts";
+import { completeSharedChecklist, confirmedTodoHistory, hideChecklist, pinnedChecklist, readHiddenChecklist, todoLabel, watchTodoBoard } from "./todo-list.ts";
 import { computeChecklistEta, computeTodoTiming } from "../task-eta.ts";
 import { LiveComposer, type BuiltinSlashAction } from "./LiveComposer.tsx";
 import { goalCostLabel, parseGoalCommand } from "../goal-mode.ts";
@@ -805,25 +805,11 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	useEffect(() => {
 		const activeId = snapshot?.active?.id;
 		if (!activeId || !api.todos?.list) return;
-		let request = 0;
-		const loadTodos = () => {
-			const current = ++request;
-			void api.todos
-				.list(activeId)
-				.then((list) => {
-					if (request === current) setTodoBoard({ conversationId: activeId, items: list });
-				})
-				.catch(() => {});
-		};
-		loadTodos();
-		const unsubTodos = api.todos?.onEvent?.(() => {
-			loadTodos();
+		return watchTodoBoard(api.todos, activeId, items => setTodoBoard({ conversationId: activeId, items }), () => {
+			setTodoBoard(undefined);
+			app.fail(new Error("共享任务清单读取失败，已保留原始数据。请重新打开会话后重试。"));
 		});
-		return () => {
-			request++;
-			unsubTodos?.();
-		};
-	}, [api, snapshot?.active?.id]);
+	}, [api, app.fail, snapshot?.active?.id, tasksOpen]);
 	useEffect(() => {
 		const activeId = snapshot?.active?.id;
 		if (!activeId || !api.workflow?.list) {
@@ -3900,6 +3886,9 @@ function Desktop({ api }: { api: DesktopAPI }) {
 			)}
 			{tasksOpen && (
 				<TasksDrawer
+					board={sharedTodos}
+					messages={history.messages}
+					streamingIndex={history.streamingIndex}
 					drafts={taskDrafts.current}
 					onInsertExample={(text) => {
 						setTasksOpen(false);
