@@ -186,7 +186,9 @@ node --test test/*.test.ts
 
 首次校验前先执行 `npm ci --ignore-scripts` 和 `npm run build`。类型检查不启动模型；测试使用的原生 PTY helper 由构建步骤生成。
 
-macOS 上运行 `npm run verify:release` 可依次完成类型检查、打包、全部后端与状态测试、打包版窗口验收。任一步失败都会中止，不会安装应用。`npm run release:local` 通过同一套验收后才会替换本机安装。
+[架构边界](ARCHITECTURE.md) · [设计记录](DECISIONS.md) · [发布验收](QUALITY-GATES.md) · [问题表](KNOWN-ISSUES.md) · [回归矩阵](REGRESSION-MATRIX.md)
+
+macOS 上运行 `npm run verify:release` 可依次完成缺陷与测试入口核对、类型检查、打包、全部后端与状态测试、打包版窗口验收。任一步失败都会中止，不会安装应用。`npm run release:local` 通过同一套验收后才会替换本机安装。
 
 只验证打包版窗口时，可执行以下命令。
 

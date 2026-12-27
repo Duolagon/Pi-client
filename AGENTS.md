@@ -34,3 +34,16 @@ Document the difference between available backend interfaces and visible
 frontend controls. Stage explicit paths and check the staged content for
 credentials and local data before pushing. Dependencies, application bundles,
 personal settings and session history stay outside Git.
+
+## Reliability changes
+
+- Read ARCHITECTURE.md and DECISIONS.md before changing prompt delivery,
+  checklist state or approval layout. Keep a failing reproduction before a fix.
+- Link tracked defects in KNOWN-ISSUES.md to REGRESSION-MATRIX.md. Keep the
+  original case when adding a combined scenario or a different event order.
+- Check the behavior at the user boundary. For UI changes inspect screenshots,
+  keyboard access and hit targets on a packaged build. For durable state check
+  a fresh process, including cancellation and replay.
+- Follow QUALITY-GATES.md for release verification. Report actual failures,
+  skipped checks, the build tested and anything requiring a live provider.
+  Keep local evidence out of version control.
