@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { access } from "node:fs/promises";
+import { access, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 // One disposable project. Exercise the actual packaged renderer, RPC and disk state.
 // Run a single case with --reliability --case=queue (or path, clock, hide, parent, child).
-export async function verifyReliability({ application, page, project, snapshot, ready, idle, submit, restartClient, screenshots }) {
+export function reliabilityCases({ application, page, project, snapshot, ready, idle, submit, restartClient, screenshots } = {}) {
 	const button = name => page.getByRole("button", { name, exact: true });
 	const input = () => page.getByRole("textbox", { name: "输入任务", exact: true });
 	const missing = name => assert.rejects(access(join(project, name)), { code: "ENOENT" });
@@ -98,22 +98,24 @@ export async function verifyReliability({ application, page, project, snapshot, 
 			await waitForDecision();
 			await shot("clock");
 			const progress = page.locator(".cc-pinned-todos");
-			assert.doesNotMatch(await progress.innerText(), /已跑|约剩/);
+			assert.doesNotMatch(await progress.innerText(), /已跑|约剩|正在运行测试/);
+			assert.match(await progress.locator(".cc-pinned-todos-title").innerText(), /1\/3.*· 运行测试[\s\S]*已暂停/);
+			assert.equal(await progress.locator(".is-live").count(), 0);
 			await button("拒绝").click();
 			await idle();
 			await missing("denied.txt");
 		},
 		async hide() {
 			await checklist();
-			const dismiss = page.locator(".cc-pinned-todos-dismiss");
-			await dismiss.click();
+			const dismiss = () => page.locator(".cc-pinned-todos-dismiss");
+			await button("隐藏此清单").click();
 			await page.reload();
 			await ready();
 			await page.locator(".cc-todo-update").nth(1).waitFor();
-			assert.equal(await dismiss.count(), 0);
+			assert.equal(await dismiss().count(), 0);
 			await restart();
 			await page.locator(".cc-todo-update").nth(1).waitFor();
-			assert.equal(await dismiss.count(), 0);
+			assert.equal(await dismiss().count(), 0);
 			await shot("hidden");
 			await checklist(8);
 			await shot("replacement");
@@ -126,17 +128,33 @@ export async function verifyReliability({ application, page, project, snapshot, 
 			await button("关闭终端").waitFor();
 			await shot("parent");
 			const port = page.locator(".cl-conversation > .cl-scroll");
-			assert.ok(await port.evaluate(el => el.clientHeight > 0), "An eight-item list collapsed the conversation");
+			assert.ok(await port.evaluate(el => el.clientHeight >= 120), "An eight-item list collapsed the conversation");
+			console.log("Parent transcript height:", await port.evaluate(el => el.clientHeight));
 			await canReach(button("拒绝"));
 			await canReach(button("仅本次允许"));
 			await canReach(button("停止任务"));
+			await canReach(page.locator(".cc-active-request .cc-code-line").first());
+			const divider = page.getByRole("separator", { name: "调整终端面板高度" });
+			const rect = await divider.boundingBox();
+			await page.mouse.move(rect.x + rect.width / 2, rect.y + 2);
+			await page.mouse.down();
+			await page.mouse.move(rect.x + rect.width / 2, rect.y - 200);
+			await page.mouse.up();
+			await shot("parent-enlarged");
+			assert.ok(Number(await page.evaluate(() => localStorage.getItem("pi.terminalHeight"))) > 350);
+			await canReach(button("拒绝"));
+			await canReach(button("仅本次允许"));
+			await canReach(button("停止任务"));
+			await canReach(page.locator(".cc-active-request .cc-code-line").first());
 			await port.evaluate(el => { el.scrollTop = 0; });
 			const jump = button("待确认 · 跳至审批");
 			await jump.waitFor();
 			await canReach(jump);
+			await shot("jump");
 			await jump.click();
 			await settle();
 			await canReach(button("拒绝"));
+			await divider.dblclick();
 			await button("拒绝").click();
 			await idle();
 			await button("关闭终端").click();
@@ -154,11 +172,46 @@ export async function verifyReliability({ application, page, project, snapshot, 
 			await button("终端").click();
 			await button("关闭终端").waitFor();
 			const preview = page.locator(".cc-subagent-view .cc-perm-scroll");
-			for (const width of [780, 850, 920, 1024]) {
+			const win = await application.browserWindow(page);
+			for (const [width, zoom] of [[780, 1], [850, 1], [920, 1], [1024, 1], [780, 1.25]]) {
 				await resize(width, 620);
-				await shot("child-" + width);
+				if (zoom !== 1) {
+					await win.evaluate((w, value) => w.webContents.setZoomFactor(value), zoom);
+					await page.waitForFunction(() => innerWidth === 624 && innerHeight === 496);
+				}
+				if (zoom === 1) await shot("child-" + width);
+				else {
+					await settle();
+					// Playwright clips the right and bottom edges at non-default Electron zoom.
+					if (screenshots) {
+						const bytes = await win.evaluate(async w => (await w.webContents.capturePage()).toPNG());
+						await writeFile(join(screenshots, "quality-child-" + width + "-zoom.png"), Buffer.from(bytes));
+					}
+				}
 				await canReach(button("拒绝"));
 				await canReach(button("仅本次允许"));
+				if (zoom > 1) {
+					const clipped = await page.evaluate(() => {
+						const selectors = [".cc-subagent-view .cc-inline-approval-head h3",
+							".cc-subagent-view .cc-tool-group-head", ".terminal-output form input"];
+						return selectors.filter(selector => {
+							const el = document.querySelector(selector);
+							if (!el) return true;
+							const r = el.getBoundingClientRect();
+							if (r.top < 0 || r.bottom > innerHeight + 1 || r.height < 1) return true;
+							for (let n = el.parentElement; n; n = n.parentElement) {
+								if (getComputedStyle(n).overflowY === "visible") continue;
+								const top = n.getBoundingClientRect().top + n.clientTop;
+								if (r.top < top - 1 || r.bottom > top + n.clientHeight + 1) return true;
+							}
+							return false;
+						});
+					});
+					assert.deepEqual(clipped, [], "Clipped controls at 125%: " + clipped);
+					const hint = await page.locator(".terminal-output pre").evaluate(el => [el.scrollHeight, el.clientHeight]);
+					console.log("Terminal hint required and available height:", ...hint);
+					assert.ok(hint[0] <= hint[1] + 1, "Terminal hint is clipped at 125%");
+				}
 				const visible = await preview.evaluate(el => {
 					// Intersect the code with every clipping ancestor, including the path area.
 					let top = 0, bottom = innerHeight;
@@ -174,8 +227,17 @@ export async function verifyReliability({ application, page, project, snapshot, 
 							line.contains(document.elementFromPoint(r.x + 30, r.top + r.height / 2));
 					}).length;
 				});
+				console.log("Child width, zoom, readable lines:", width, zoom, visible);
 				assert.ok(visible >= 2, width + "px window shows only " + visible + " lines");
 			}
+			await win.evaluate(w => w.webContents.setZoomFactor(1));
+			await win.dispose();
+			await page.waitForFunction(() => innerWidth === 780);
+			const path = page.locator(".cc-subagent-view .cc-perm-reason code");
+			assert.match(await path.getAttribute("title"), /^src\/design-and-implementation.*approval-queue-controller\.ts$/);
+			await path.focus();
+			await page.keyboard.press("ArrowLeft");
+			await page.waitForFunction(() => document.activeElement?.matches(".cc-perm-reason code") && document.activeElement.scrollLeft < 0);
 			await preview.evaluate(el => { el.scrollTop = el.scrollHeight; });
 			await canReach(preview.locator(".cc-code-line").nth(54));
 			await button("拒绝").click();
@@ -185,6 +247,11 @@ export async function verifyReliability({ application, page, project, snapshot, 
 				+ "components/composer/interaction/renderers/agent/child-task-viewer/approval-queue-controller.ts");
 		},
 	};
+	return { cases, fresh };
+}
+
+export async function verifyReliability(context) {
+	const { cases, fresh } = reliabilityCases(context);
 	const only = process.argv.find(arg => arg.startsWith("--case="))?.slice(7);
 	if (only) assert.ok(Object.hasOwn(cases, only), "Unknown reliability case");
 	let first = true;

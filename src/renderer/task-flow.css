@@ -292,10 +292,10 @@
 	height: 100%;
 }
 @container terminal-area (max-height: 150px) {
-	.terminal-panel > .terminal-output {
+	.live-app .terminal-panel > .terminal-output {
 		padding: 0;
 	}
-	.terminal-panel > .terminal-output > :is(pre, form) {
+	.live-app .terminal-panel > .terminal-output > :is(pre, form) {
 		padding-block: 2px;
 	}
 }
