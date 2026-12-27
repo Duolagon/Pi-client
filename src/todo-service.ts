@@ -105,11 +105,18 @@ function parseBoard(raw: unknown): StoredTodoBoard {
 	if (obj.version !== 1 || typeof obj.nextId !== "number" || !Number.isSafeInteger(obj.nextId) || obj.nextId < 1 || !Array.isArray(obj.items)) {
 		throw new Error("Invalid todo board schema");
 	}
+	// create() keeps tombstones until the board exceeds twice its live limit.
+	// Reject oversized boards intact instead of saving a truncated prefix.
+	if (obj.items.length > MAX_TODOS_PER_CONVERSATION * 2) throw new Error("Invalid todo board size");
 	const items: TodoRecord[] = [];
-	for (const entry of obj.items.slice(0, MAX_TODOS_PER_CONVERSATION)) {
+	let activeCount = 0;
+	for (const entry of obj.items) {
 		const item = assertObject(entry, "todo item");
 		const status = item.status as TodoStatus;
 		if (!todoStatuses.includes(status)) throw new Error("Invalid stored todo status");
+		if (status !== "deleted" && ++activeCount > MAX_TODOS_PER_CONVERSATION) {
+			throw new Error("Invalid todo board active count");
+		}
 		items.push({
 			id: assertBoundedText(item.id, "id", 64),
 			subject: assertBoundedText(item.subject, "subject", MAX_SUBJECT_LENGTH),
