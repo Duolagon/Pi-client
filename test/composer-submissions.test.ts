@@ -104,14 +104,17 @@ test("a real Pi boundary delivers only reordered and edited drafts, exactly once
 	assert.deepEqual((await service.actOnQueue(id, "withdraw")).drafts, [draft("recovered")]);
 });
 
-test("a background wakeup winning the idle-to-send race receives the composer draft exactly once", { timeout: 20000 }, async t => {
+for (const scenario of ["normal", "stopped", "path", "restart"] as const)
+test(`a background wakeup winning the idle-to-send race receives the composer draft exactly once (${scenario})`, { timeout: 20000 }, async t => {
 	const fixture = await createCoreFixture();
-	const service = new DesktopService({
+	const options = {
 		dataDir: fixture.dataDir, executable: process.execPath, entry: fixture.entry,
 		permissionExtension: join(source, "permission-extension.ts"),
+		navigationExtension: join(source, "session-navigation-extension.ts"),
 		toolControlExtension: join(source, "tool-control-extension.ts"),
 		env: fixture.env, initialProject: fixture.project,
-	});
+	};
+	let service = new DesktopService(options);
 	t.after(async () => { await service.close(); await fixture.cleanup(); });
 	const id = (await service.initialize()).active!.id;
 	const { agent, controls } = (service as unknown as { runtimes: Map<string, {
@@ -128,7 +131,9 @@ test("a background wakeup winning the idle-to-send race receives the composer dr
 		if (event.type === "agent_settled") settled.resolve();
 	});
 	const request = agent.request.bind(agent);
-	const message = "sent from an idle composer";
+	const message = scenario === "path" ? "/tmp/project/README.md 请检查文档" : "sent from an idle composer";
+	const payload = scenario === "stopped" || scenario === "restart"
+		? { text: message, attachments: [{ name: "note.txt", text: "file contents" }] } : draft(message);
 	let requests = 0;
 	// Both calls pass the host idle check. Let the notification start a real Pi
 	// turn, parked on its approval, just before the user's RPC reaches Pi.
@@ -136,7 +141,7 @@ test("a background wakeup winning the idle-to-send race receives the composer dr
 		if (command.type === "prompt" && command.message?.startsWith("/" + controls.command + " ")) {
 			wakeReady.resolve();
 			await draftReady.promise;
-		} else if (command.type === "prompt" && command.message === message) {
+		} else if (command.type === "prompt" && command.message?.startsWith(message)) {
 			requests++;
 			draftReady.resolve();
 			await approval.promise;
@@ -147,17 +152,53 @@ test("a background wakeup winning the idle-to-send race receives the composer dr
 		customType: "desktop_task_notification", content: "deny-write", details: {},
 	});
 	await wakeReady.promise;
-	const send = () => service.sendComposerPrompt(id, draft(message), undefined, "idle-race");
+	const send = () => service.sendComposerPrompt(id, payload, undefined, "idle-race");
 	const [delivery, first, repeated] = await Promise.all([wake, send(), send()]);
 	assert.equal(delivery, "sent");
 	assert.equal(first.disposition, "queued");
 	assert.equal(repeated.disposition, "queued");
 	assert.equal(requests, 1);
 	assert.deepEqual((await service.snapshot()).queuedPromptGroups?.followUp, [message]);
+	if (scenario === "stopped" || scenario === "restart") {
+		if (scenario === "stopped") {
+			await service.stopCurrentTurn(id, (await service.snapshot()).turn!.id);
+			await settled.promise;
+			const stopped = await service.snapshot();
+			assert.deepEqual(stopped.queuedMessages, [message]);
+			assert.equal(stopped.queuedPromptGroups?.items?.followUp[0]?.paused, true);
+			await assert.rejects(service.actOnQueue(id, "send"), /撤回核对/);
+			const nextTurn = Promise.withResolvers<void>();
+			service.subscribe(({ conversationId, event }) => {
+				if (conversationId === id && event.type === "agent_settled") nextTurn.resolve();
+			});
+			await service.sendComposerPrompt(id, draft("unrelated next turn"), undefined, "unrelated");
+			await nextTurn.promise;
+			const after = await service.snapshot();
+			assert.deepEqual(after.queuedMessages, [message]);
+			const users = after.messages.filter(m => m.role === "user");
+			assert.equal(users.length, 1);
+			assert.match(JSON.stringify(users[0].content), /unrelated next turn/);
+		}
+		await service.close();
+		service = new DesktopService(options);
+		const restored = await service.initialize();
+		assert.deepEqual(restored.queuedMessages, [message]);
+		assert.equal(restored.queuedPromptGroups?.items?.followUp[0]?.paused, true);
+		assert.equal((await send()).disposition, "queued");
+		await assert.rejects(service.actOnQueue(id, "send"), /撤回核对/);
+		assert.deepEqual((await service.actOnQueue(id, "withdraw")).drafts, [payload]);
+		assert.equal((await service.snapshot()).messages.filter(m => m.role === "user").length, scenario === "stopped" ? 1 : 0);
+		return;
+	}
 	await service.respond({ type: "extension_ui_response", id: await approval.promise, confirmed: false }, id);
 	await settled.promise;
 	const result = await service.snapshot();
 	assert.deepEqual(result.queuedMessages, []);
 	assert.equal(result.messages.filter(m => m.role === "user").length, 1);
 	assert.equal(await service.promptStatus(id, "idle-race"), "queued");
+	await service.close();
+	service = new DesktopService(options);
+	assert.deepEqual((await service.initialize()).queuedMessages, []);
+	assert.equal((await send()).disposition, "queued");
+	assert.equal((await service.snapshot()).messages.filter(m => m.role === "user").length, 1);
 });

@@ -28,6 +28,11 @@ export const maximumPromptLength = 2 * 1024 * 1024;
 
 const attachmentHeader = (name: string) => `\n\n附件 ${name}：\n`;
 
+// A nested absolute path (e.g. /Users/me/file) is an ordinary prompt.
+export function isSlashCommand(text: string): boolean {
+	return /^\/[^\s/]+(?:\s|$)/.test(text.trimStart());
+}
+
 export function draftPrompt(draft: ComposerDraft): Prompt {
 	const images = draft.attachments.flatMap((item) => (item.image ? [item.image] : []));
 	if (images.length > 10) throw new Error("每条任务最多添加 10 张图片，请移除多余图片。");

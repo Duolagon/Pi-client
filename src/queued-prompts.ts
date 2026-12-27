@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { draftPrompt, type ComposerDraft } from "./composer-draft.ts";
+import { draftPrompt, isSlashCommand, type ComposerDraft } from "./composer-draft.ts";
+import { PiTransportError } from "./rpc.ts";
 import type { QueueItemAction, QueuedPromptGroups, QueueLane as Lane } from "./shared.ts";
 
 export type NativeQueue = Record<Lane, readonly string[]>;
 interface Entry {
 	text: string;
-	draft?: ComposerDraft;
+	recovery?: HeldPrompt;
 }
 type Entries = Record<Lane, Entry[]>;
 export interface HeldPrompt {
@@ -17,11 +18,13 @@ export interface HeldPrompt {
 interface HoldingArea {
 	save(items: HeldPrompt[]): Promise<void>;
 	changed(): void;
+	failed?(error: unknown): void;
 }
 
 export class QueuedPrompts {
 	private entries: Entries = { steering: [], followUp: [] };
-	private input?: { lane: Lane; draft: ComposerDraft };
+	private input?: HeldPrompt;
+	private nativeDirty = false;
 	private clearing?: Entries;
 	private operation: Promise<unknown> = Promise.resolve();
 	private held: HeldPrompt[] = [];
@@ -41,8 +44,31 @@ export class QueuedPrompts {
 		return this.held.some(item => item.paused);
 	}
 
+	// Pi owns live native entries. Their on-disk copies are recovery-only and
+	// must never set the delivery marker or appear twice in the live queue.
+	private nativeDrafts(entries = this.entries) {
+		return [...entries.steering, ...entries.followUp].flatMap(entry => entry.recovery ?? []);
+	}
+
+	private async persist(held = this.held) {
+		if (!this.storage) return;
+		this.nativeDirty = false;
+		try {
+			await this.storage.save([...this.nativeDrafts(), ...held]);
+		} catch (error) {
+			this.nativeDirty = true;
+			throw error;
+		}
+	}
+
+	flush() {
+		return this.serialize(async () => {
+			if (this.nativeDirty) await this.persist();
+		});
+	}
+
 	private async replace(next: HeldPrompt[]) {
-		await this.storage?.save(next);
+		await this.persist(next);
 		this.held = next;
 		this.storage?.changed();
 	}
@@ -64,7 +90,7 @@ export class QueuedPrompts {
 			} else if (request.action === "edit") {
 				const draft = { ...item.draft, text: request.text };
 				if (!draft.text.trim() && !draft.attachments.length) throw new Error("指令不能为空。");
-				if (draft.text.trimStart().startsWith("/")) throw new Error("斜杠命令请撤回到输入框后单独执行。");
+				if (isSlashCommand(draft.text)) throw new Error("斜杠命令请撤回到输入框后单独执行。");
 				draftPrompt(draft);
 				items[index] = { ...item, draft };
 			} else {
@@ -99,7 +125,7 @@ export class QueuedPrompts {
 			} finally {
 				this.input = undefined;
 				this.storage?.changed();
-				await this.storage?.save(this.held);
+				await this.persist();
 			}
 		});
 	}
@@ -112,11 +138,19 @@ export class QueuedPrompts {
 
 	async send<T>(lane: Lane, draft: ComposerDraft, submit: () => Promise<T>): Promise<T> {
 		return this.serialize(async () => {
-			this.input = { lane, draft };
+			this.input = { lane, draft, id: randomUUID() };
 			try {
 				return await submit();
 			} finally {
 				this.input = undefined;
+				// Commit the recovery copy before the caller acknowledges admission.
+				if (this.nativeDirty) {
+					try { await this.persist(); }
+					catch (cause) {
+						// The engine may already be executing this request. Keep its receipt uncertain.
+						throw new PiTransportError("排队记录保存失败。", { cause });
+					}
+				}
 			}
 		});
 	}
@@ -124,7 +158,15 @@ export class QueuedPrompts {
 	update(queue: NativeQueue): void {
 		if (this.clearing && !queue.steering.length && !queue.followUp.length && (this.entries.steering.length || this.entries.followUp.length))
 			this.clearing = this.entries;
+		const previous = this.nativeDrafts();
 		this.entries = { steering: this.updateLane("steering", queue.steering), followUp: this.updateLane("followUp", queue.followUp) };
+		const current = this.nativeDrafts();
+		if (this.storage && (previous.length !== current.length || previous.some((item, index) => item !== current[index]))) {
+			this.nativeDirty = true;
+			// Consumption also occurs outside a send. Serialize cleanup behind any
+			// in-flight write, including a handoff or withdrawal.
+			void this.flush().catch(error => this.storage?.failed?.(error));
+		}
 	}
 
 	private updateLane(lane: Lane, next: readonly string[]): Entry[] {
@@ -132,9 +174,9 @@ export class QueuedPrompts {
 		// Pi emits the new queue before it acknowledges the corresponding RPC input.
 		// Its event contains expanded text, while the input holds the original draft and images.
 		if (next.length === previous.length + 1 && previous.every((entry, index) => entry.text === next[index])) {
-			const draft = this.input?.lane === lane ? this.input.draft : undefined;
-			if (draft) this.input = undefined;
-			return [...previous, { text: next[next.length - 1], draft }];
+			const recovery = this.input?.lane === lane ? { ...this.input, paused: true } : undefined;
+			if (recovery) this.input = undefined;
+			return [...previous, { text: next[next.length - 1], recovery }];
 		}
 		// Pi dequeues the first occurrence of a matching text. Walk back from the newest entry
 		// to keep the later drafts when identical text was submitted with different attachments.
@@ -145,32 +187,64 @@ export class QueuedPrompts {
 		}).reverse();
 	}
 
+	private async drainNative(clear: () => Promise<NativeQueue>): Promise<HeldPrompt[]> {
+		if (!this.entries.steering.length && !this.entries.followUp.length) return [];
+		this.clearing = this.entries;
+		try {
+			const result = await clear();
+			const cleared = this.clearing;
+			return (["steering", "followUp"] as const).flatMap(lane => result[lane].map((text, index) => {
+				const entry = cleared[lane][index];
+				return entry?.text === text && entry.recovery ? entry.recovery :
+					{ lane, id: randomUUID(), draft: { text, attachments: [] }, paused: true };
+			}));
+		} catch (error) {
+			// If the clear event arrived but the reply was lost, the engine
+			// no longer owns these entries. Preserve them for manual review.
+			if (!this.entries.steering.length && !this.entries.followUp.length) {
+				this.held = [...this.nativeDrafts(this.clearing), ...this.held];
+				this.storage?.changed();
+			}
+			throw error;
+		} finally {
+			this.clearing = undefined;
+		}
+	}
+
+	// Aborting a Pi turn leaves its queue live. Reclaim only the prompts
+	// returned by clear_queue, before an unrelated turn can consume them.
+	pause(clear: () => Promise<NativeQueue>) {
+		return this.serialize(async () => {
+			if (!this.count) return;
+			const native = await this.drainNative(clear);
+			this.held = [...native, ...this.held.map(item => ({ ...item, paused: true }))];
+			this.storage?.changed();
+			await this.persist();
+		});
+	}
+
 	take(clear: () => Promise<NativeQueue>, send = false): Promise<ComposerDraft[]> {
 		return this.serialize(async () => {
 			if (send && this.paused) throw new Error("队列中有交付状态未确认的指令，请先撤回核对后再发送。");
-			this.clearing = this.entries;
+			const native = await this.drainNative(clear);
+			const held = this.held;
 			try {
-				const result = this.entries.steering.length || this.entries.followUp.length ? await clear() : { steering: [], followUp: [] };
-				const cleared = this.clearing;
-				const held = this.held;
 				if (held.length) await this.replace([]);
-				return (["steering", "followUp"] as const).flatMap((lane) => {
-					const previous = cleared[lane];
-					const native = result[lane].map((text, index) => {
-						const saved = previous[index];
-						return saved?.text === text && saved.draft ? saved.draft : { text, attachments: [] };
-					});
-					return [...native, ...held.filter(item => item.lane === lane).map(item => item.draft)];
-				});
-			} finally {
-				this.clearing = undefined;
+				else if (this.nativeDirty) await this.persist();
+			} catch (error) {
+				this.held = [...native, ...held];
+				this.storage?.changed();
+				throw error;
 			}
+			const items = [...native, ...held];
+			return (["steering", "followUp"] as const).flatMap(lane =>
+				items.filter(item => item.lane === lane).map(item => item.draft));
 		});
 	}
 
 	groups(): QueuedPromptGroups {
-		const preview = (items: Entry[]) => items.map(({ text, draft }) =>
-			draft ? draft.text.trim() || draft.attachments.map((item) => item.name).join("、") : text);
+		const preview = (items: Entry[]) => items.map(({ text, recovery }) =>
+			recovery ? recovery.draft.text.trim() || recovery.draft.attachments.map((item) => item.name).join("、") : text);
 		const groups: QueuedPromptGroups = { steering: preview(this.entries.steering), followUp: preview(this.entries.followUp) };
 		if (this.held.length) {
 			const items: NonNullable<QueuedPromptGroups["items"]> = {

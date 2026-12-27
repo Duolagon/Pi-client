@@ -13,7 +13,7 @@ import type { Api, Model as PiNativeModel } from "@earendil-works/pi-ai";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 import { editProfile, loadLibrary, multiResources, taskRoute, ACCESS_LABELS, workerRatingKey, validateProfileResources, type MultiCatalog, type MultiResource, type ModelAccess, type ProfileAction } from "./multi-profiles.ts";
 import { discoverMultiSources, recentModelAccess } from "./multi-discovery.ts";
-import { draftPrompt, mergeDrafts, type ComposerDraft, type Prompt } from "./composer-draft.ts";
+import { draftPrompt, isSlashCommand, mergeDrafts, type ComposerDraft, type Prompt } from "./composer-draft.ts";
 import { QueuedPrompts, type HeldPrompt, type NativeQueue } from "./queued-prompts.ts";
 import { PromptReceipts } from "./prompt-receipts.ts";
 import type { DesktopPromptResult, FileReferenceAvailability, QueueAction, QueueActionResult, QueuedPromptGroups, SessionContentSearchResult } from "./shared.ts";
@@ -4469,7 +4469,7 @@ export class DesktopService {
 		// A child notification may wake Pi after both the composer and the host
 		// observed an idle parent. Pi checks again at prompt admission, so supply
 		// a fallback on the original request instead of retrying a submission.
-		command.streamingBehavior = streamingBehavior ?? (command.message.startsWith("/") ? undefined : "followUp");
+		command.streamingBehavior = streamingBehavior ?? (isSlashCommand(command.message) ? undefined : "followUp");
 		return await this.trackCommand(this.receipts(this.conversation(conversationId).id).submit(requestId, draft, streamingBehavior,
 			async () => await this.executeCommand(command, conversationId, undefined, draft) as DesktopPromptResult)) as DesktopPromptResult;
 	}
@@ -4494,6 +4494,7 @@ export class DesktopService {
 			draftPrompt(item.draft);
 		}
 		const queue = new QueuedPrompts({
+			failed: error => this.diagnostic("warn", "queue.save.failed", conversationId, String(error)),
 			save: async items => {
 				if (items.some(item => !item.paused)) await this.atomicFile(marker, "1");
 				else await rm(marker, { force: true });
@@ -4748,7 +4749,7 @@ export class DesktopService {
 			const alreadyRunning = runtime.busy || Boolean(runtime.state?.isStreaming);
 			if (goal && alreadyRunning) throw new Error("会话已启动其他任务，本轮目标未发送。");
 			if (alreadyRunning && runtime.controls && runtime.userQueue && draft && command.streamingBehavior &&
-				!command.message.startsWith("/") && !runtime.state?.isCompacting) {
+				!isSlashCommand(command.message) && !runtime.state?.isCompacting) {
 				await runtime.userQueue.hold(command.streamingBehavior === "followUp" ? "followUp" : "steering", draft);
 				return { disposition: "queued" };
 			}
@@ -4765,7 +4766,7 @@ export class DesktopService {
 				if (!alreadyRunning && runtime.codingTierFile) {
 					const selected = this.configuredTier(active.id);
 					// The keyword can override the standing tier only at the start of a new run.
-					const keyword = selected !== "ultracode" && !command.message.trimStart().startsWith("/") && mentionsUltracode(command.message);
+					const keyword = selected !== "ultracode" && !isSlashCommand(command.message) && mentionsUltracode(command.message);
 					runtime.runningTier = keyword ? "ultracode" : selected;
 					runtime.runningMulti = runtime.runningTier === "multi" ? this.store.settings.multiAgent : undefined;
 					if (keyword) await this.setTurnTier(runtime, "ultracode");
@@ -8993,6 +8994,11 @@ export class DesktopService {
 		const runningTier = runtime.runningTier;
 		runtime.runningTier = undefined;
 		runtime.runningMulti = undefined;
+		if ((aborted || turn?.stopRequested) && runtime.agent && !runtime.stopping && !this.closed) {
+			const agent = runtime.agent;
+			await runtime.userQueue?.pause(() => agent.request<NativeQueue>({ type: "clear_queue" }))
+				.catch(error => this.diagnostic("warn", "queue.pause.failed", runtime.conversationId, String(error)));
+		}
 		// Every way a turn ends comes through here (settled, handled, failed, process error), so the
 		// keyword turn ends here too; otherwise the next plain turn would still run on ultracode.
 		if (runtime.turnTier) {
@@ -9154,6 +9160,7 @@ export class DesktopService {
 		await runtime.agent?.stop();
 		await runtime.loading;
 		await runtime.agent?.stop();
+		await runtime.userQueue?.flush();
 		this.options.tracing?.finishRun(runtime.conversationId, "aborted");
 		runtime.agent = undefined;
 		if (cursor !== "copied") {
