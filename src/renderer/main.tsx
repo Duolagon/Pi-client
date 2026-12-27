@@ -444,9 +444,13 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		queueAction.current = id;
 		setQueueActionId(id);
 		try {
-			const { drafts, error } = await api.actOnQueue(id, action);
-			if (drafts.length) {
-				await app.prependDrafts(id, drafts);
+			const withdraw = action === "withdraw" || (typeof action === "object" && action.action === "withdraw");
+			const transferId = withdraw ? crypto.randomUUID() : undefined;
+			if (transferId) await app.prepareWithdrawal(id);
+			const { drafts, error } = transferId
+				? await api.actOnQueue(id, action, transferId)
+				: await api.actOnQueue(id, action);
+			if (drafts.length && await app.prependDrafts(id, drafts, transferId)) {
 				setFlash("排队的指令已放回输入框");
 				composerInputRef.current?.focus();
 			}
@@ -457,6 +461,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 			app.fail(error);
 			return false;
 		} finally {
+			app.finishWithdrawal(id);
 			queueAction.current = undefined;
 			setQueueActionId(undefined);
 		}

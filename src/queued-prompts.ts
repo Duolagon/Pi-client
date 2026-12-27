@@ -14,6 +14,9 @@ export interface HeldPrompt {
 	draft: ComposerDraft;
 	lane: Lane;
 	paused?: boolean;
+	// Present only on drafts whose ID is carried into the engine's persisted user entry.
+	admission?: "started" | "queued";
+	withdrawal?: string;
 }
 interface HoldingArea {
 	save(items: HeldPrompt[]): Promise<void>;
@@ -25,6 +28,12 @@ export class QueuedPrompts {
 	private entries: Entries = { steering: [], followUp: [] };
 	private input?: HeldPrompt;
 	private nativeDirty = false;
+	// An RPC can return "started", or Pi can pop a queue entry, before a user
+	// message exists on disk. These are recovery copies, never runnable work.
+	private pending = new Map<string, HeldPrompt>();
+	// "Stop and send" spans the old turn settling and a second RPC. Keep the
+	// original ordered drafts durable until the merged draft replaces them.
+	private replacement?: { id: string; originals: HeldPrompt[] };
 	private clearing?: Entries;
 	// A timed-out RPC can still publish queue_update. Do not let another
 	// prompt cross the boundary until Pi confirms ownership or clears it.
@@ -72,11 +81,47 @@ export class QueuedPrompts {
 		if (!this.storage) return;
 		this.nativeDirty = false;
 		try {
-			await this.storage.save([...this.nativeDrafts(), ...held]);
+			await this.storage.save([...(this.replacement?.originals ?? []), ...this.pending.values(), ...this.nativeDrafts(), ...held]);
 		} catch (error) {
 			this.nativeDirty = true;
 			throw error;
 		}
+	}
+
+	// Reads must run behind admission and clear_queue. A later acknowledgement
+	// must never resurrect a withdrawn draft or release a different text twin.
+	reconcile(read: () => Promise<ReadonlySet<string>>, settled = false, exited = false) {
+		return this.serialize(async () => {
+			if (!exited && !this.pending.size && !this.lateInput) return;
+			const confirmed = await read();
+			let changed = false;
+			if (exited) {
+				for (const item of this.nativeDrafts()) this.pending.set(item.id, item);
+				this.entries = { steering: [], followUp: [] };
+				this.clearUnconfirmed = false;
+				this.held = this.held.map(item => ({ ...item, paused: true }));
+				changed = true;
+			}
+			if (this.lateInput && confirmed.has(this.lateInput.id)) {
+				this.held = this.held.filter(item => item.id !== this.lateInput!.id);
+				this.lateInput = undefined;
+				changed = true;
+			}
+			if (exited) this.lateInput = undefined;
+			const recovered: HeldPrompt[] = [];
+			for (const [id, item] of this.pending) {
+				if (!confirmed.has(id)) {
+					if (!settled) continue;
+					recovered.push(item);
+				}
+				this.pending.delete(id);
+				changed = true;
+			}
+			if (!changed) return;
+			this.held = [...recovered, ...this.held];
+			await this.persist();
+			this.storage?.changed();
+		});
 	}
 
 	flush() {
@@ -91,14 +136,23 @@ export class QueuedPrompts {
 		this.storage?.changed();
 	}
 
-	hold(lane: Lane, draft: ComposerDraft, id: string = randomUUID()) {
+	hold(lane: Lane, draft: ComposerDraft, id: string = randomUUID(), tracked = false) {
 		return this.serialize(async () => {
 			this.assertReady();
-			if (!this.held.some(item => item.id === id)) await this.replace([...this.held, { id, lane, draft }]);
+			if (!this.held.some(item => item.id === id)) await this.replace([...this.held, { id, lane, draft, ...(tracked && { admission: "queued" as const }) }]);
 		});
 	}
 
-	change(request: QueueItemAction): Promise<ComposerDraft[]> {
+	// A renderer may die between IPC and its IndexedDB commit. Keep the
+	// transferred items paused until that same transaction is acknowledged.
+	confirmWithdrawal(id: string) {
+		return this.serialize(async () => {
+			const remaining = this.held.filter(item => item.withdrawal !== id);
+			if (remaining.length !== this.held.length) await this.replace(remaining);
+		});
+	}
+
+	change(request: QueueItemAction, transferId?: string): Promise<ComposerDraft[]> {
 		return this.serialize(async () => {
 			this.assertReady();
 			const items = [...this.held];
@@ -106,13 +160,15 @@ export class QueuedPrompts {
 			const item = items[index];
 			if (!item) throw new Error("指令已交给引擎或已撤回，请查看最新记录。");
 			if (request.action === "withdraw") {
-				items.splice(index, 1);
+				if (transferId) items[index] = { ...item, paused: true, withdrawal: transferId };
+				else items.splice(index, 1);
 			} else if (request.action === "edit") {
 				const draft = { ...item.draft, text: request.text };
 				if (!draft.text.trim() && !draft.attachments.length) throw new Error("指令不能为空。");
 				if (isSlashCommand(draft.text)) throw new Error("斜杠命令请撤回到输入框后单独执行。");
 				draftPrompt(draft);
 				items[index] = { ...item, draft };
+				delete items[index].withdrawal;
 			} else {
 				const sibling = request.action === "up"
 					? items.findLastIndex((candidate, i) => i < index && item.lane === candidate.lane)
@@ -158,14 +214,34 @@ export class QueuedPrompts {
 		return result;
 	}
 
-	async send<T>(lane: Lane, draft: ComposerDraft, submit: () => Promise<T>): Promise<T> {
+	async send<T>(lane: Lane, draft: ComposerDraft, submit: () => Promise<T>, deliveryId?: string): Promise<T> {
 		return this.serialize(async () => {
 			this.assertReady();
-			this.input = { lane, draft, id: randomUUID() };
+			if (deliveryId) {
+				const transfer = this.replacement?.id === deliveryId ? this.replacement : undefined;
+				if (transfer) this.replacement = undefined;
+				this.pending.set(deliveryId, { lane, draft, id: deliveryId, admission: "started", paused: true });
+				try { await this.persist(); }
+				catch (error) {
+					this.pending.delete(deliveryId);
+					if (transfer) this.replacement = transfer;
+					throw error;
+				}
+			}
+			this.input = { lane, draft, id: deliveryId ?? randomUUID(), ...(deliveryId && { admission: "queued" as const }) };
 			try {
-				return await submit();
+				const result = await submit();
+				if (deliveryId && (result as { disposition?: string })?.disposition === "handled") {
+					this.pending.delete(deliveryId);
+					this.nativeDirty = true;
+				}
+				return result;
 			} catch (error) {
 				this.rememberUnconfirmed(error);
+				if (deliveryId && this.input) {
+					this.pending.delete(deliveryId);
+					this.nativeDirty = true;
+				}
 				if (this.lateInput) {
 					this.held = [...this.held, this.lateInput];
 					this.nativeDirty = true;
@@ -197,6 +273,13 @@ export class QueuedPrompts {
 			this.lateInput = undefined;
 		}
 		const current = this.nativeDrafts();
+		// clear_queue returns its drafts to pause/take. Only a real dequeue
+		// needs to bridge the gap until Pi appends the matching user entry.
+		if (!this.clearing && !this.clearUnconfirmed) {
+			for (const item of previous) {
+				if (item.admission && !current.includes(item) && !this.held.includes(item)) this.pending.set(item.id, item);
+			}
+		}
 		if (this.storage && (previous.length !== current.length || previous.some((item, index) => item !== current[index]))) {
 			this.nativeDirty = true;
 			// Consumption also occurs outside a send. Serialize cleanup behind any
@@ -216,7 +299,10 @@ export class QueuedPrompts {
 				this.held = this.held.filter(item => item.id !== recovery.id);
 				this.lateInput = undefined;
 			}
-			if (recovery) this.input = undefined;
+			if (recovery) {
+				this.pending.delete(recovery.id);
+				this.input = undefined;
+			}
 			return [...previous, { text: next[next.length - 1], recovery }];
 		}
 		// Pi dequeues the first occurrence of a matching text. Walk back from the newest entry
@@ -273,22 +359,42 @@ export class QueuedPrompts {
 		});
 	}
 
-	take(clear: () => Promise<NativeQueue>, send = false): Promise<ComposerDraft[]> {
+	cancelReplacement(id: string) {
 		return this.serialize(async () => {
+			if (this.replacement?.id === id) {
+				this.held = [...this.replacement.originals, ...this.held];
+				this.replacement = undefined;
+				this.storage?.changed();
+				await this.persist();
+				return true;
+			}
+			return this.held.some(item => item.id === id) || this.pending.has(id) || this.nativeDrafts().some(item => item.id === id);
+		});
+	}
+
+	take(clear: () => Promise<NativeQueue>, send = false, replacementId?: string, transferId?: string): Promise<ComposerDraft[]> {
+		return this.serialize(async () => {
+			if (this.replacement) throw new Error("正在合并发送排队指令，请稍后重试。");
 			if (send && this.paused) throw new Error("队列中有交付状态未确认的指令，请先撤回核对后再发送。");
 			const native = await this.drainNative(clear);
 			const held = this.held;
+			const originals = [...native, ...held];
+			if (replacementId && originals.length) {
+				this.replacement = { id: replacementId, originals: originals.map(item => ({ ...item, paused: true })) };
+			}
 			try {
-				if (held.length) await this.replace([]);
+				if (transferId && originals.length) {
+					await this.replace(originals.map(item => ({ ...item, paused: true, withdrawal: transferId })));
+				} else if (held.length) await this.replace([]);
 				else if (this.nativeDirty) await this.persist();
 			} catch (error) {
-				this.held = [...native, ...held];
+				this.replacement = undefined;
+				this.held = originals;
 				this.storage?.changed();
 				throw error;
 			}
-			const items = [...native, ...held];
 			return (["steering", "followUp"] as const).flatMap(lane =>
-				items.filter(item => item.lane === lane).map(item => item.draft));
+				originals.filter(item => item.lane === lane).map(item => item.draft));
 		});
 	}
 

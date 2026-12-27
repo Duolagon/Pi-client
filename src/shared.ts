@@ -826,7 +826,7 @@ export type DesktopPromptResult = { disposition: "started" | "handled" | "queued
 export type QueueActionResult = { drafts: ComposerDraft[]; error?: string };
 export type QueueLane = "steering" | "followUp";
 export type QueueItemAction = { id: string; action: "withdraw" | "up" | "down" } | { id: string; action: "edit"; text: string };
-export type QueueAction = "send" | "withdraw" | QueueItemAction;
+export type QueueAction = "send" | "withdraw" | QueueItemAction | { action: "ack-withdraw"; id: string };
 export type QueuedPrompt = { id: string; text: string; files: string[]; paused?: boolean };
 export type QueuedPromptGroups = Record<QueueLane, string[]> & {
 	/** Entries without a handle are already owned by Pi and cannot be individually changed. */
@@ -943,7 +943,7 @@ export interface DesktopAPI {
 	command(command: Command, conversationId?: string): Promise<unknown>;
 	sendPrompt(id: string, draft: ComposerDraft, streamingBehavior?: "steer" | "followUp", requestId?: string): Promise<DesktopPromptResult>;
 	promptStatus(id: string, requestId: string): Promise<PromptStatus>;
-	actOnQueue(id: string, action: QueueAction): Promise<QueueActionResult>;
+	actOnQueue(id: string, action: QueueAction, transferId?: string): Promise<QueueActionResult>;
 	respond(response: RpcExtensionUIResponse, conversationId?: string): Promise<void>;
 	files(path: string): Promise<FileEntry[]>;
 	searchFiles(conversationId: string, query: string, preferredDirectory?: string): Promise<FileEntry[]>;

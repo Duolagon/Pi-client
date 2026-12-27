@@ -90,6 +90,8 @@ export class AgentProcess {
 		});
 	}
 
+	get pid() { return this.child.pid; }
+
 	request<T>(command: Command, signal?: AbortSignal): Promise<T> {
 		if (this.failure) return Promise.reject(this.failure);
 		const id = randomUUID();

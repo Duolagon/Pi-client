@@ -505,18 +505,20 @@ function installHandlers() {
 		return service.sendComposerPrompt(string(id, "会话 ID", 200), { text: string(draft.text, "消息", maximumPromptLength), attachments }, streamingBehavior,
 			requestId === undefined ? undefined : string(requestId, "请求 ID", 80));
 	});
-	handle("pi:queue-action", (id, action) => {
+	handle("pi:queue-action", (id, action, transfer) => {
+		const transferId = transfer === undefined ? undefined : string(transfer, "撤回编号", 80);
+		if (transferId !== undefined && !/^[a-f0-9-]{36}$/.test(transferId)) throw new Error("无效的撤回编号。");
 		if (typeof action === "object" && action) {
 			const request = object(action);
 			const itemId = string(request.id, "指令 ID", 80);
 			const owner = string(id, "会话 ID", 200);
 			if (request.action === "edit") return service.actOnQueue(owner, { id: itemId, action: "edit", text: string(request.text, "消息", maximumPromptLength) });
-			if (request.action === "withdraw" || request.action === "up" || request.action === "down")
-				return service.actOnQueue(owner, { id: itemId, action: request.action });
+			if (request.action === "ack-withdraw" || request.action === "withdraw" || request.action === "up" || request.action === "down")
+				return service.actOnQueue(owner, { id: itemId, action: request.action }, transferId);
 			throw new Error("队列操作无效。");
 		}
 		if (action !== "withdraw" && action !== "send") throw new Error("队列操作无效。");
-		return service.actOnQueue(string(id, "会话 ID", 200), action);
+		return service.actOnQueue(string(id, "会话 ID", 200), action, transferId);
 	});
 	handle("pi:respond", async (input, id) => {
 		const record = object(input);

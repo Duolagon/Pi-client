@@ -17,6 +17,18 @@ await mkdir(resolve(app, "dist"), { recursive: true });
 if (process.platform === "win32") await mkdir(resolve(app, "dist/native"), { recursive: true });
 else await buildPtyHelper(resolve(app, "dist/native/pty-host"));
 const common = { absWorkingDir: app, bundle: true, sourcemap: true, logLevel: "info", tsconfig: "tsconfig.json" };
+// Always use the RPC runtime’s classes, even when an ancestor has a development node_modules.
+const packagedSdk = [
+	{
+		name: "packaged-session-sdk",
+		setup(builder) {
+			builder.onResolve({ filter: /^@earendil-works\/pi-coding-agent$/ }, () => ({
+				path: "./dist/bundle/index.js",
+				external: true,
+			}));
+		},
+	},
+];
 await Promise.all([
 	build({
 		...common,
@@ -92,6 +104,7 @@ await Promise.all([
 		platform: "node",
 		format: "esm",
 		external: ["@earendil-works/pi-ai"],
+		plugins: packagedSdk,
 		target: "node22",
 	}),
 	build({
@@ -101,17 +114,7 @@ await Promise.all([
 		platform: "node",
 		format: "esm",
 		target: "node22",
-		plugins: [
-			{
-				name: "packaged-session-history-sdk",
-				setup(builder) {
-					builder.onResolve({ filter: /^@earendil-works\/pi-coding-agent$/ }, () => ({
-						path: "./dist/bundle/index.js",
-						external: true,
-					}));
-				},
-			},
-		],
+		plugins: packagedSdk,
 	}),
 	build({
 		...common,
@@ -120,17 +123,7 @@ await Promise.all([
 		platform: "node",
 		format: "esm",
 		target: "node22",
-		plugins: [
-			{
-				name: "packaged-session-sdk",
-				setup(builder) {
-					builder.onResolve({ filter: /^@earendil-works\/pi-coding-agent$/ }, () => ({
-						path: "./dist/bundle/index.js",
-						external: true,
-					}));
-				},
-			},
-		],
+		plugins: packagedSdk,
 	}),
 ]);
 if (!backendOnly) await cp(resolve(app, "src/renderer/index.html"), resolve(app, "dist/index.html"));

@@ -15,6 +15,7 @@ import { editProfile, loadLibrary, multiResources, taskRoute, ACCESS_LABELS, wor
 import { discoverMultiSources, recentModelAccess } from "./multi-discovery.ts";
 import { draftPrompt, isSlashCommand, mergeDrafts, type ComposerDraft, type Prompt } from "./composer-draft.ts";
 import { QueuedPrompts, type HeldPrompt, type NativeQueue } from "./queued-prompts.ts";
+import { ComposerDeliveryLog, waitForPriorWriter } from "./composer-delivery.ts";
 import { PromptReceipts } from "./prompt-receipts.ts";
 import type { DesktopPromptResult, FileReferenceAvailability, QueueAction, QueueActionResult, QueuedPromptGroups, SessionContentSearchResult } from "./shared.ts";
 import { searchWorkspaceFiles } from "./workspace-file-search.ts";
@@ -74,11 +75,8 @@ import type {
 	SessionHistoryImportInput,
 	SessionHistoryImportResult,
 } from "./session-types.ts";
-import {
-	tagComposerPrompt,
-	type SessionNavigationBridgeRequest,
-	type SessionNavigationBridgeResponse,
-} from "./session-navigation-extension.ts";
+import { tagComposerPrompt } from "./composer-envelope.ts";
+import type { SessionNavigationBridgeRequest, SessionNavigationBridgeResponse } from "./session-navigation-extension.ts";
 import type { GitCheckpoint, GitCheckpointDiff, GitRestoreResult } from "./git-types.ts";
 import type { TerminalCreateInput, TerminalEvent, TerminalInfo, TerminalReplay } from "./terminal-types.ts";
 import type { WorktreeCreateInput, WorktreeInfo, WorktreeMergeResult, WorktreeRemoveOptions, WorktreeRemoveResult } from "./worktree-types.ts";
@@ -376,6 +374,8 @@ interface SessionRuntime {
 	checkpointUserAnchor?: { previousEntryId: string | null; observedPrompt: boolean; reviewEnabled: boolean };
 	settling?: Promise<void>;
 	userQueue?: QueuedPrompts;
+	readDeliveries?: () => Promise<ReadonlySet<string>>;
+	deliveryReady?: boolean;
 	loading?: Promise<void>;
 	lastError?: string;
 	/** A network retry can succeed while its reply still hits the output cap. */
@@ -4470,15 +4470,17 @@ export class DesktopService {
 		// observed an idle parent. Pi checks again at prompt admission, so supply
 		// a fallback on the original request instead of retrying a submission.
 		command.streamingBehavior = streamingBehavior ?? (isSlashCommand(command.message) ? undefined : "followUp");
+		const deliveryId = isSlashCommand(command.message) ? undefined : randomUUID();
 		return await this.trackCommand(this.receipts(this.conversation(conversationId).id).submit(requestId, draft, streamingBehavior,
-			async () => await this.executeCommand(command, conversationId, undefined, draft) as DesktopPromptResult)) as DesktopPromptResult;
+			async () => await this.executeCommand(command, conversationId, undefined, draft, undefined, deliveryId) as DesktopPromptResult,
+			deliveryId)) as DesktopPromptResult;
 	}
 
 	private queueFile(id: string) {
 		return join(this.options.dataDir, "composer-queue-" + createHash("sha256").update(id).digest("hex") + ".json");
 	}
 
-	private async openQueue(runtime: SessionRuntime, directory: string) {
+	private async openQueue(runtime: SessionRuntime, directory: string, sessionDir: string, sessionFile?: string) {
 		const conversationId = runtime.conversationId;
 		const file = this.queueFile(conversationId);
 		const marker = join(directory, "composer-pending");
@@ -4486,19 +4488,47 @@ export class DesktopService {
 			if (error.code === "ENOENT") return "[]";
 			throw error;
 		});
-		const saved = JSON.parse(content) as HeldPrompt[];
+		const saved = JSON.parse(content) as (HeldPrompt & { writerPid?: number })[];
 		if (!Array.isArray(saved)) throw new Error("排队记录损坏。");
+		const admissions = new Map<string, "queued" | "started">();
+		const writers = new Set<number>();
 		for (const item of saved) {
 			if (!item || !["steering", "followUp"].includes(item.lane) || typeof item.id !== "string" ||
 				typeof item.draft?.text !== "string" || !Array.isArray(item.draft.attachments)) throw new Error("排队记录损坏。");
 			draftPrompt(item.draft);
+			if (item.admission !== undefined) {
+				if (!["queued", "started"].includes(item.admission) || admissions.has(item.id) || !/^[a-f0-9-]{36}$/.test(item.id))
+					throw new Error("排队交付记录损坏。");
+				admissions.set(item.id, item.admission);
+				if (item.writerPid !== undefined) writers.add(item.writerPid);
+				delete item.writerPid;
+			}
+		}
+		await Promise.all([...writers].map(waitForPriorWriter));
+		const receipts = this.receipts(conversationId);
+		const recovery = admissions.size > 0 || await receipts.needsRecovery();
+		const journal = new ComposerDeliveryLog();
+		if (recovery && !sessionFile) {
+			const entry = (await readdir(sessionDir, { withFileTypes: true }))
+				.find(item => item.isFile() && item.name.endsWith("_" + conversationId + ".jsonl"));
+			if (entry) sessionFile = join(sessionDir, entry.name);
+		}
+		const confirmed = await journal.read(sessionDir, sessionFile, !recovery);
+		runtime.readDeliveries = () => journal.read(sessionDir, runtime.state?.sessionFile ?? sessionFile);
+		const remaining = saved.filter(item => !item.admission || !confirmed.has(item.id));
+		// Settle the renderer's request ID before deleting its only admission evidence.
+		if (recovery) await receipts.recover(admissions, confirmed);
+		if (saved.length) {
+			if (remaining.length) await this.atomicJson(file, remaining.map(item => ({ ...item, paused: true })));
+			else await rm(file, { force: true });
 		}
 		const queue = new QueuedPrompts({
 			failed: error => this.diagnostic("warn", "queue.save.failed", conversationId, String(error)),
 			save: async items => {
 				if (items.some(item => !item.paused)) await this.atomicFile(marker, "1");
 				else await rm(marker, { force: true });
-				if (items.length) await this.atomicJson(file, items);
+				if (items.length) await this.atomicJson(file, items.map(item =>
+					item.admission ? { ...item, writerPid: runtime.agent?.pid } : item));
 				else await rm(file, { force: true });
 			},
 			changed: () => {
@@ -4507,7 +4537,7 @@ export class DesktopService {
 				const groups = queue.groups();
 				this.emit({ conversationId, event: { type: "queue_update", steering: groups.steering, followUp: groups.followUp }, queuedPromptGroups: groups });
 			},
-		}, saved);
+		}, remaining);
 		runtime.userQueue = queue;
 	}
 
@@ -4529,13 +4559,14 @@ export class DesktopService {
 	private async queueBoundary(id: string, token: string, allowFollowUp: boolean, signal: AbortSignal) {
 		const runtime = this.runtimes.get(id);
 		if (!runtime || runtime.controls?.hostToken !== token || !runtime.busy || this.cancellingRun(runtime)) return;
-		await runtime.userQueue?.deliver(allowFollowUp, async ({ lane, draft }) => {
+		await runtime.userQueue?.deliver(allowFollowUp, async ({ lane, draft, id: deliveryId, admission }) => {
 			const prepared = await this.withSubmitHook(this.conversation(id), draftPrompt(draft));
 			signal.throwIfAborted();
 			if (this.runtimes.get(id) !== runtime || this.cancellingRun(runtime) || !runtime.busy)
 				throw new Error("本轮已停止。");
-			const message = draft.attachments.length && runtime.navigation
-				? tagComposerPrompt(prepared.message, draft, runtime.navigation.token) : prepared.message;
+			if (admission && !runtime.deliveryReady) throw new Error("引擎未能确认指令交付支持。");
+			const message = (admission || draft.attachments.length) && runtime.navigation
+				? tagComposerPrompt(prepared.message, draft, runtime.navigation.token, admission ? deliveryId : undefined) : prepared.message;
 			const result = await this.requireAgent(runtime).request<DesktopPromptResult>({
 				type: lane === "steering" ? "steer" : "follow_up", message, images: prepared.images,
 			});
@@ -4543,15 +4574,25 @@ export class DesktopService {
 		});
 	}
 
-	async actOnQueue(conversationId: string, action: QueueAction): Promise<QueueActionResult> {
+	async actOnQueue(conversationId: string, action: QueueAction, transferId?: string): Promise<QueueActionResult> {
 		await this.operation;
 		const runtime = this.runtimes.get(this.conversation(conversationId).id);
+		if (typeof action === "object" && action.action === "ack-withdraw") {
+			await runtime?.loading;
+			if (!runtime?.userQueue) throw new Error("无法确认撤回，重新打开会话后会重试。");
+			await runtime.userQueue.confirmWithdrawal(action.id);
+			return { drafts: [] };
+		}
 		if (!runtime) return { drafts: [] };
-		const agent = this.requireAgent(runtime);
+		if (runtime.engineStatus === "error") await runtime.settling;
+		const withdraw = action === "withdraw" || (typeof action === "object" && action.action === "withdraw");
+		if (!withdraw) this.requireAgent(runtime);
 		const queue = runtime.userQueue ??= new QueuedPrompts();
-		if (typeof action === "object") return { drafts: await queue.change(action) };
+		if (typeof action === "object") return { drafts: await queue.change(action, transferId) };
 		const runId = runtime.workingTurn?.id;
-		const drafts = await queue.take(() => agent.request<NativeQueue>({ type: "clear_queue" }), action === "send");
+		const replacementId = action === "send" && runtime.deliveryReady ? randomUUID() : undefined;
+		const drafts = await queue.take(() => this.requireAgent(runtime).request<NativeQueue>({ type: "clear_queue" }),
+			action === "send", replacementId, action === "withdraw" ? transferId : undefined);
 		if (action === "withdraw" || !drafts.length) return { drafts };
 		try {
 			const draft = mergeDrafts(drafts);
@@ -4562,10 +4603,12 @@ export class DesktopService {
 			// The abort reply can arrive before agent_settled; a prompt sent in that window is rejected.
 			await this.waitForTurnInactive(runtime);
 			await runtime.settling;
-			await this.command(next, conversationId, undefined, draft);
+			if (replacementId && this.runtimes.get(conversationId) !== runtime) throw new Error("会话已切换，排队指令已保留。");
+			await this.trackCommand(this.executeCommand(next, conversationId, undefined, draft, undefined, replacementId));
 			return { drafts: [] };
 		} catch (error) {
-			return { drafts, error: error instanceof Error ? error.message : String(error) };
+			const retained = replacementId && await queue.cancelReplacement(replacementId);
+			return { drafts: retained ? [] : drafts, error: error instanceof Error ? error.message : String(error) };
 		}
 	}
 
@@ -4595,6 +4638,7 @@ export class DesktopService {
 		agent: AgentProcess,
 		command: Prompt | Extract<Command, { type: "steer" | "follow_up" }>,
 		draft?: ComposerDraft,
+		deliveryId?: string,
 	) {
 		const queue = runtime.userQueue ??= new QueuedPrompts();
 		const lane = command.type === "follow_up" || (command.type === "prompt" && command.streamingBehavior === "followUp")
@@ -4610,22 +4654,22 @@ export class DesktopService {
 		};
 		return queue.send(lane, original, async () => {
 			const navigation = runtime.navigation;
-			if (!navigation || !draft?.attachments.length) return send(command);
+			if (!navigation || !draft || (!deliveryId && !draft.attachments.length)) return send(command);
 			// Keep real slash-command arguments intact. A slash-prefixed literal
 			// still goes through the normal prompt path and retains its attachments.
-			const slashName = /^\/([^\s]+)/.exec(command.message)?.[1];
+			const slashName = !deliveryId && /^\/([^\s]+)/.exec(command.message)?.[1];
 			if (slashName) {
 				const { commands } = await agent.request<{ commands: SlashCommand[] }>({ type: "get_commands" });
 				if (commands.some(({ name }) => name === slashName)) return send(command);
 			}
 			return send({
 				...command,
-				message: tagComposerPrompt(command.message, draft, navigation.token),
+				message: tagComposerPrompt(command.message, draft, navigation.token, deliveryId),
 			});
-		});
+		}, deliveryId);
 	}
 
-	private async executeCommand(command: Command, conversationId?: string, launch?: number, draft?: ComposerDraft, goal?: GoalTurn): Promise<unknown> {
+	private async executeCommand(command: Command, conversationId?: string, launch?: number, draft?: ComposerDraft, goal?: GoalTurn, deliveryId?: string): Promise<unknown> {
 		await this.operation;
 		if (this.closed) throw new Error("桌面服务已关闭。");
 		const active = this.conversation(conversationId);
@@ -4743,6 +4787,8 @@ export class DesktopService {
 		}
 		if (command.type === "prompt") {
 			runtime.userQueue?.assertReady();
+			if (!runtime.navigation || !runtime.controls) deliveryId = undefined;
+			if (deliveryId && !runtime.deliveryReady) throw new Error("引擎未能确认指令交付支持，请重新打开会话。");
 			if (runtime.workingTurn?.stopOperation) await runtime.workingTurn.stopOperation.catch(() => {});
 			if (runtime.aborting || this.taskCancellations.has(active.id)) throw new Error("本轮正在停止，请稍后重新发送。");
 			if (goal && !ownsGoalTurn(this.conversation(active.id).goal, goal)) return { disposition: "handled" };
@@ -4751,7 +4797,7 @@ export class DesktopService {
 			if (goal && alreadyRunning) throw new Error("会话已启动其他任务，本轮目标未发送。");
 			if (alreadyRunning && runtime.controls && runtime.userQueue && draft && command.streamingBehavior &&
 				!isSlashCommand(command.message) && !runtime.state?.isCompacting) {
-				await runtime.userQueue.hold(command.streamingBehavior === "followUp" ? "followUp" : "steering", draft);
+				await runtime.userQueue.hold(command.streamingBehavior === "followUp" ? "followUp" : "steering", draft, deliveryId, !!deliveryId);
 				return { disposition: "queued" };
 			}
 			if (!alreadyRunning) {
@@ -4788,7 +4834,7 @@ export class DesktopService {
 					throw new Error("任务已取消。");
 				if (runtime.workingTurn?.stopRequested) throw new Error("本轮任务已停止。");
 				if (goal && !ownsGoalTurn(this.conversation(active.id).goal, goal)) throw new Error("目标已切换或停止。");
-				const result = await this.requestQueuedInput(runtime, agent, promptToSend, draft);
+				const result = await this.requestQueuedInput(runtime, agent, promptToSend, draft, deliveryId);
 				if (result.disposition === "handled" && !alreadyRunning) {
 					runtime.busy = false;
 					if (runtime.state) runtime.state.isStreaming = false;
@@ -8996,6 +9042,12 @@ export class DesktopService {
 		const runningTier = runtime.runningTier;
 		runtime.runningTier = undefined;
 		runtime.runningMulti = undefined;
+		if (runtime.readDeliveries) {
+			const exited = runtime.engineStatus === "error";
+			if (exited) await runtime.agent?.stop();
+			await runtime.userQueue?.reconcile(runtime.readDeliveries, true, exited)
+				.catch(error => this.diagnostic("warn", "queue.settle.failed", runtime.conversationId, String(error)));
+		}
 		if ((aborted || turn?.stopRequested || runtime.userQueue?.isolated) && runtime.agent && !runtime.stopping && !this.closed) {
 			const agent = runtime.agent;
 			await runtime.userQueue?.pause(() => agent.request<NativeQueue>({ type: "clear_queue" }))
@@ -9565,7 +9617,7 @@ export class DesktopService {
 				env.PI_DESKTOP_TOOLS_BASELINE_FILE = join(this.options.dataDir, `tool-baseline-${conversation.id}.json`);
 				env.PI_DESKTOP_HOST_URL = host.url;
 				env.PI_DESKTOP_HOST_TOKEN = host.token;
-				await this.openQueue(runtime, runtime.controls.directory);
+				await this.openQueue(runtime, runtime.controls.directory, canonicalSessionDir, sessionFile);
 			}
 			await this.writeRuntimeControls(runtime);
 			const navigationExtension =
@@ -9657,6 +9709,9 @@ export class DesktopService {
 			});
 			runtime.agent = agent;
 			await this.syncState(runtime);
+			if (runtime.navigation && runtime.controls) {
+				runtime.deliveryReady = (await readFile(join(runtime.navigation.directory, "delivery-ready"), "utf8").catch(() => "")) === "v1";
+			}
 			const result = await agent.request<{ models: PiNativeModel<Api>[] }>({ type: "get_available_models" });
 			runtime.models = result.models.filter(m => m.provider !== CHATGPT_PROVIDER ||
 				(this.store.settings.chatgpt?.enabled && this.store.settings.chatgpt.models.some(row => row.id === m.id))).map(model => ({
@@ -9908,6 +9963,10 @@ export class DesktopService {
 			queuedPromptGroups = queue.groups();
 			if (runtime.state) runtime.state.pendingMessageCount = queue.count;
 			event = { ...event, steering: queuedPromptGroups.steering, followUp: queuedPromptGroups.followUp };
+		}
+		if (event.type === "message_end" && event.message.role === "user" && runtime.readDeliveries) {
+			void runtime.userQueue?.reconcile(runtime.readDeliveries)
+				.catch(error => this.diagnostic("warn", "queue.confirm.failed", conversationId, String(error)));
 		}
 		if (event.type === "message_end" && event.message.role === "user" && runtime.checkpointUserAnchor)
 			runtime.checkpointUserAnchor.observedPrompt = true;

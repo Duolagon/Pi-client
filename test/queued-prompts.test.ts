@@ -191,3 +191,26 @@ test("a late empty event during the failed-clear recovery write reclaims the dra
 	assert.ok(saved.every(item => item.paused));
 	assert.deepEqual(await queue.take(async () => assert.fail("already empty")), [native, held]);
 });
+
+test("acknowledged withdrawal removes only the saved transfer and is safe to replay", async () => {
+	let disk: HeldPrompt[] = [];
+	const store = { async save(items: HeldPrompt[]) { disk = structuredClone(items); }, changed() {} };
+	const queue = new QueuedPrompts(store);
+	const draft = { text: "same", attachments: [{ name: "evidence", text: "hello" }] };
+	await queue.hold("followUp", draft, "a");
+	await queue.hold("followUp", draft, "b");
+	assert.deepEqual(await queue.change({ action: "withdraw", id: "a" }, "transfer-a"), [draft]);
+	assert.equal(disk.length, 2);
+	assert.equal(disk[0].paused, true);
+	const recovered = new QueuedPrompts(store, disk);
+	await recovered.confirmWithdrawal("transfer-a");
+	await recovered.confirmWithdrawal("transfer-a");
+	assert.deepEqual(disk.map(item => item.id), ["b"]);
+	assert.deepEqual(await recovered.take(async () => assert.fail(), false, undefined, "transfer-b"), [draft]);
+	await recovered.change({ action: "edit", id: "b", text: "edited" });
+	await recovered.confirmWithdrawal("transfer-b");
+	assert.equal(disk[0].draft.text, "edited");
+	await recovered.take(async () => assert.fail(), false, undefined, "transfer-c");
+	await new QueuedPrompts(store, disk).confirmWithdrawal("transfer-c");
+	assert.deepEqual(disk, []);
+});

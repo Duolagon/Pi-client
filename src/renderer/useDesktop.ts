@@ -3,7 +3,7 @@ import type { Command, DesktopAPI, DesktopEvent, DesktopPromptResult, Snapshot, 
 import { emptyDraft, mergeDrafts, type ComposerAttachment, type ComposerDraft, type Prompt } from "../composer-draft.ts";
 import { temporaryModelNotice } from "../model-routing.ts";
 import { commandLogNotice } from "../command-log.ts";
-import { readDraft, writeDraft } from "./draft-storage.ts";
+import { clearWithdrawal, pendingWithdrawals, readDraft, writeDraft } from "./draft-storage.ts";
 import { desktopErrorMessage, phaseFromEvent, phaseFromSnapshot, type RunPhase } from "./run-status.ts";
 import { applyEvent, settleTranscript, transcript, type Transcript } from "./messages.ts";
 import { useReadingTrail } from "./useReadingTrail.ts";
@@ -121,12 +121,20 @@ export function useDesktop(api: DesktopAPI) {
 	const submitted = useRef(new Map<string, string>());
 	const sending = useRef(new Set<string>());
 	const loadedDrafts = useRef(new Set<string>());
+	const restoring = useRef(new Set<string>());
+	const withdrawing = useRef(new Set<string>());
 	const getDraft = (id: string) => ({ ...emptyDraft, ...drafts.current.get(id) });
-	const updateDraft = (id: string, patch: Partial<ComposerDraft>) => {
+	const showDraft = (id: string, patch: Partial<ComposerDraft>) => {
 		submitted.current.delete(id);
 		const next = { ...drafts.current.get(id), ...patch };
 		drafts.current.set(id, next);
 		if (activeId.current === id) putDraft({ ...emptyDraft, ...next });
+	};
+	const updateDraft = (id: string, patch: Partial<ComposerDraft>) => {
+		showDraft(id, patch);
+		// The textarea can still change while IndexedDB commits a withdrawal.
+		// Rebase these edits on the transferred draft before persisting them.
+		if (restoring.current.has(id)) return;
 		void writeDraft(id, patch).catch(() => {
 			if (activeId.current === id) fail(new Error("无法保存草稿，内容暂时保留在当前窗口。"));
 		});
@@ -136,10 +144,6 @@ export function useDesktop(api: DesktopAPI) {
 	};
 	const updateAttachments = (id: string, update: (items: ComposerAttachment[]) => ComposerAttachment[]) => {
 		updateDraft(id, { attachments: update(getDraft(id).attachments) });
-	};
-	const prependDrafts = async (id: string, restored: ComposerDraft[]) => {
-		if (!loadedDrafts.current.has(id)) await loadDraft(id);
-		updateDraft(id, mergeDrafts([...restored, getDraft(id)]));
 	};
 	const forgetDraft = (id: string) => {
 		submitted.current.delete(id);
@@ -161,6 +165,18 @@ export function useDesktop(api: DesktopAPI) {
 	const fail = useCallback((cause: unknown) => {
 		setError(desktopErrorMessage(cause));
 	}, []);
+	const acknowledge = useCallback(async (id: string, transferId: string) => {
+		try {
+			const result = await api.actOnQueue(id, { action: "ack-withdraw", id: transferId });
+			if (result.error) throw new Error(result.error);
+			await clearWithdrawal(id, transferId);
+		} catch (cause) {
+			throw new Error("草稿已保存，排队状态尚未同步。重新打开窗口后会重试。", { cause });
+		}
+	}, [api]);
+	const retryWithdrawals = useCallback(async (id: string) => {
+		for (const token of await pendingWithdrawals(id)) await acknowledge(id, token);
+	}, [acknowledge]);
 	const loadDraft = useCallback(async (id: string) => {
 		try {
 			const { requestId, ...saved } = await readDraft(id);
@@ -183,12 +199,44 @@ export function useDesktop(api: DesktopAPI) {
 			drafts.current.set(id, next);
 			loadedDrafts.current.add(id);
 			if (activeId.current === id) putDraft(next);
+			await retryWithdrawals(id).catch(cause => { if (activeId.current === id) fail(cause); });
 		} catch {
 			if (activeId.current === id) fail(new Error("无法读取保存的草稿。"));
 		} finally {
 			if (activeId.current === id) setDraftLoading(false);
 		}
-	}, [api, fail]);
+	}, [api, fail, retryWithdrawals]);
+	const prepareWithdrawal = async (id: string) => {
+		if (sending.current.has(id)) throw new Error("请等待当前草稿发送完成再撤回。");
+		withdrawing.current.add(id);
+		if (!loadedDrafts.current.has(id)) await loadDraft(id);
+		if (!loadedDrafts.current.has(id)) throw new Error("无法加载当前草稿，指令仍在队列中。");
+		// A lost reply must not cause a second click to prepend the same text.
+		await retryWithdrawals(id);
+	};
+	const prependDrafts = async (id: string, restored: ComposerDraft[], transferId?: string) => {
+		if (!loadedDrafts.current.has(id)) await loadDraft(id);
+		const combined = () => mergeDrafts([...restored, getDraft(id)]);
+		if (!transferId) {
+			updateDraft(id, combined());
+			return activeId.current === id;
+		}
+		const before = drafts.current.get(id);
+		const merged = combined();
+		restoring.current.add(id);
+		try {
+			await writeDraft(id, merged, undefined, transferId);
+		} catch (cause) {
+			restoring.current.delete(id);
+			if (drafts.current.get(id) !== before) updateDraft(id, getDraft(id));
+			throw new Error("无法保存撤回的草稿。原输入内容未替换，指令仍在队列中。", { cause });
+		}
+		restoring.current.delete(id);
+		if (drafts.current.get(id) === before) showDraft(id, merged);
+		else updateDraft(id, combined());
+		await acknowledge(id, transferId);
+		return activeId.current === id;
+	};
 	const apply = useCallback((next: Snapshot) => {
 		const id = next.active?.id;
 		const sequence = next.eventSequence ?? 0;
@@ -483,6 +531,7 @@ export function useDesktop(api: DesktopAPI) {
 	const send = async (value: Prompt, input?: ComposerDraft, delivery?: Prompt["streamingBehavior"]) => {
 		const id = activeId.current;
 		if (!id || sending.current.has(id)) return;
+		if (withdrawing.current.has(id)) throw new Error("正在撤回指令，请稍后发送。");
 		sending.current.add(id);
 		const previous = running;
 		const submittedDraft = getDraft(id);
@@ -554,6 +603,8 @@ export function useDesktop(api: DesktopAPI) {
 		}
 	};
 	return {
+		prepareWithdrawal,
+		finishWithdrawal: (id: string) => withdrawing.current.delete(id),
 		prependDrafts,
 		replaceDraft: (id: string, next: ComposerDraft) => updateDraft(id, next),
 		updateAttachments,

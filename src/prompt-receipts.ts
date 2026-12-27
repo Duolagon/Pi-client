@@ -7,6 +7,7 @@ import type { DesktopPromptResult, PromptStatus } from "./shared.ts";
 interface Receipt {
 	id: string;
 	digest: string;
+	deliveryId?: string;
 	status: Exclude<PromptStatus, "absent">;
 }
 const idPattern = /^[a-zA-Z0-9_-]{1,80}$/;
@@ -47,10 +48,12 @@ export class PromptReceipts {
 			const next = records.filter(entry => entry.id !== record.id);
 			if (operation !== "release") next.push(record);
 			// Never evict unresolved requests when rotating settled receipts.
-			const settled = next.filter(entry => entry.status !== "unknown").slice(-1024);
+			// An exposed composer request must not become eligible for another
+			// execution just because 1024 newer messages have arrived.
+			const settled = next.filter(entry => entry.status !== "unknown" && !entry.deliveryId).slice(-1024);
 			const temp = this.file + "." + randomUUID() + ".tmp";
 			try {
-				await writeFile(temp, JSON.stringify([...settled, ...next.filter(entry => entry.status === "unknown")]), { mode: 0o600, flag: "wx" });
+				await writeFile(temp, JSON.stringify([...settled, ...next.filter(entry => entry.status === "unknown" || entry.deliveryId)]), { mode: 0o600, flag: "wx" });
 				await rename(temp, this.file);
 			} finally {
 				await rm(temp, { force: true });
@@ -67,7 +70,7 @@ export class PromptReceipts {
 		return (await this.read()).find(entry => entry.id === id)?.status ?? "absent";
 	}
 
-	async submit(id: string, draft: ComposerDraft, behavior: Prompt["streamingBehavior"], action: () => Promise<DesktopPromptResult>) {
+	async submit(id: string, draft: ComposerDraft, behavior: Prompt["streamingBehavior"], action: () => Promise<DesktopPromptResult>, deliveryId?: string) {
 		if (!idPattern.test(id)) throw new Error("无效的发送请求 ID。");
 		const digest = hash(JSON.stringify([draft, behavior]));
 		const active = this.active.get(id);
@@ -75,14 +78,14 @@ export class PromptReceipts {
 			if (active.digest !== digest) throw new Error(mismatch);
 			return active.promise;
 		}
-		const promise = this.run(id, digest, action);
+		const promise = this.run(id, digest, action, deliveryId);
 		this.active.set(id, { digest, promise });
 		try { return await promise; }
 		finally { this.active.delete(id); }
 	}
 
-	private async run(id: string, digest: string, action: () => Promise<DesktopPromptResult>): Promise<DesktopPromptResult> {
-		const intent: Receipt = { id, digest, status: "unknown" };
+	private async run(id: string, digest: string, action: () => Promise<DesktopPromptResult>, deliveryId?: string): Promise<DesktopPromptResult> {
+		const intent: Receipt = { id, digest, deliveryId, status: "unknown" };
 		const existing = await this.update(intent, "reserve");
 		if (existing) {
 			if (existing.digest !== digest) throw new Error(mismatch);
@@ -100,11 +103,27 @@ export class PromptReceipts {
 			throw error;
 		}
 		try {
-			await this.update({ id, digest, status: result.disposition }, "commit");
+			await this.update({ ...intent, status: result.disposition }, "commit");
 		} catch (error) {
 			throw new Error(uncertain, { cause: error });
 		}
 		return result;
+	}
+
+	// Called before the engine is opened. A durable admission can outlive
+	// the RPC response that would normally settle its request receipt.
+	async needsRecovery() {
+		await this.writes;
+		return (await this.read()).some(item => item.deliveryId && item.status === "unknown" && !this.active.has(item.id));
+	}
+
+	async recover(admissions: ReadonlyMap<string, "queued" | "started">, confirmed: ReadonlySet<string>) {
+		await this.writes;
+		for (const receipt of await this.read()) {
+			if (receipt.status !== "unknown" || !receipt.deliveryId || this.active.has(receipt.id)) continue;
+			const status = admissions.get(receipt.deliveryId) ?? (confirmed.has(receipt.deliveryId) ? "started" : undefined);
+			if (status) await this.update({ ...receipt, status }, "commit");
+		}
 	}
 
 	async remove() {
