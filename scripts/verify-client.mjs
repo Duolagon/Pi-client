@@ -1,6 +1,7 @@
 import { firstTestWindow } from "./test-window.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { once } from "node:events";
 import { access, chmod, cp, mkdir, mkdtemp, readFile, rm, stat, truncate, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -208,8 +209,14 @@ async function verifyClient() {
 		await page.screenshot({ path: join(screenshots, `client-${theme}.png`), scale: "css", animations: "disabled" });
 	};
 	await ready();
-	const restartClient = async () => {
-		await application.close();
+	const restartClient = async (crash = false) => {
+		if (crash) {
+			// Target only the Electron process we launched for this disposable profile.
+			const child = application.process();
+			const exited = once(child, "exit", { signal: AbortSignal.timeout(15000) });
+			assert.ok(child.kill("SIGKILL"));
+			assert.deepEqual(await exited, [null, "SIGKILL"]);
+		} else await application.close();
 		application = await electron.launch({
 			executablePath: executable,
 			args: testArgs,

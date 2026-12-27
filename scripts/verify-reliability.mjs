@@ -3,7 +3,7 @@ import { access, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 // One disposable project. Exercise the actual packaged renderer, RPC and disk state.
-// Run a single case with --reliability --case=queue (or path, clock, hide, parent, child).
+// Run a single case with --reliability --case=queue (or crash, withdrawal, path, clock, hide, parent, child).
 export function reliabilityCases({ application, page, project, snapshot, ready, idle, submit, restartClient, screenshots } = {}) {
 	const button = name => page.getByRole("button", { name, exact: true });
 	const input = () => page.getByRole("textbox", { name: "输入任务", exact: true });
@@ -33,9 +33,9 @@ export function reliabilityCases({ application, page, project, snapshot, ready, 
 		await ready();
 		await input().waitFor();
 	};
-	const restart = async () => {
+	const restart = async (crash = false) => {
 		const id = (await snapshot()).active.id;
-		({ page, application } = await restartClient());
+		({ page, application } = await restartClient(crash));
 		await input().waitFor();
 		assert.equal((await snapshot()).active.id, id);
 	};
@@ -79,6 +79,97 @@ export function reliabilityCases({ application, page, project, snapshot, ready, 
 			assert.deepEqual((await snapshot()).queuedMessages, []);
 			await shot("withdrawn");
 			await missing("wake.txt");
+		},
+		async crash() {
+			const first = "停止生成验证";
+			const queued = "强杀恢复 · 未执行的补充指令";
+			await submit(first);
+			await page.locator(".cl-transcript").getByText(/^流式恢复验证：/).first().waitFor();
+			await input().fill(queued);
+			await input().press("Enter");
+			await page.getByRole("region", { name: "排队的指令" }).waitFor();
+			const before = await snapshot();
+			assert.deepEqual(before.queuedMessages, [queued]);
+			assert.ok(before.turn?.active);
+			const originalId = before.queuedPromptGroups.items.followUp[0].id;
+			await shot("kill-before");
+			for (const crash of [true, false]) {
+				await restart(crash);
+				await button("撤回到输入框").waitFor();
+				const current = await snapshot();
+				assert.deepEqual(current.queuedMessages, [queued]);
+				assert.equal(current.queuedPromptGroups.items.followUp[0].id, originalId);
+				assert.equal(current.queuedPromptGroups.items.followUp[0].paused, true);
+				const users = current.messages.filter(m => m.role === "user");
+				assert.equal(users.length, 1);
+				assert.ok(JSON.stringify(users[0].content).includes(first));
+				assert.doesNotMatch(JSON.stringify(users[0].content), /pi-desktop-delivery|强杀恢复/);
+				assert.equal(await input().inputValue(), "");
+				assert.ok(!current.turn?.active);
+			}
+			await shot("kill-recovered");
+			await button("撤回到输入框").click();
+			await page.waitForFunction(text => document.querySelector('[aria-label="输入任务"]')?.value === text, queued);
+			assert.deepEqual((await snapshot()).queuedMessages, []);
+			await input().fill("");
+		},
+		async withdrawal() {
+			const text = "待取回指令";
+			const existing = "编辑中的草稿";
+			const attachment = () => button("移除附件 note.txt");
+			await submit("停止生成验证");
+			await page.locator(".cl-transcript").getByText(/^流式恢复验证：/).first().waitFor();
+			await input().fill(text);
+			await page.getByLabel("选择附件", { exact: true }).setInputFiles({
+				name: "note.txt", mimeType: "text/plain", buffer: Buffer.from("local test attachment"),
+			});
+			await attachment().waitFor();
+			await input().press("Enter");
+			await button("撤回到输入框").waitFor();
+			await button("停止任务").click();
+			await idle();
+			await input().fill(existing);
+			for (const committed of [false, true]) {
+				// Intercept only the synthetic profile's withdrawal transaction. The
+				// renderer must never reach its acknowledgement before the kill.
+				await page.evaluate(committed => {
+					const put = IDBObjectStore.prototype.put;
+					IDBObjectStore.prototype.put = function(value, key) {
+						const request = put.call(this, value, key);
+						if (this.name === "drafts" && Array.isArray(key) && key[1] === "withdraw") {
+							const tx = this.transaction;
+							tx.addEventListener(committed ? "complete" : "abort", event => {
+								event.stopImmediatePropagation();
+								document.body.dataset.transferBlocked = "true";
+							}, { capture: true });
+							if (!committed) queueMicrotask(() => tx.abort());
+						}
+						return request;
+					};
+				}, committed);
+				await button("撤回到输入框").click();
+				await page.waitForFunction(() => document.body.dataset.transferBlocked === "true");
+				await restart(true);
+				const expected = committed ? text + "\n\n" + existing : existing;
+				await page.waitForFunction(value => document.querySelector('[aria-label="输入任务"]')?.value === value, expected);
+				if (committed) {
+					await attachment().waitFor();
+					await button("撤回到输入框").waitFor({ state: "hidden" });
+				} else {
+					await button("撤回到输入框").waitFor();
+					assert.equal(await attachment().count(), 0);
+				}
+				const state = await snapshot();
+				assert.deepEqual(state.queuedMessages, committed ? [] : [text]);
+				assert.equal(state.messages.filter(m => m.role === "user").length, 1);
+				await shot(committed ? "withdraw-committed" : "withdraw-aborted");
+			}
+			await restart();
+			await attachment().waitFor();
+			assert.equal(await input().inputValue(), text + "\n\n" + existing);
+			assert.deepEqual((await snapshot()).queuedMessages, []);
+			await attachment().click();
+			await input().fill("");
 		},
 		async path() {
 			const text = "/tmp/project/README.md 请检查文档";
