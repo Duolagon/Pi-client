@@ -1,3 +1,4 @@
+import { useExitGuard } from "./useExitGuard.ts";
 import { cancellationTargets, isActiveTask as isActive, taskDescendants } from "../task-scope.ts";
 import { ExternalEffortSelect } from "./ExternalEffortSelect.tsx";
 import { useEffect, useState } from "react";
@@ -22,6 +23,8 @@ import { taskStopLabel } from "./subagent-panel-state.ts";
 import { computeChecklistEta, computeMonitorTiming, computeTodoTiming } from "../task-eta.ts";
 import { truncateText } from "../delegation-limits.ts";
 import type { Conversation, CronJobRecord, DesktopTask, ExternalExecutor, ExternalProvider, ExternalTask, MonitorRecord, TaskProgress, TeamRecord, TodoRecord, WorkflowRecord, WorktreeInfo } from "../shared.ts";
+
+const tabCount = (count: number) => count > 0 ? " (" + count + ")" : "";
 
 const TASK_STATUS_LABELS: Record<string, string> = {
 	running: "运行中",
@@ -150,6 +153,7 @@ export function TasksDrawer({
 		newPrompt: "", newExecutor: "pi", nativeModel: "", nativeEffort: "", isolation: "worktree",
 	});
 	const { newPrompt, newExecutor, nativeModel, nativeEffort, isolation } = draft;
+	useExitGuard(!!newPrompt);
 	const [launchError, setLaunchError] = useState("");
 	const updateDraft = (patch: Partial<TaskLaunchDraft>) => {
 		const next = { ...draft, ...patch };
@@ -465,29 +469,29 @@ export function TasksDrawer({
 			<div className="simple-dialog">
 				<SlidingTabList className="cc-modal-tabs" role="tablist">
 					<button type="button" role="tab" aria-selected={tab === "tasks"} onClick={() => setTab("tasks")}>
-						任务与子 Agent ({totalTasks})
+						任务与子 Agent{tabCount(totalTasks)}
 					</button>
 					{conversationId && (
 						<button type="button" role="tab" aria-selected={tab === "remote"} onClick={() => setTab("remote")}>
-							远端任务 ({remoteJobs.length})
+							远端任务{tabCount(remoteJobs.length)}
 						</button>
 					)}
 					<button type="button" role="tab" aria-selected={tab === "todos"} onClick={() => setTab("todos")}>
-						<ListTodo size={13} /> 任务清单 ({todos.length})
+						<ListTodo size={13} /> 任务清单{tabCount(todos.length)}
 					</button>
 					<button type="button" role="tab" aria-selected={tab === "cron"} onClick={() => setTab("cron")}>
-						<Clock size={13} /> 定时唤醒 ({cronJobs.length})
+						<Clock size={13} /> 定时唤醒{tabCount(cronJobs.length)}
 					</button>
 					<button type="button" role="tab" aria-selected={tab === "workflows"} onClick={() => setTab("workflows")}>
-						<Workflow size={13} /> 工作流 ({workflows.length})
+						<Workflow size={13} /> 工作流{tabCount(workflows.length)}
 					</button>
 					{agentTeams && (
 						<button type="button" role="tab" aria-selected={tab === "teams"} onClick={() => setTab("teams")}>
-							<Users size={13} /> 团队 ({team ? team.members.length : 0})
+							<Users size={13} /> 团队{tabCount(team ? team.members.length : 0)}
 						</button>
 					)}
 					<button type="button" role="tab" aria-selected={tab === "worktrees"} onClick={() => setTab("worktrees")}>
-						<GitBranch size={13} /> Worktrees ({worktrees.length})
+						<GitBranch size={13} /> Worktrees{tabCount(worktrees.length)}
 					</button>
 				</SlidingTabList>
 
@@ -814,7 +818,7 @@ export function TasksDrawer({
 										</div>
 									);
 								})}
-								{!totalTasks && <p className="subtle-note">暂无后台任务、Monitor 或模型子 Agent。</p>}
+								{!totalTasks && <div className="pi-task-empty"><strong>还没有后台任务</strong><span>在上方输入指令并启动，执行进度和待确认事项会显示在这里。</span></div>}
 							</div>
 						)}
 					</div>
@@ -885,7 +889,7 @@ export function TasksDrawer({
 								</div>
 								);
 							})}
-							{!todos.length && <p className="subtle-note">还没有任务清单。<button type="button" className="cc-mini-btn" onClick={() => onInsertExample("请将当前需求拆分为可验收的任务，创建任务清单，暂不修改代码。")}>插入清单示例</button></p>}
+							{!todos.length && <span className="pi-task-empty"><strong>把需求拆成可验收的步骤</strong><span>插入示例后可继续编辑，发送后创建任务清单。</span><button type="button" className="secondary-button" onClick={() => onInsertExample("请将当前需求拆分为可验收的任务，创建任务清单，暂不修改代码。")}>插入清单示例</button></span>}
 						</div>
 					</div>
 					);
@@ -929,7 +933,7 @@ export function TasksDrawer({
 									</div>
 								</div>
 							))}
-							{!cronJobs.length && <p className="subtle-note">还没有定时唤醒。发送指令后才会启动。<button type="button" className="cc-mini-btn" onClick={() => onInsertExample("/loop 5m 检查状态")}>插入定时示例</button></p>}
+							{!cronJobs.length && <span className="pi-task-empty"><strong>定期检查任务进度</strong><span>插入示例后可调整时间间隔，发送后才会启动。</span><button type="button" className="secondary-button" onClick={() => onInsertExample("/loop 5m 检查状态")}>插入定时示例</button></span>}
 						</div>
 					</div>
 				)}
@@ -976,7 +980,7 @@ export function TasksDrawer({
 									</div>
 								</div>
 							))}
-							{!workflows.length && <p className="subtle-note">模型启动工作流后，可以在这里跟踪各阶段进度。<button type="button" className="cc-mini-btn" onClick={() => setTab("tasks")}>返回任务列表</button></p>}
+							{!workflows.length && <span className="pi-task-empty"><strong>还没有工作流</strong><span>模型启动工作流后，可在这里跟踪各阶段进度。</span><button type="button" className="secondary-button" onClick={() => setTab("tasks")}>返回任务列表</button></span>}
 						</div>
 					</div>
 				)}
@@ -1073,7 +1077,7 @@ export function TasksDrawer({
 								</SurfacePresence>
 								</div>
 							))}
-							{!worktrees.length && <p className="subtle-note">选择隔离方式启动后台任务后，可在此查看和合并独立工作区。<button type="button" className="cc-mini-btn" onClick={() => setTab("tasks")}>返回任务列表</button></p>}
+							{!worktrees.length && <span className="pi-task-empty"><strong>还没有独立工作区</strong><span>启动后台任务时选择 Worktree 隔离，即可在这里查看和合并改动。</span><button type="button" className="secondary-button" onClick={() => setTab("tasks")}>返回任务列表</button></span>}
 						</div>
 					</div>
 				)}

@@ -1,3 +1,4 @@
+import { useExitGuard } from "./useExitGuard.ts";
 import { ModelBudgetEditor } from "./ModelBudgetEditor.tsx";
 import { parseBudgets } from "../model-budget.ts";
 import { ChatGPTConnection } from "./ChatGPTConnection.tsx";
@@ -92,7 +93,7 @@ const searchFields: Record<Section, SearchField[]> = {
 		})),
 	],
 	budget: [
-		{ label: "限额模型", keywords: "模型限额 模型预算 token 折算 api 报价 单价" },
+		{ label: "限额模型", keywords: "模型限额 模型预算 token 折算 api 报价 单价 用量统计 额度上限" },
 		{ label: "单个会话费用上限", keywords: "cost budget 预算" },
 		{ label: "账户余额底线", keywords: "balance" },
 		{ label: "状态栏显示账户余额" },
@@ -484,6 +485,7 @@ export function SettingsDialog({
 		connection: changed.connection || connectionChanged || otherDrafts.length > 0,
 	};
 	const hasUnsavedSettings = Object.values(dirtySections).some(Boolean);
+	useExitGuard(hasUnsavedSettings);
 	const finishGeneralSave = () => {
 		const drafts = [
 			...(multiDirty ? ["Multi 协作方案"] : []),
@@ -704,7 +706,7 @@ export function SettingsDialog({
 	};
 	const [extensionsExpanded, setExtensionsExpanded] = useState(false);
 	const navItems = [
-		{ id: "connection" as const, label: "连接与模型", keywords: "chatgpt gpt 订阅 codex", icon: Plug },
+		{ id: "connection" as const, label: "连接与模型", keywords: "chatgpt gpt 订阅 codex 订阅额度 剩余额度 周额度 订阅用量", icon: Plug },
 		{ id: "appearance" as const, label: "权限与外观", keywords: "", icon: ShieldCheck },
 		{ id: "budget" as const, label: "预算与通知", keywords: "", icon: Bell },
 		{ id: "network" as const, label: "网络与证书", keywords: "", icon: Globe },
@@ -734,12 +736,14 @@ export function SettingsDialog({
 	const visibleHubItems = onOpenHub
 		? (navQuery ? hubItems.filter((item) => `${item.label} ${item.keywords}`.toLowerCase().includes(navQuery)) : hubItems)
 		: [];
+	const preview = navQuery && !visibleNavItems.length;
+	const subscriptionQuery = (query: string) => /gpt|订阅|codex|chat|额度|用量/.test(query);
 	const clearSearch = () => {
 		setNavFilter("");
 		searchRef.current?.focus();
 	};
 	const openResult = (target: Section) => {
-		if (target === "connection" && /gpt|订阅|codex|chat/.test(navQuery)) return reveal(target, { label: "ChatGPT 订阅" });
+		if (target === "connection" && subscriptionQuery(navQuery)) return reveal(target, { label: "ChatGPT 订阅" });
 		const field = searchField(target, navQuery);
 		// A search should never enable a setting as a side effect.
 		if (target === "connection" && mode === "custom" && /协议|api 地址|接口地址|base url|模型 id/.test(navQuery)) {
@@ -774,6 +778,7 @@ export function SettingsDialog({
 					} else if (event.key.toLowerCase() === "s") {
 						event.preventDefault();
 						event.stopPropagation();
+						if (preview) return;
 						if (activeSection === "multi") multiActions?.querySelector<HTMLButtonElement>("[data-save-profile]")?.click();
 						else if (!saveBlocked) event.currentTarget.requestSubmit();
 					}
@@ -799,7 +804,7 @@ export function SettingsDialog({
 				}}
 				onSubmit={(event) => {
 					event.preventDefault();
-					if (activeSection !== "multi") void save();
+					if (!preview && activeSection !== "multi") void save();
 				}}
 			>
 				{!connectionOnly && (
@@ -833,7 +838,11 @@ export function SettingsDialog({
 									event.preventDefault();
 									if (!navQuery) return;
 									if (visibleNavItems.length) openResult(visibleNavItems[0].id);
-									else formRef.current?.querySelector<HTMLButtonElement>(".cc-settings-nav button:enabled")?.focus();
+									else if (visibleHubItems.length && !hasUnsavedSettings && !pending) {
+										const first = formRef.current?.querySelector<HTMLButtonElement>(".cc-hub-jump-btn:enabled");
+										first?.focus();
+										first?.click();
+									}
 								}}
 								onChange={(e) => {
 									const next = e.target.value;
@@ -842,6 +851,7 @@ export function SettingsDialog({
 									if (q) {
 										const hit = filterSections(q)[0];
 										if (hit && hit.id !== section) setSection(hit.id);
+										if (hit?.id === "connection") setSubscriptionTab(subscriptionQuery(q));
 									}
 								}}
 							/>
@@ -903,7 +913,17 @@ export function SettingsDialog({
 						)}
 					</nav>
 				)}
-				<div className="cc-settings-main">
+				{preview && <section className="pi-settings-results" aria-label="设置搜索结果">
+					<h3>{visibleHubItems.length ? "项目工具与扩展" : "未找到相关设置"}</h3>
+					{visibleHubItems.length ? <>
+						<p>{hasUnsavedSettings ? "请先清空搜索并保存当前更改。" : "按回车打开第一项，按 Esc 清空搜索。"}</p>
+						{visibleHubItems.map(item => <button key={item.id} type="button" className="secondary-button cc-hub-jump-btn" aria-haspopup="dialog"
+							disabled={hasUnsavedSettings || pending} aria-label={"打开" + item.label}
+							onClick={() => onOpenHub?.(item.id)}><item.icon size={15} />打开{item.label}</button>)}
+					</> : <p>可搜索「订阅」「额度」「模型」「权限」或「工具」。</p>}
+					<button type="button" className="cc-mini-btn" onClick={clearSearch}>返回全部设置</button>
+				</section>}
+				<div className="cc-settings-main" hidden={!!preview}>
 				{(activeSection === "multi" || multiDirty) && <div className="cc-settings-pane" hidden={activeSection !== "multi"}>
 					<MultiProfileEditor settings={settings} apply={apply} actions={activeSection === "multi" ? multiActions : null} onDirty={setMultiDirty} />
 				</div>}

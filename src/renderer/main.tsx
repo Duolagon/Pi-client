@@ -1,3 +1,4 @@
+import { useExitGuard } from "./useExitGuard.ts";
 import { CHATGPT_PROVIDER } from "../chatgpt-types.ts";
 import { SubscriptionStrip, useSubscriptionAccount } from "./SubscriptionUsage.tsx";
 import { subscriptionSummary } from "../model-budget.ts";
@@ -943,6 +944,8 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const externalApproval = externalApprovalTask?.pendingApprovals[0];
 	const activeTaskCount = taskList.filter((t) => t.status === "running" || t.status === "queued").length;
 	const waitingTaskCount = taskList.filter((t) => t.status === "waiting_for_input").length;
+	useExitGuard(running || bashBusy || planApplying || activeTaskCount + waitingTaskCount > 0, "work");
+	useExitGuard(memoryDrafts.current.size > 0 || Array.from(taskDrafts.current.values()).some(draft => !!draft.newPrompt));
 	const switchTo = (operation: () => ReturnType<DesktopAPI["snapshot"]>) => {
 		if (planApplyingRef.current) return;
 		setSearching(false);
@@ -2401,7 +2404,12 @@ function Desktop({ api }: { api: DesktopAPI }) {
 							</button>
 							<SurfacePresence show={moreMenuOpen} direction="down">
 								{(moreMenuNodeRef) => (
-								<div ref={moreMenuNodeRef} className="cc-more-menu" role="menu" aria-label="更多工具菜单">
+								<div ref={moreMenuNodeRef} className="cc-more-menu" role="menu" aria-label="更多工具菜单"
+									onClickCapture={event => {
+										// Restore a stable opener before the ephemeral menu item unmounts.
+										const item = (event.target as Element).closest('[role="menuitem"]');
+										if (item && item !== extensionButton.current) moreMenuTrigger.current?.focus({ preventScroll: true });
+									}}>
 									<div className="cc-more-group">
 										<button type="button" role="menuitem" ref={extensionButton} className="cc-more-item pi-more-next"
 											onClick={() => changeToolsPage(!extensionsOpen)}>

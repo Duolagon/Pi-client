@@ -8611,6 +8611,13 @@ export class DesktopService {
 		});
 	}
 
+	hasWorkAtExit(): boolean {
+		return this.auxiliaryRuns.size > 0 || this.grailRuns.size > 0 ||
+			this.monitors.list().some(m => m.status === "running") ||
+			Array.from(this.runtimes.values()).some(runtime => runtime.busy || runtime.bashBusy ||
+				runtime.state?.isStreaming || runtime.state?.isCompacting || runtime.pendingUI.size);
+	}
+
 	async close(): Promise<void> {
 		this.chatgptLogin?.abort();
 		this.closed = true;

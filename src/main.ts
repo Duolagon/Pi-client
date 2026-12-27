@@ -62,6 +62,21 @@ let window: BrowserWindow | null = null;
 let service: DesktopService;
 let ready: Promise<unknown>;
 let quitting = false;
+let exitState = { draft: false, work: false };
+
+// Run before service.close() aborts jobs, for both the traffic light and Cmd+Q.
+function confirmExit() {
+	const { draft } = exitState;
+	const work = exitState.work || service?.hasWorkAtExit();
+	if (!window || window.isDestroyed() || (!draft && !work)) return true;
+	return dialog.showMessageBoxSync(window, {
+		type: "warning",
+		message: draft ? "尚有未保存的更改，确定退出？" : "仍有任务在执行，确定退出？",
+		detail: [draft && "未保存的编辑内容将丢失。", work && "退出会中断本机执行中的任务。"].filter(Boolean).join(""),
+		buttons: ["取消", draft ? "放弃更改并退出" : "停止并退出"],
+		cancelId: 0, defaultId: 0, noLink: true,
+	}) === 1;
+}
 let grailWorkspaceWatch: { project: string; close: () => void } | undefined;
 let grailWatchConversationId: string | undefined;
 const indexPath = join(__dirname, "index.html");
@@ -230,7 +245,8 @@ function createWindow() {
 	};
 	window.on("resize", scheduleSaveBounds);
 	window.on("move", scheduleSaveBounds);
-	window.on("close", () => {
+	window.on("close", (event) => {
+		if (!quitting && !confirmExit()) { event.preventDefault(); return; }
 		clearTimeout(saveBoundsTimer);
 		persistWindowState();
 	});
@@ -250,6 +266,7 @@ function createWindow() {
 	window.on("responsive", () => log.info("window-responsive"));
 	window.on("focus", () => updateDock());
 	window.on("closed", () => {
+		exitState = { draft: false, work: false };
 		watchGrailWorkspace(undefined);
 		grailWatchConversationId = undefined;
 		window = null;
@@ -368,6 +385,10 @@ function installHandlers() {
 			await ready;
 			return action(...args);
 		});
+	handle("pi:exit-state", async (draft, work) => {
+		if (typeof draft !== "boolean" || typeof work !== "boolean") throw new Error("退出状态无效。");
+		exitState = { draft, work };
+	});
 	handle("pi:preview:check", (url, mobile) => checkPreview(string(url, "预览地址", 4096), mobile === true));
 	handle("pi:preview:probe", (url) => probePreview(string(url, "预览地址", 4096)));
 	handle("pi:remote-jobs:list", (id) => service.listRemoteJobs(string(id, "会话 ID", 200)));
@@ -1008,6 +1029,7 @@ app.on("window-all-closed", () => app.quit());
 app.on("before-quit", (event) => {
 	if (quitting || !service) return;
 	event.preventDefault();
+	if (!confirmExit()) return;
 	quitting = true;
 	void service.close().finally(() => app.quit());
 });

@@ -889,6 +889,7 @@ export interface DesktopWorkflowAPI {
 	onEvent(listener: (event: WorkflowEvent) => void): () => void;
 }
 export interface DesktopAPI {
+	setExitState(draft: boolean, work: boolean): Promise<void>;
 	externalAgents: DesktopExternalAgentsAPI;
 	chatgptStatus(login?: boolean, refresh?: boolean): Promise<import("./chatgpt-types.ts").SubscriptionStatus>;
 	multiCatalog(mode?: "auto" | "refresh"): Promise<import("./multi-profiles.ts").MultiCatalog>;

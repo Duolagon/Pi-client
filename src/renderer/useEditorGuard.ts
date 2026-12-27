@@ -1,3 +1,4 @@
+import { useExitGuard } from "./useExitGuard.ts";
 import { useLayoutEffect, useRef, useState } from "react";
 import { useConfirmation } from "./ConfirmationDialog.tsx";
 
@@ -14,6 +15,7 @@ export function useEditorGuard(label: string, fields: unknown, busy: boolean) {
 		}
 	});
 	const dirty = baseline !== value;
+	useExitGuard(dirty || busy);
 	const reset = () => { resetting.current = true; };
 	const leave = async (next: () => void) => {
 		if (busy) return;

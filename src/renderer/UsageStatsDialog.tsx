@@ -87,6 +87,7 @@ export function UsageStatsDialog({ close, snapshot, account, fees }: {
 					<button type="button" aria-pressed={subscription} onClick={() => setSubscription(true)}>订阅用量</button>
 					<button type="button" aria-pressed={!subscription} onClick={() => setSubscription(false)}>全部用量 · 30 天</button>
 				</div>}
+				<div className="pi-usage-scroll" key={subscription ? "sub" : "all"}>
 				{subscription && <SubscriptionDashboard snapshot={snapshot} report={report} fees={fees} account={account} />}
 				{!subscription && <p className="subtle-note">
 					近 30 天的本地记录，含子 Agent、压缩、分支摘要及已保存的核验和鉴定。美元费用按模型报价估算，缺少报价或用量的部分未计入。
@@ -154,6 +155,7 @@ export function UsageStatsDialog({ close, snapshot, account, fees }: {
 						)}
 					</>
 				)}
+				</div>
 				<div className="dialog-actions">
 					<button type="button" className="secondary-button" disabled={loading || account.loading} onClick={() => {
 						run();

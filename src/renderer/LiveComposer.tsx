@@ -1369,6 +1369,7 @@ export function LiveComposer({
 			<input
 				ref={fileInput}
 				type="file"
+				tabIndex={-1}
 				multiple
 				className="visually-hidden"
 				aria-label="选择附件"

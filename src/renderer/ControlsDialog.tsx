@@ -1,3 +1,4 @@
+import { useExitGuard } from "./useExitGuard.ts";
 import { useEffect, useRef, useState } from "react";
 import { BookMarked, Cpu, Download, Play, Plus, ShieldCheck, Trash2, Upload, Webhook, Wrench } from "lucide-react";
 import { editorErrorMessage, useEditorGuard } from "./useEditorGuard.ts";
@@ -38,6 +39,12 @@ const HOOK_EVENTS: HookEventName[] = [
 	"Notification",
 ];
 
+const toolSummary: Record<string, string> = {
+	read: "读取文件和图片", bash: "在项目中执行命令", powershell: "运行 PowerShell 命令",
+	write: "创建或覆盖文件", edit: "替换文件中的指定内容", grep: "按内容搜索", find: "按名称查找文件",
+	ls: "列出目录内容", web_search: "联网搜索",
+};
+
 export function ControlsDialog({
 	conversationId,
 	project,
@@ -64,12 +71,16 @@ export function ControlsDialog({
 	const [executors, setExecutors] = useState<ExecutorStatus[]>([]);
 	const [checkingExecutors, setCheckingExecutors] = useState(false);
 	const [filter, setFilter] = useState("");
-	const [scope, setScope] = useState<PermissionScope>("project");
+	const defaultScope = project ? "project" : conversationId ? "conversation" : "global";
+	const [scope, setScope] = useState<PermissionScope>(defaultScope);
+	const [savedScope, setSavedScope] = useState<PermissionScope>(defaultScope);
+	const invalidScope = (scope === "project" && !project) || (scope === "conversation" && !conversationId);
 	const [loading, setLoading] = useState(true);
 
 	// Permission rule form
+	const [savingRule, setSavingRule] = useState(false);
 	const [ruleTool, setRuleTool] = useState("bash");
-	const [ruleAction, setRuleAction] = useState<PermissionAction>("allow");
+	const [ruleAction, setRuleAction] = useState<PermissionAction>("ask");
 	const [rulePath, setRulePath] = useState("");
 	const [ruleCmd, setRuleCmd] = useState("");
 	const [syncMsg, setSyncMsg] = useState("");
@@ -104,6 +115,9 @@ export function ControlsDialog({
 	const [skillError, setSkillError] = useState("");
 	const guard = useEditorGuard(" Skill ", [skillName, skillDesc, skillBody, skillScope], savingSkill);
 
+	const ruleDirty = scope !== savedScope || ruleTool !== "bash" || ruleAction !== "ask" || !!rulePath || !!ruleCmd;
+	const pendingConfig = ruleDirty || !!hookCommand || !!hookUrl || !!hookMatcher || !!hookEnvVars;
+	useExitGuard(pendingConfig || savingRule);
 	const editSkill = (item?: SkillDefinitionEntry) => {
 		guard.reset();
 		setEditing(item);
@@ -195,12 +209,13 @@ export function ControlsDialog({
 	};
 
 	const toggleTool = async (tool: DesktopToolInfo, enabled: boolean | null) => {
+		if (invalidScope) return;
 		try {
 			setTools(
 				await window.pi.tools.setEnabled({
 					name: tool.name,
 					enabled,
-					scope: scope === "project" && !project ? "global" : scope,
+					scope,
 					conversationId,
 					project,
 				}),
@@ -212,29 +227,42 @@ export function ControlsDialog({
 
 	const addRule = async (event: React.FormEvent) => {
 		event.preventDefault();
-		if (!ruleTool.trim()) return;
-		const effectiveScope: PermissionScope = scope === "project" && !project ? "global" : scope;
+		if (!ruleTool.trim() || savingRule || invalidScope) return;
 		const rule: PermissionRule = {
 			id: `ui-${Date.now().toString(36)}`,
-			scope: effectiveScope,
-			project: effectiveScope === "project" ? project : undefined,
-			conversationId: effectiveScope === "conversation" ? conversationId : undefined,
+			scope,
+			project: scope === "project" ? project : undefined,
+			conversationId: scope === "conversation" ? conversationId : undefined,
 			action: ruleAction,
 			tool: ruleTool.trim(),
 			path: rulePath.trim() || undefined,
 			command: ruleCmd.trim()
-				? ruleCmd.trim().includes(" ")
+				? /\s/.test(ruleCmd.trim())
 					? { type: "prefix", argv: ruleCmd.trim().split(/\s+/) }
 					: { type: "exact", value: ruleCmd.trim() }
 				: undefined,
 		};
+		if (rule.action === "allow") {
+			const where = scope === "global" ? "所有项目" : scope === "project" ? "当前项目" : "当前会话";
+			const limits = [rule.path && "路径 " + rule.path, rule.command && (rule.command.type === "prefix" ? "命令前缀 " : "精确命令 ") + ruleCmd.trim()].filter(Boolean);
+			if (!await guard.confirm({
+				title: limits.length ? "确认添加允许规则？" : "允许此范围内的所有匹配操作？",
+				message: where + " · " + rule.tool + " · " + (limits.join("，") || "不限制路径和命令") +
+					"。匹配的操作可能无需再次确认。禁止规则和沙箱仍然生效。",
+				confirmLabel: "确认允许", destructive: true,
+			})) return;
+		}
+		setSavingRule(true);
 		try {
 			setPerms(await window.pi.permissions.upsert(rule));
+			setSavedScope(scope);
+			setRuleAction("ask");
+			setRuleTool("bash");
 			setRulePath("");
 			setRuleCmd("");
 		} catch (error) {
 			fail(error);
-		}
+		} finally { setSavingRule(false); }
 	};
 
 	const removeRule = async (id: string) => {
@@ -365,8 +393,8 @@ export function ControlsDialog({
 	};
 
 	const requestClose = async () => {
-		if (savingSkill) return;
-		if (hookCommand || hookUrl || hookMatcher || hookEnvVars || rulePath || ruleCmd) {
+		if (savingSkill || savingRule) return;
+		if (pendingConfig) {
 			if (await guard.confirm({ title: "放弃未保存的配置更改？", message: "未添加的规则、Hook 或 Skill 将丢失。", confirmLabel: "放弃更改", destructive: true })) close();
 		} else await guard.leave(close);
 	};
@@ -408,6 +436,7 @@ export function ControlsDialog({
 						<span>作用域：</span>
 						<SelectPopover
 							ariaLabel="规则作用域"
+							disabled={savingRule}
 							direction="down"
 							value={scope}
 							options={[
@@ -415,7 +444,10 @@ export function ControlsDialog({
 								{ value: "project", label: "当前项目", disabled: !project },
 								{ value: "global", label: "全局默认" },
 							]}
-							onChange={(val) => setScope(val as PermissionScope)}
+							onChange={(val) => {
+								setScope(val as PermissionScope);
+								if (tab === "tools" && !ruleDirty) setSavedScope(val as PermissionScope);
+							}}
 						/>
 					</div>
 				)}
@@ -439,7 +471,10 @@ export function ControlsDialog({
 											<span className="cc-source-tag">{tool.namespace || tool.source}</span>
 											{tool.deferred && <span className="cc-source-tag muted">延迟加载</span>}
 										</div>
-										<p className="cc-tool-ctrl-desc">{tool.description}</p>
+										<details className="pi-tool-description">
+											<summary>{toolSummary[tool.name] ?? "查看工具说明"}</summary>
+											<p>{tool.description}</p>
+										</details>
 									</div>
 									<div className="cc-tool-ctrl-actions">
 										{tool.override !== undefined && (
@@ -488,7 +523,7 @@ export function ControlsDialog({
 								<span>拦截已识别的本机推理与评测命令（此项目）</span>
 							</label>
 						)}
-						<form className="cc-rule-form" onSubmit={(e) => void addRule(e)}>
+						<form className="cc-rule-form" inert={savingRule} onSubmit={(e) => void addRule(e)}>
 							<SelectPopover
 								ariaLabel="规则动作"
 								direction="down"
@@ -502,8 +537,8 @@ export function ControlsDialog({
 							/>
 							<input aria-label="工具匹配" placeholder="工具 (如 bash, read, mcp__*)" value={ruleTool} onChange={(e) => setRuleTool(e.target.value)} />
 							<input aria-label="路径匹配" placeholder="路径 glob (可选，如 **/.env)" value={rulePath} onChange={(e) => setRulePath(e.target.value)} />
-							<input aria-label="命令匹配" placeholder="命令前缀 (可选，如 npm test)" value={ruleCmd} onChange={(e) => setRuleCmd(e.target.value)} />
-							<button type="submit" className="primary-button">
+							<input aria-label="命令匹配" placeholder="命令（可选，如 npm test）" value={ruleCmd} onChange={(e) => setRuleCmd(e.target.value)} />
+							<button type="submit" disabled={!ruleTool.trim() || savingRule || invalidScope} className="primary-button">
 								<Plus size={14} /> 添加
 							</button>
 						</form>

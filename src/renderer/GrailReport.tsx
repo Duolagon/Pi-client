@@ -102,6 +102,10 @@ export function GrailReportDialog({
 				</div>
 				<div className="cc-evidence-overview">
 					<strong>代码质量 · {verdict.files.length} 个文件 · {objective?.runs.length ?? 0} 项检查记录</strong>
+					{verdict.files.length > 0 && <span className="pi-review-source">
+						{verdict.files.slice(0, 3).map(file => file.path).join(" · ")}{verdict.files.length > 3 ? " 等" : ""}
+						{evidence && ` · 快照 ${evidence.selectedTree.slice(0, 8)}`}
+					</span>}
 					<p>{verdict.reasons[0] ?? "请核对下方检查记录和需求覆盖情况。"}</p>
 					<small>{verdict.grade === "unjudgeable" ? "证据不足，补齐检查后再鉴定。" :
 						verdict.grade === "granted" || verdict.grade === "grail" ? "请对照需求与改动，确认后再封存。" :
@@ -179,12 +183,11 @@ export function GrailReportDialog({
 					</section>
 				)}
 				{blind?.solution && (
-					<section>
-						<h4>盲解要点（评审只看需求和改动前的仓库）</h4>
+					<AnimatedDetails summary="盲解要点 · 仅依据需求和改动前的仓库">
 						<dl className="cc-grail-blind">
 							<dt>根因</dt>
 							<dd>{blind.solution.rootCause}</dd>
-							<dt>下刀点</dt>
+							<dt>修改位置</dt>
 							<dd>{blind.solution.cutPoint}</dd>
 							<dt>规模</dt>
 							<dd>
@@ -204,7 +207,7 @@ export function GrailReportDialog({
 								</>
 							)}
 						</dl>
-					</section>
+					</AnimatedDetails>
 				)}
 				{distortion && distortion.hits.length > 0 && (
 					<section>

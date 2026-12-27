@@ -1,3 +1,5 @@
+import { useExitGuard } from "./useExitGuard.ts";
+import { CHATGPT_PROVIDER, unknownSubscriptionWindow } from "../chatgpt-types.ts";
 import { useReducer, useEffect, useRef, useState } from "react";
 import { Archive, BookOpen, Info, Layers, Plus, Save, Sparkles, Trash2 } from "lucide-react";
 import { Modal } from "../prototype/ui.tsx";
@@ -52,7 +54,7 @@ export function MemoryStatusDialog({
 	const [confirmRuleDelete, setConfirmRuleDelete] = useState(false);
 	const [compactInstructions, setCompactInstructions] = useState("");
 	const [tools, setTools] = useState<DesktopToolInfo[]>([]);
-	const [hoveredSeg, setHoveredSeg] = useState<"inst" | "tools" | "conv" | null>(null);
+	useExitGuard(drafts.size > 0 || saving);
 	const [reportRevision, setReportRevision] = useState(0);
 	const loadedConversation = useRef<string | undefined>(undefined);
 	const activeId = snapshot.active?.id;
@@ -205,10 +207,10 @@ export function MemoryStatusDialog({
 	const remainingTokens = totalTokens !== null && totalWindow !== null ? Math.max(0, totalWindow - totalTokens) : null;
 	const estimatedInstructions = report?.estimatedInstructionsTokens ?? 0;
 	const estimatedTools = report?.estimatedToolsTokens ?? 0;
-	const conversationTokens = totalTokens === null ? null : Math.max(0, totalTokens - estimatedInstructions - estimatedTools);
-	const pctInstructions = totalWindow && totalTokens !== null ? Math.min(totalTokens, estimatedInstructions) / totalWindow * 100 : 0;
-	const pctTools = totalWindow && totalTokens !== null ? Math.min(Math.max(0, totalTokens - estimatedInstructions), estimatedTools) / totalWindow * 100 : 0;
-	const pctConv = totalWindow && conversationTokens !== null ? conversationTokens / totalWindow * 100 : 0;
+	const subscription = model?.provider === CHATGPT_PROVIDER;
+	const advertised = subscription ? (snapshot.subscriptionAccount?.models.find(m => m.id === model.id)
+		?? snapshot.settings.chatgpt?.models.find(m => m.id === model.id)) : undefined;
+	const fallback = subscription && totalWindow === unknownSubscriptionWindow && !advertised?.contextWindow;
 	const autoCompactionEnabled = report?.autoCompactionEnabled ?? snapshot.state?.autoCompactionEnabled ?? null;
 	const compactionThreshold = report?.compactionThreshold ?? null;
 	const waitingForUsage = totalTokens === null && (ctxUsage?.tokens === null || snapshot.messages.some((message) => message.role === "compactionSummary"));
@@ -218,7 +220,7 @@ export function MemoryStatusDialog({
 
 	return (
 		<Modal title="项目记忆与会话状态" close={close} wide>
-			<div className="simple-dialog">
+			<div className={tab === "memory" ? "simple-dialog pi-memory" : "simple-dialog"}>
 				<SlidingTabList className="cc-modal-tabs" role="tablist">
 					<button type="button" role="tab" aria-selected={tab === "memory"} onClick={() => setTab("memory")}>
 						<BookOpen size={14} /> 项目记忆 (/memory)
@@ -234,6 +236,7 @@ export function MemoryStatusDialog({
 				<div key={tab} className="cc-tab-panel">
 				{tab === "memory" && (
 					<div className="cc-controls-body">
+						<div className="pi-memory-scroll">
 						<div className="cc-rewind-head">
 							<SlidingTabList variant="pill" className="cc-memory-switch">
 								{sources.map((entry) => (
@@ -333,6 +336,7 @@ export function MemoryStatusDialog({
 							onChange={(e) => editDraft(e.target.value)}
 							disabled={!canEdit}
 						/>
+						</div>
 						<div className="dialog-actions">
 							{activeSource && drafts.has(activeSource.path) && (
 								<button type="button" className="cc-mini-btn" disabled={saving} onClick={() => editDraft(activeSource.content)}>放弃当前草稿</button>
@@ -368,55 +372,17 @@ export function MemoryStatusDialog({
 							</div>
 							{waitingForUsage && <span className="subtle-note">模型下次回复后会更新占用量。</span>}
 							{totalTokens !== null && (
-								<div className={`cc-context-bar ${hoveredSeg ? `has-hover hover-${hoveredSeg}` : ""}`.trim()} aria-label="上下文分段占用条">
-									<div
-										className="cc-ctx-seg inst"
-										style={{ width: `${pctInstructions}%` }}
-										title="指令与记忆文件"
-										onMouseEnter={() => setHoveredSeg("inst")}
-										onMouseLeave={() => setHoveredSeg(null)}
-									/>
-									<div
-										className="cc-ctx-seg tools"
-										style={{ width: `${pctTools}%` }}
-										title="激活工具与 MCP Schema"
-										onMouseEnter={() => setHoveredSeg("tools")}
-										onMouseLeave={() => setHoveredSeg(null)}
-									/>
-									<div
-										className="cc-ctx-seg conv"
-										style={{ width: `${pctConv}%` }}
-										title="对话与工具输出"
-										onMouseEnter={() => setHoveredSeg("conv")}
-										onMouseLeave={() => setHoveredSeg(null)}
-									/>
+								<div className="cc-context-bar" aria-label="上下文分段占用条">
+									<div className="cc-ctx-seg conv" style={{ width: `${Math.min(100, Math.max(0, contextPercent ?? 0))}%` }} />
 								</div>
 							)}
+							{subscription && <small className="subtle-note">
+								{fallback ? "未获取模型容量，当前窗口为保守估值。" : "使用当前订阅模型的可用窗口。"}
+								Codex 单次传输另限 1,048,576 个字符，超限时会先缩短工具输出，再精简早期记录。
+							</small>}
 							<div className="cc-context-legend">
-								<span
-									className={hoveredSeg === "inst" ? "is-active" : undefined}
-									onMouseEnter={() => setHoveredSeg("inst")}
-									onMouseLeave={() => setHoveredSeg(null)}
-								>
-									<i className="inst" /> 指令与规则 (~{report?.estimatedInstructionsTokens ?? 0} tok)
-								</span>
-								<span
-									className={hoveredSeg === "tools" ? "is-active" : undefined}
-									onMouseEnter={() => setHoveredSeg("tools")}
-									onMouseLeave={() => setHoveredSeg(null)}
-								>
-									<i className="tools" /> 工具与 MCP (~{report?.estimatedToolsTokens ?? 0} tok · {report?.activeToolsCount ?? activeToolsCount} 工具)
-								</span>
-								{deferredToolNames.length > 0 && (
-									<span title={deferredToolNames.join("、")}>延迟加载 {deferredToolNames.length} 个工具</span>
-								)}
-								<span
-									className={hoveredSeg === "conv" ? "is-active" : undefined}
-									onMouseEnter={() => setHoveredSeg("conv")}
-									onMouseLeave={() => setHoveredSeg(null)}
-								>
-									<i className="conv" /> 对话消息 {conversationTokens !== null ? `(${conversationTokens.toLocaleString()} tok)` : "（待统计）"}
-								</span>
+								{report && <span>下次请求开销估算 · 指令与规则约 {estimatedInstructions.toLocaleString()} Token · 工具与 MCP 约 {estimatedTools.toLocaleString()} Token（{report.activeToolsCount ?? activeToolsCount} 个工具）</span>}
+								{deferredToolNames.length > 0 && <span title={deferredToolNames.join("、")}>延迟加载 {deferredToolNames.length} 个工具</span>}
 								<span title="缓存读取量占输入、缓存读取和缓存写入总量的比例">
 									会话累计缓存命中率 {report?.cacheHitPercent === undefined ? "暂无数据" : report.cacheHitPercent.toFixed(1) + "%"}
 								</span>
