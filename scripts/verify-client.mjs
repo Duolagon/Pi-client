@@ -3023,13 +3023,14 @@ async function verifyClient() {
 	assert.match(await todoRows.nth(1).locator(".cc-todo-update-text").textContent(), /^完成「读取问候函数」，开始「运行测试」 · 1\/3$/);
 	const pinned = page.locator(".cc-pinned-todos");
 	await pinned.locator(".cc-todo-list").waitFor();
-	assert.match(await pinned.locator(".cc-pinned-todos-title").textContent(), /任务进度 \(1\/3\) · 正在运行测试/);
+	assert.match(await pinned.locator(".cc-pinned-todos-title").textContent(), /任务进度 \(1\/3\) · 运行测试/);
 	const pinnedItems = pinned.locator(".cc-todo-item");
 	assert.equal(await pinnedItems.count(), 3, "the pinned list starts expanded");
 	assert.equal(await pinnedItems.nth(0).locator(".cc-todo-box").textContent(), "☒");
 	assert.equal(await pinnedItems.nth(0).evaluate((node) => getComputedStyle(node.querySelector(".cc-todo-text")).textDecorationLine), "line-through");
 	assert.equal(await pinnedItems.nth(1).getAttribute("aria-current"), "step");
-	assert.equal(await pinnedItems.nth(1).locator(".cc-todo-text").textContent(), "正在运行测试", "the current item shows its activeForm");
+	assert.equal(await pinnedItems.nth(1).locator(".cc-todo-text").textContent(), "运行测试", "a paused step shows its task name");
+	assert.match(await pinnedItems.nth(1).innerText(), /已暂停/);
 	assert.equal(await pinnedItems.nth(2).locator(".cc-todo-box").textContent(), "☐");
 	if (process.env.PI_TODO_SCREENSHOT) {
 		await todoRows.nth(1).locator(".cc-todo-update-head").click();
@@ -3039,7 +3040,7 @@ async function verifyClient() {
 	}
 	await pinned.getByRole("button", { name: "隐藏此清单" }).click();
 	await pinned.waitFor({ state: "detached" });
-	checks.push("TodoWrite calls show one-line deltas in the transcript and a pinned, expanded ☐/☒ checklist with the activeForm of the current item");
+	checks.push("TodoWrite calls show one-line deltas in the transcript and a pinned, expanded ☐/☒ checklist with an explicit pause after the turn");
 
 	// ultracode keyword: it glows while typed, runs only that turn, and marks the prompt afterwards.
 	const composerBox = page.getByRole("textbox", { name: "输入任务", exact: true });

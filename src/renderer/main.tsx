@@ -78,7 +78,7 @@ import { reviewRoutes } from "../model-routing.ts";
 import { TranscriptView } from "./TranscriptView.tsx";
 import { findTranscript, reviewRow, transcriptRows, type TranscriptTarget } from "./transcript-index.ts";
 import { TodoChecklist } from "./TodoChecklist.tsx";
-import { confirmedTodoHistory, pinnedChecklist, todoLabel } from "./todo-list.ts";
+import { completeSharedChecklist, confirmedTodoHistory, hideChecklist, pinnedChecklist, readHiddenChecklist, todoLabel } from "./todo-list.ts";
 import { computeChecklistEta, computeTodoTiming } from "../task-eta.ts";
 import { LiveComposer, type BuiltinSlashAction } from "./LiveComposer.tsx";
 import { goalCostLabel, parseGoalCommand } from "../goal-mode.ts";
@@ -300,6 +300,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	// The checklist starts expanded, like Claude Code; collapsing it is the user's choice.
 	const [todoExpanded, setTodoExpanded] = useState(true);
 	const [dismissedTodoSig, setDismissedTodoSig] = useState<Record<string, string>>({});
+	const [completingBoards, setCompletingBoards] = useState(() => new Set<string>());
 	const [todoBoard, setTodoBoard] = useState<{ conversationId: string; items: TodoRecord[] }>();
 	const sharedTodos = todoBoard && todoBoard.conversationId === snapshot?.active?.id ? todoBoard.items : [];
 	const [workflows, setWorkflows] = useState<WorkflowRecord[]>([]);
@@ -1627,11 +1628,14 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		return () => { mounted = false; };
 	}, [api, activeConvId, activePermMode, app.revision, running]);
 	const todoHistory = useMemo(() => confirmedTodoHistory(history.messages), [history.messages]);
+	const hiddenChecklist = useMemo(() => activeConvId
+		? dismissedTodoSig[activeConvId] ?? readHiddenChecklist(localStorage, activeConvId)
+		: undefined, [activeConvId, dismissedTodoSig]);
 	const pinnedTodoState = useMemo(() => pinnedChecklist(
-		history.messages, todoHistory.latest, sharedTodos, running, dismissedTodoSig[activeConvId ?? "__none__"],
-	), [history.messages, todoHistory, sharedTodos, running, activeConvId, dismissedTodoSig]);
+		history.messages, todoHistory.latest, sharedTodos, running, hiddenChecklist, Date.now(), history.streamingIndex,
+	), [history.messages, history.streamingIndex, todoHistory, sharedTodos, running, hiddenChecklist]);
 	const latestTodos = pinnedTodoState.items;
-	const hasActiveTodo = running && latestTodos.some((t) => t.status === "in_progress");
+	const hasActiveTodo = pinnedTodoState.live;
 	const [todoClock, setTodoClock] = useState(() => Date.now());
 	useEffect(() => {
 		if (!hasActiveTodo) return;
@@ -1639,16 +1643,32 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		const timer = setInterval(() => setTodoClock(Date.now()), 1000);
 		return () => clearInterval(timer);
 	}, [hasActiveTodo]);
-	const checklistEta = latestTodos.length > 0 ? computeChecklistEta(latestTodos, todoClock, running) : undefined;
-	const completeAndDismissTodos = () => {
-		const convId = snapshot?.active?.id;
-		if (!convId) return;
-		if (pinnedTodoState.useShared && api.todos?.update) {
-			const openShared = sharedTodos.filter((item) => item.status !== "completed" && item.status !== "deleted");
-			void Promise.all(openShared.map((item) => api.todos.update(convId, { id: item.id, status: "completed" })))
-				.catch(app.fail);
+	const checklistEta = latestTodos.length > 0 ? computeChecklistEta(latestTodos, todoClock, pinnedTodoState.live) : undefined;
+	const completingBoard = pinnedTodoState.useShared && !!activeConvId && completingBoards.has(activeConvId);
+	const dismissChecklist = async () => {
+		if (!activeConvId || completingBoard || running) return;
+		if (!pinnedTodoState.useShared) {
+			try {
+				hideChecklist(localStorage, activeConvId, pinnedTodoState.sig);
+			} catch {
+				app.fail(new Error("无法保存隐藏设置，本次隐藏仅在当前窗口有效"));
+			}
+			setDismissedTodoSig(prev => ({ ...prev, [activeConvId]: pinnedTodoState.sig }));
+			return;
 		}
-		setDismissedTodoSig((prev) => ({ ...prev, [convId]: pinnedTodoState.sig }));
+		// Board events are authoritative, including after partial failures.
+		setCompletingBoards(prev => new Set(prev).add(activeConvId));
+		try {
+			await completeSharedChecklist(api.todos, activeConvId, sharedTodos);
+		} catch (error) {
+			app.fail(error);
+		} finally {
+			setCompletingBoards(prev => {
+				const next = new Set(prev);
+				next.delete(activeConvId);
+				return next;
+			});
+		}
 	};
 	const checkpointsByEntry = useMemo(() => checkpointByEntry(currentTurnData?.checkpoints ?? []), [currentTurnData]);
 	const checkpointIds = useMemo(() => Object.fromEntries(Array.from(checkpointsByEntry, ([entry, point]) => [entry, point.id])), [checkpointsByEntry]);
@@ -2982,8 +3002,8 @@ function Desktop({ api }: { api: DesktopAPI }) {
 						</SurfacePresence>
 						{latestTodos.length > 0 && !latestTodos.every((t) => t.status === "completed") && (() => {
 							const doneCount = latestTodos.filter((t) => t.status === "completed").length;
-							const activeTodo = latestTodos.find((t) => t.status === "in_progress");
-							const activeTiming = activeTodo ? computeTodoTiming(activeTodo, todoClock, running) : undefined;
+							const activeTodo = pinnedTodoState.activeTodo;
+							const activeTiming = activeTodo ? computeTodoTiming(activeTodo, todoClock, pinnedTodoState.live) : undefined;
 							const pct = Math.min(100, Math.max(0, Math.round((doneCount / latestTodos.length) * 100)));
 							return (
 							<div className="cc-pinned-todos">
@@ -2991,11 +3011,11 @@ function Desktop({ api }: { api: DesktopAPI }) {
 									<div className="cc-pinned-todos-progress-fill" style={{ width: `${pct}%` }} />
 								</div>
 								<div className="cc-pinned-todos-bar">
-									<button type="button" className="cc-pinned-todos-head" onClick={() => setTodoExpanded((v) => !v)}>
+									<button type="button" className="cc-pinned-todos-head" aria-expanded={todoExpanded} onClick={() => setTodoExpanded((v) => !v)}>
 										<span className="cc-pinned-todos-title">
 											<span>
 												任务进度 ({doneCount}/{latestTodos.length})
-												{activeTodo ? ` · ${todoLabel(activeTodo)}` : ""}
+												{activeTodo ? ` · ${todoLabel(activeTodo, pinnedTodoState.live)}` : ""}
 											</span>
 											{activeTiming?.label && (
 												<span className={`cc-eta-pill ${activeTiming.overdue ? "overdue" : ""}`}>
@@ -3014,15 +3034,16 @@ function Desktop({ api }: { api: DesktopAPI }) {
 										<button
 											type="button"
 											className="cc-pinned-todos-dismiss"
-											title="标记为全部完成并收起，等待新任务"
-											onClick={completeAndDismissTodos}
+											title={pinnedTodoState.useShared ? "将全部共享任务标为完成并收起" : "仅在本机隐藏，清单更新后重新显示"}
+											disabled={completingBoard}
+											onClick={dismissChecklist}
 										>
-											完成并收起
+											{pinnedTodoState.useShared ? "完成并收起" : "隐藏此清单"}
 										</button>
 									)}
 								</div>
 								<SmoothCollapse open={todoExpanded}>
-									<TodoChecklist items={latestTodos} running={running} now={todoClock} />
+									<TodoChecklist items={latestTodos} running={pinnedTodoState.live} now={todoClock} />
 								</SmoothCollapse>
 							</div>
 							);
@@ -3321,7 +3342,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								// The inline decision (or its resume button) owns the pending state.
 								if (waitingForInput) return;
 								const doneTodos = latestTodos.filter((t) => t.status === "completed").length;
-								const activeTodo = latestTodos.find((t) => t.status === "in_progress");
+								const activeTodo = pinnedTodoState.activeTodo;
 								const activeChildren = taskList.filter(
 									(t) => t.parentConversationId === snapshot.active?.id && (t.status === "running" || t.status === "queued"),
 								).length;
@@ -3334,7 +3355,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 										return { active: false, label: "草稿可编辑，连接模型后可发送" };
 									if (!snapshot.active) return { active: false, label: "选择项目后可发送" };
 								}
-								if (activeTodo && latestTodos.length > 0) {
+								if (activeTodo && pinnedTodoState.live) {
 									return {
 										active: running || activeChildren > 0,
 										stepBadge: `步骤 ${Math.min(doneTodos + 1, latestTodos.length)}/${latestTodos.length}`,

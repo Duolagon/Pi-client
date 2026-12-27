@@ -4,12 +4,17 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { Message } from "../src/shared.ts";
 import { applyEvent, transcript } from "../src/transcript.ts";
 import { parseTodoWrite } from "../src/todo-write.ts";
-import { confirmedTodoHistory, pinnedChecklist, todoDelta, todoLabel, visibleTodos, type TodoLike } from "../src/renderer/todo-list.ts";
+import { computeChecklistEta, computeTodoTiming } from "../src/task-eta.ts";
+import {
+	completeSharedChecklist, confirmedTodoHistory, hideChecklist, pinnedChecklist, readHiddenChecklist, todoDelta,
+	todoLabel, visibleTodos, type TodoLike,
+} from "../src/renderer/todo-list.ts";
 
-const item = (id: string, status: TodoLike["status"], activeForm?: string): TodoLike => ({ id, content: `做 ${id}`, status, ...(activeForm ? { activeForm } : {}) });
+const item = (id: string, status: TodoLike["status"], activeForm?: string) => ({ id, content: `做 ${id}`, status, ...(activeForm ? { activeForm } : {}) });
 
 test("the item in progress reads in its present-continuous form", () => {
 	assert.equal(todoLabel(item("a", "in_progress", "正在做 a")), "正在做 a");
+	assert.equal(todoLabel(item("a", "in_progress", "正在做 a"), false), "做 a");
 	assert.equal(todoLabel(item("a", "pending", "正在做 a")), "做 a");
 	assert.equal(todoLabel(item("a", "in_progress", "  ")), "做 a", "a blank activeForm falls back to the content");
 });
@@ -45,10 +50,10 @@ test("each TodoWrite call reports what it changed against the list before it", (
 });
 
 const now = 1_800_000_000_000;
-const proposal = (id: string, todos: unknown[]) => fauxAssistantMessage(
+const proposal = (id: string, todos: Array<ReturnType<typeof item> | null>) => fauxAssistantMessage(
 	fauxToolCall("TodoWrite", { todos }, { id }), { stopReason: "toolUse", timestamp: now - 30_000 },
 );
-const receipt = (id: string, timestamp = now, isError = false, details?: unknown): Message => ({
+const receipt = (id: string, timestamp = now, isError = false, details?: Extract<Message, { role: "toolResult" }>["details"]): Message => ({
 	role: "toolResult", toolName: "TodoWrite", toolCallId: id, timestamp, isError, details, content: [],
 });
 const user: Message = { role: "user", content: "下一轮", timestamp: now + 5000 };
@@ -130,4 +135,98 @@ test("dismissed or stale checklists stay hidden across proposals and shared work
 	assert.equal(pinned.useShared, true);
 	assert.equal(todoLabel(pinned.items[0]), "正在检查 (@tester) [阻塞于 #2]");
 	assert.equal(pinnedChecklist(messages, latest, [{ ...shared, updatedAt: now - 500 }], true).useShared, false);
+});
+
+test("a fresh approval cannot restart a paused step until this turn confirms it", () => {
+	const old = [proposal("first", [item("a", "in_progress")]), receipt("first")];
+	const wait = fauxAssistantMessage(fauxToolCall("write", { path: "a" }, { id: "write" }), { stopReason: "toolUse" });
+	const pin = (messages: Message[], running = true) =>
+		pinnedChecklist(messages, confirmedTodoHistory(messages).latest, [], running, undefined, now + 60_000);
+	assert.equal(pin(old).live, true);
+	assert.equal(pin(old, false).live, false);
+	const later = [...old, user, wait, proposal("second", [item("a", "in_progress")])];
+	assert.equal(pin(later).live, false);
+	assert.equal(pin([...later, receipt("second", now + 10_000, true)]).live, false);
+	const confirmed = [...later, receipt("second", now + 40_000)];
+	assert.equal(pin(confirmed).live, true);
+	assert.equal(pin(confirmed).items[0].startedAt, now + 40_000);
+	const next = [...confirmed, proposal("third", [item("a", "in_progress")]), receipt("third", now + 42_000)];
+	assert.equal(pin(next).items[0].startedAt, now + 40_000, "same-turn updates do not restart elapsed time");
+});
+
+test("completing a paused step later never counts idle time toward future estimates", () => {
+	const messages = [
+		proposal("first", [item("a", "in_progress")]), receipt("first"), user,
+		proposal("second", [item("a", "completed"), item("b", "pending")]), receipt("second", now + 90_000),
+	];
+	assert.equal(confirmedTodoHistory(messages).latest?.todos[0].startedAt, undefined);
+});
+
+test("local hiding survives replay, is scoped to the conversation and expires only on a new receipt", () => {
+	const data = new Map<string, string>();
+	const storage = {
+		getItem: (key: string) => data.get(key) ?? null,
+		setItem: (key: string, value: string) => { data.set(key, value); },
+	};
+	const items = [item("a", "in_progress")];
+	const old = [proposal("a", items), receipt("a")];
+	const replay = (messages: Message[], convId = "one") =>
+		pinnedChecklist(messages, confirmedTodoHistory(messages).latest, [], false, readHiddenChecklist(storage, convId));
+	hideChecklist(storage, "one", replay(old).sig);
+	assert.equal(replay(structuredClone(old)).items.length, 0);
+	assert.equal(replay(old, "two").items[0].status, "in_progress");
+	const waiting = [...old, proposal("b", items)];
+	assert.equal(replay(waiting).items.length, 0);
+	assert.equal(replay([...waiting, receipt("b", now, true)]).items.length, 0);
+	assert.equal(replay([...waiting, receipt("b", now, false, { todos: [null] })]).items.length, 0);
+	assert.equal(replay([...waiting, receipt("b", now)]).items.length, 1, "same timestamp, distinct successful receipt");
+	assert.equal([...data.values()].join("").includes("做 a"), false);
+});
+
+test("optimistic running before the next user message cannot revive a finished assistant turn", () => {
+	const messages = [proposal("a", [item("a", "in_progress")]), receipt("a"),
+		fauxAssistantMessage("done", { stopReason: "stop", timestamp: now + 1 })];
+	const { latest } = confirmedTodoHistory(messages);
+	assert.equal(pinnedChecklist(messages, latest, [], true).live, false);
+	assert.equal(pinnedChecklist(messages, latest, [], true, undefined, now + 2, 2).live, true, "streaming placeholder is not a final reply");
+});
+
+test("shared completion failures leave unconfirmed tasks visible with no local dismissal", async () => {
+	const board = ["a", "b", "c"].map(id => ({
+		id, subject: "检查", description: "", blockedBy: [], blocks: [],
+		status: id === "c" ? "completed" as const : "pending" as const, createdAt: now, updatedAt: now,
+	}));
+	const calls: string[] = [];
+	await assert.rejects(completeSharedChecklist({
+		update: async (conversationId, input) => {
+			assert.equal(conversationId, "one");
+			assert.equal(input.status, "completed");
+			calls.push(input.id);
+			if (input.id === "b") throw new Error("denied");
+			board[0].status = "completed";
+			return board[0];
+		},
+	}, "one", board), /denied/);
+	assert.deepEqual(calls, ["a", "b"]);
+	const pinned = pinnedChecklist([], undefined, board, false);
+	assert.equal(pinned.useShared, true);
+	assert.equal(pinned.items[1].status, "pending");
+});
+
+test("a new shared task cannot reactivate an older sibling or inflate elapsed time", () => {
+	const old = {
+		id: "old", subject: "检查", description: "", blockedBy: [], blocks: [], status: "in_progress" as const,
+		createdAt: now, updatedAt: now, startedAt: now, estimatedSeconds: 15,
+	};
+	const fresh = { ...old, id: "new", startedAt: now + 59_000, updatedAt: now + 59_000 };
+	const clock = now + 60_000;
+	const pin = pinnedChecklist([user], undefined, [old, fresh], true, undefined, clock);
+	assert.equal(computeTodoTiming(pin.items[0], clock, pin.live).label, "已暂停 · 预计 ~15s");
+	assert.equal(pin.activeTodo?.id, "new");
+	assert.equal(computeTodoTiming(pin.items[1], clock, pin.live).elapsedMs, 1000);
+	const eta = computeChecklistEta(pin.items, clock, pin.live);
+	assert.equal(eta.activeElapsedMs, 1000);
+	assert.equal(eta.anyOverdue, false);
+	const resumed = pinnedChecklist([user], undefined, [{ ...old, updatedAt: now + 55_000 }], true, undefined, clock);
+	assert.equal(computeTodoTiming(resumed.items[0], clock, resumed.live).elapsedMs, 5000);
 });

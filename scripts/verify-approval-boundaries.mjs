@@ -144,7 +144,7 @@ export async function verifyApprovalBoundaries({ application, page, project, sna
 	await page.waitForFunction(async id => (await window.pi.snapshot()).active.id === id, other);
 	await ready();
 	await submit("任务清单展示验证");
-	const title = page.locator(".cc-pinned-todos-title").filter({ hasText: "正在运行测试" });
+	const title = page.locator(".cc-pinned-todos-title").filter({ hasText: "运行测试" });
 	await title.waitFor();
 	await idle();
 	await submit("异常清单审批验证");
@@ -154,7 +154,7 @@ export async function verifyApprovalBoundaries({ application, page, project, sna
 			await ready();
 		}
 		await decision.getByText("invalid-todo.txt", { exact: true }).waitFor();
-		assert.match(await title.innerText(), /1\/3.*正在运行测试/);
+		assert.match(await title.innerText(), /1\/3.*· 运行测试[\s\S]*已暂停/);
 		assert.equal(await page.locator(".cc-todo-update").count(), 2);
 	}
 	await shot("confirmed-reloaded");

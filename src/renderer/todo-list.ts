@@ -1,4 +1,4 @@
-import type { Message } from "../shared.ts";
+import type { DesktopTodosAPI, Message } from "../shared.ts";
 import type { TodoRecord } from "../todo-types.ts";
 import { parseTodoWrite, type TodoWriteItem } from "../todo-write.ts";
 import { isChecklistStale } from "../task-eta.ts";
@@ -6,13 +6,14 @@ import { isChecklistStale } from "../task-eta.ts";
 export interface TodoItem extends TodoWriteItem {
 	startedAt?: number;
 	completedAt?: number;
+	paused?: boolean;
 }
 
 export type TodoLike = TodoWriteItem;
 
 /** The in_progress item reads in its present-continuous form, like a spinner line. */
-export function todoLabel(item: TodoLike): string {
-	return item.status === "in_progress" && item.activeForm?.trim() ? item.activeForm.trim() : item.content;
+export function todoLabel(item: TodoItem, live = true): string {
+	return live && !item.paused && item.status === "in_progress" && item.activeForm?.trim() ? item.activeForm.trim() : item.content;
 }
 
 export interface TodoWindow<T extends TodoLike> {
@@ -27,9 +28,10 @@ export interface TodoWindow<T extends TodoLike> {
  * At most `max` rows, centred on the item being worked on, so a long list keeps the current step
  * in view. Finished items above it are the first to be hidden.
  */
-export function visibleTodos<T extends TodoLike>(items: readonly T[], max = 8): TodoWindow<T> {
+export function visibleTodos<T extends TodoItem>(items: readonly T[], max = 8): TodoWindow<T> {
 	if (items.length <= max) return { rows: [...items], hiddenBefore: 0, hiddenBeforeDone: true, hiddenAfter: 0 };
-	let focus = items.findIndex((item) => item.status === "in_progress");
+	let focus = items.findIndex(item => item.status === "in_progress" && !item.paused);
+	if (focus < 0) focus = items.findIndex(item => item.status === "in_progress");
 	if (focus < 0) focus = items.findIndex((item) => item.status !== "completed");
 	if (focus < 0) focus = items.length - 1;
 	// Show one finished item above the current one for context; the rest of the window goes below.
@@ -70,7 +72,7 @@ export function todoDelta(previous: readonly TodoLike[] | undefined, next: reado
 
 export interface TodoHistory {
 	updates: Map<string, { todos: TodoItem[]; delta: string }>;
-	latest?: { todos: TodoItem[]; timestamp: number; messageIndex: number };
+	latest?: { todos: TodoItem[]; timestamp: number; messageIndex: number; callId: string };
 }
 
 /** One source for the transcript, pinned checklist and composer. A proposal, even one
@@ -78,7 +80,12 @@ export interface TodoHistory {
 export function confirmedTodoHistory(messages: readonly Message[]): TodoHistory {
 	const history: TodoHistory = { updates: new Map() };
 	const pending = new Map<string, unknown>();
+	let turnStart = 0;
 	for (const [messageIndex, msg] of messages.entries()) {
+		if (msg.role === "user" || (msg.role === "assistant" && msg.stopReason !== "toolUse")) {
+			turnStart = messageIndex;
+			pending.clear();
+		}
 		if (msg.role === "assistant") {
 			for (const block of msg.content) {
 				if (block.type === "toolCall" && block.name === "TodoWrite") pending.set(block.id, block.arguments);
@@ -94,9 +101,13 @@ export function confirmedTodoHistory(messages: readonly Message[]): TodoHistory 
 		if (!items) continue;
 		const timestamp = Number.isFinite(msg.timestamp) && msg.timestamp > 0 ? msg.timestamp : 0;
 		const previous = history.latest?.todos;
+		const sameTurn = history.latest && history.latest.messageIndex >= turnStart;
 		const byId = new Map(previous?.map(item => [item.id, item]));
 		const todos: TodoItem[] = items.map(item => {
-			const prior = byId.get(item.id);
+			const previousItem = byId.get(item.id);
+			// A cross-turn gap has no reliable duration. Keep measured completions,
+			// but only the current turn can supply a running timer.
+			const prior = sameTurn || previousItem?.status === "completed" ? previousItem : undefined;
 			if (item.status === "pending") return item;
 			if (item.status === "in_progress") {
 				return { ...item, startedAt: prior?.status === "in_progress" ? prior.startedAt : timestamp || undefined };
@@ -104,46 +115,85 @@ export function confirmedTodoHistory(messages: readonly Message[]): TodoHistory 
 			return { ...item, startedAt: prior?.startedAt, completedAt: prior?.completedAt ?? (timestamp || undefined) };
 		});
 		history.updates.set(msg.toolCallId, { todos, delta: todoDelta(previous, todos) });
-		history.latest = { todos, timestamp, messageIndex };
+		history.latest = { todos, timestamp, messageIndex, callId: msg.toolCallId };
 	}
 	return history;
 }
 
-function sharedItem(item: TodoRecord): TodoItem {
+const hiddenKey = (conversationId: string) => `pi.hiddenChecklist.${conversationId}`;
+
+export function readHiddenChecklist(storage: Pick<Storage, "getItem">, conversationId: string) {
+	try {
+		return storage.getItem(hiddenKey(conversationId)) ?? undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+export function hideChecklist(storage: Pick<Storage, "setItem">, conversationId: string, signature: string) {
+	storage.setItem(hiddenKey(conversationId), signature);
+}
+
+export async function completeSharedChecklist(api: Pick<DesktopTodosAPI, "update">, conversationId: string, board: readonly TodoRecord[]) {
+	const open = board.filter(item => item.status !== "completed" && item.status !== "deleted");
+	const results = await Promise.allSettled(open.map(item => api.update(conversationId, { id: item.id, status: "completed" })));
+	const failed = results.find(result => result.status === "rejected");
+	if (failed) throw failed.reason;
+}
+
+function sharedItem(item: TodoRecord, turnStart: number): TodoItem {
 	const suffix = (item.owner ? ` (@${item.owner})` : "") + (item.blockedBy.length ? ` [阻塞于 #${item.blockedBy.join(", #")}]` : "");
+	// The board timestamp can advance because a different row changed. A row's
+	// own latest update is the earliest reliable evidence it resumed this turn.
+	const paused = item.status === "in_progress" && item.updatedAt < turnStart;
+	let startedAt = item.startedAt;
+	if (startedAt && startedAt < turnStart) {
+		if (item.status === "in_progress") startedAt = paused ? undefined : item.updatedAt;
+		if (item.completedAt && item.completedAt >= turnStart) startedAt = undefined;
+	}
 	return {
 		id: item.id,
 		content: item.subject + suffix,
 		...(item.activeForm ? { activeForm: item.activeForm + suffix } : {}),
 		status: item.status === "deleted" ? "pending" : item.status,
 		estimatedSeconds: item.estimatedSeconds,
-		startedAt: item.startedAt,
+		startedAt,
+		paused,
 		completedAt: item.completedAt,
 	};
 }
 
 export function pinnedChecklist(
 	messages: readonly Message[], latest: TodoHistory["latest"], shared: readonly TodoRecord[],
-	running: boolean, dismissed?: string, now = Date.now(),
+	running: boolean, dismissed?: string, now = Date.now(), streamingIndex: number | null = null,
 ) {
 	const latestSharedTs = shared.reduce((max, item) => Math.max(max, item.updatedAt || item.createdAt || 0), 0);
 	const useShared = shared.length > 0 && latestSharedTs >= (latest?.timestamp ?? 0);
-	const items = useShared ? shared.filter(item => item.status !== "deleted").map(sharedItem) : latest?.todos ?? [];
+	const turnStart = useShared ? messages.findLast(msg => msg.role === "user")?.timestamp ?? 0 : 0;
+	const items = useShared ? shared.filter(item => item.status !== "deleted").map(item => sharedItem(item, turnStart)) : latest?.todos ?? [];
 	const lastUpdateTs = useShared ? latestSharedTs : latest?.timestamp ?? 0;
-	const sig = `${useShared ? "shared" : "write"}:${lastUpdateTs}:${items.map(t => `${t.id}=${t.status}`).join(",")}`;
+	// A receipt survives replay, unlike the message index. Do not persist task text or task IDs.
+	const sig = useShared ? `shared:${latestSharedTs}` : `write:${lastUpdateTs}:${latest?.callId}`;
 	let userTurnsAfter = 0;
+	let turnEnded = false;
 	if (items.length) {
 		for (const [index, msg] of messages.entries()) {
-			if (msg.role !== "user") continue;
-			if (useShared ? latestSharedTs > 0 && msg.timestamp > latestSharedTs : index > (latest?.messageIndex ?? -1)) userTurnsAfter++;
+			const after = useShared ? msg.timestamp > latestSharedTs : index > (latest?.messageIndex ?? -1);
+			if (!after) continue;
+			if (msg.role === "user") userTurnsAfter++;
+			if (msg.role === "assistant" && index !== streamingIndex && msg.stopReason !== "toolUse") turnEnded = true;
 		}
 	}
-	const hidden = dismissed === sig || isChecklistStale({
+	const hidden = (!useShared && dismissed === sig) || isChecklistStale({
 		isRunning: running,
 		completedUserTurnsAfterLastUpdate: Math.max(0, userTurnsAfter - Number(running)),
 		userTurnsAfterLastUpdate: userTurnsAfter,
 		allCompleted: items.every(item => item.status === "completed"),
 		staleAgeMs: lastUpdateTs > 0 ? Math.max(0, now - lastUpdateTs) : undefined,
 	});
-	return { items: hidden ? [] : items, useShared, sig };
+	const visible = hidden ? [] : items;
+	const activeTodo = visible.find(item => item.status === "in_progress" && !item.paused)
+		?? visible.find(item => item.status === "in_progress");
+	const live = running && !!activeTodo && !activeTodo.paused && userTurnsAfter === 0 && !turnEnded;
+	return { items: visible, useShared, sig, live, activeTodo };
 }

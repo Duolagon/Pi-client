@@ -9,6 +9,7 @@ export interface TimedTodoLike {
 	estimatedSeconds?: number;
 	startedAt?: number;
 	completedAt?: number;
+	paused?: boolean;
 }
 
 export interface TodoTiming {
@@ -82,7 +83,7 @@ export function computeTodoTiming(item: TimedTodoLike, now: number, isRunning = 
 	}
 
 	if (item.status === "in_progress") {
-		if (!isRunning) {
+		if (!isRunning || item.paused) {
 			return {
 				estimatedMs,
 				overdue: false,
@@ -123,7 +124,7 @@ export function computeChecklistEta(items: readonly TimedTodoLike[], now: number
 		if (item.status === "completed" && item.startedAt && item.completedAt && item.completedAt >= item.startedAt) {
 			completedDurations.push(item.completedAt - item.startedAt);
 		}
-		if (isRunning && item.status === "in_progress" && item.startedAt && activeElapsedMs === undefined) {
+		if (isRunning && !item.paused && item.status === "in_progress" && item.startedAt && activeElapsedMs === undefined) {
 			activeElapsedMs = Math.max(0, now - item.startedAt);
 		}
 	}
@@ -150,7 +151,7 @@ export function computeChecklistEta(items: readonly TimedTodoLike[], now: number
 				? item.estimatedSeconds * 1000
 				: undefined;
 		const elapsedMs =
-			isRunning && item.status === "in_progress" && typeof item.startedAt === "number" && item.startedAt > 0
+			isRunning && !item.paused && item.status === "in_progress" && typeof item.startedAt === "number" && item.startedAt > 0
 				? Math.max(0, now - item.startedAt)
 				: 0;
 

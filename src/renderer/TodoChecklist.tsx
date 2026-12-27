@@ -31,16 +31,17 @@ export function TodoChecklist({
 			{window.rows.map((item) => {
 				const timing = showTiming ? computeTodoTiming(item, now, running) : undefined;
 				const active = item.status === "in_progress";
+				const live = running && !item.paused;
 				return (
 					<li
 						key={item.id}
-						className={`cc-todo-item ${item.status} ${active && running ? "is-live" : ""}`.trim()}
+						className={`cc-todo-item ${item.status} ${active && live ? "is-live" : ""}`.trim()}
 						aria-current={active ? "step" : undefined}
 					>
 						<span className="cc-todo-box" aria-hidden="true">{item.status === "completed" ? "☒" : "☐"}</span>
-						<span className="cc-todo-text">{todoLabel(item)}</span>
+						<span className="cc-todo-text">{todoLabel(item, live || !showTiming)}</span>
 						<span className="cc-visually-hidden">
-							{item.status === "completed" ? "（已完成）" : active ? "（进行中）" : "（待办）"}
+							{item.status === "completed" ? "（已完成）" : !active ? "（待办）" : live || !showTiming ? "（进行中）" : null}
 						</span>
 						{timing?.label && (
 							<span className={`cc-eta-pill ${timing.overdue ? "overdue" : ""}`}>{timing.label}</span>
