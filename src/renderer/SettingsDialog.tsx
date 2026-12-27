@@ -4,7 +4,7 @@ import { ChatGPTConnection } from "./ChatGPTConnection.tsx";
 import { CHATGPT_PROVIDER } from "../chatgpt-types.ts";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { editorErrorMessage as settingsErrorMessage } from "./useEditorGuard.ts";
-import { Bell, BookOpen, Bot, Globe, Plug, Route, Search, ShieldCheck, SlidersHorizontal, Wrench } from "lucide-react";
+import { Bell, BookOpen, Bot, Globe, Network, Plug, Route, Search, ShieldCheck, SlidersHorizontal, Wrench } from "lucide-react";
 import type {
 	ConnectionInput,
 	ConnectionMode,
@@ -702,14 +702,15 @@ export function SettingsDialog({
 			setTesting(false);
 		}
 	};
+	const [extensionsExpanded, setExtensionsExpanded] = useState(false);
 	const navItems = [
 		{ id: "connection" as const, label: "连接与模型", keywords: "chatgpt gpt 订阅 codex", icon: Plug },
 		{ id: "appearance" as const, label: "权限与外观", keywords: "", icon: ShieldCheck },
-		{ id: "agents" as const, label: "Agent 与自动化", keywords: "", icon: Bot },
-		{ id: "multi" as const, label: "Multi 协作方案", keywords: "multi 模型 方案 主控 实现 审查 codex claude kimi deepseek 强度", icon: Bot },
-		{ id: "routing" as const, label: "模型路由与评审", keywords: "", icon: Route },
 		{ id: "budget" as const, label: "预算与通知", keywords: "", icon: Bell },
 		{ id: "network" as const, label: "网络与证书", keywords: "", icon: Globe },
+		{ id: "agents" as const, label: "Agent 与自动化", keywords: "", icon: Bot },
+		{ id: "multi" as const, label: "Multi 协作方案", keywords: "multi 模型 方案 主控 实现 审查 codex claude kimi deepseek 强度", icon: Network },
+		{ id: "routing" as const, label: "模型路由与评审", keywords: "", icon: Route },
 	];
 	const unsavedSection = navItems.find(item => item.id !== "multi" && dirtySections[item.id]);
 	const navQuery = navFilter.trim().toLowerCase();
@@ -859,6 +860,7 @@ export function SettingsDialog({
 									<button
 										key={item.id}
 										type="button"
+										data-section={item.id}
 										className={`cc-settings-nav-btn ${active ? "active" : ""}`}
 										aria-current={active ? "page" : undefined}
 										aria-description={dirtySections[item.id] ? "有未保存的更改" : undefined}
@@ -874,8 +876,11 @@ export function SettingsDialog({
 						</SlidingTabList>
 						{visibleHubItems.length > 0 && onOpenHub && (
 							<div className="cc-settings-hub-links">
-								<span className="cc-settings-hub-title">能力与项目扩展</span>
-								{visibleHubItems.map((item) => {
+								{!navQuery && <button type="button" className="cc-settings-nav-btn pi-hub-toggle" aria-expanded={extensionsExpanded}
+									onClick={() => setExtensionsExpanded(value => !value)}>
+									<span>项目工具与扩展</span><span aria-hidden>{extensionsExpanded ? "−" : "+"}</span>
+								</button>}
+								{(extensionsExpanded || navQuery) && visibleHubItems.map((item) => {
 									const Icon = item.icon;
 									return (
 										<button
@@ -1606,14 +1611,14 @@ export function SettingsDialog({
 							<h3>模型路由与独立评审</h3>
 						</div>
 						<fieldset className="live-routing">
-							<legend>代码质量评测</legend>
+							<legend>代码质量评审</legend>
 							<div className="field-label">
 								<label className="live-setting-toggle">
 									<input type="checkbox" aria-label="狼人杀 · 自动核验" checked={werewolfEnabled}
 										disabled={pending} onChange={event => setWerewolfEnabled(event.target.checked)} />
 									<span>狼人杀 · 自动核验</span>
 								</label>
-								<small>自动核对回复中的关键结论。受信任的 Git 项目可能额外计费。新项目默认核验，已有项目和会话沿用原设置。</small>
+								<small>开启后，自动核对回复中的关键结论，可能额外计费。新的受信任 Git 项目默认核验，已有项目和会话沿用原设置。</small>
 								{werewolfEnabled && <small>核验模型 · {modelLabel(quality.werewolf)}</small>}
 							</div>
 							<div className="field-label">
@@ -1622,7 +1627,7 @@ export function SettingsDialog({
 										disabled={pending} onChange={event => setGrailEnabled(event.target.checked)} />
 									<span>圣杯祈愿 · 手动鉴定</span>
 								</label>
-								<small>手动发起后复测代码改动并调用评审模型。默认预算为每次 2 美元。</small>
+								<small>按需复测代码改动并调用评审模型。仅在手动发起时运行，默认每次预算 2 美元。</small>
 							</div>
 						</fieldset>
 						{grailEnabled && <fieldset className="live-routing">

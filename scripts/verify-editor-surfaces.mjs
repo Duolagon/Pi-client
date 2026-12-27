@@ -25,7 +25,12 @@ export async function verifyEditorSurfaces({ application, page, project, agentDi
 		}
 		await click("设置");
 		const settings = page.getByRole("dialog", { name: "设置与模型连接" });
-		const navigate = text => settings.getByText(text, { exact: true }).click();
+		const navigate = async text => {
+			const toggle = settings.getByRole("button", { name: "项目工具与扩展", exact: true });
+			if (["自定义子 Agent", "MCP 服务器配置", "Skills 与生命周期 Hooks"].includes(text) &&
+				await toggle.count() && await toggle.getAttribute("aria-expanded") === "false") await toggle.click();
+			await settings.getByText(text, { exact: true }).click();
+		};
 		for (const reducedMotion of ["reduce", "no-preference"]) {
 			await page.emulateMedia({ reducedMotion });
 			await navigate("连接与模型");

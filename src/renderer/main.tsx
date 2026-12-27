@@ -1,4 +1,5 @@
-import { useSubscriptionAccount } from "./SubscriptionUsage.tsx";
+import { CHATGPT_PROVIDER } from "../chatgpt-types.ts";
+import { SubscriptionStrip, useSubscriptionAccount } from "./SubscriptionUsage.tsx";
 import { subscriptionSummary } from "../model-budget.ts";
 import { presentGoals } from "./transcript-presentation.ts";
 import "../prototype/style.css";
@@ -44,7 +45,6 @@ import {
 	MoreHorizontal,
 	ChevronRight,
 	Folder,
-	GitBranch,
 	WifiOff,
 	Pin,
 	MessageSquare,
@@ -92,6 +92,7 @@ import { collectDescendantApprovals, groupSidebarConversations, isActiveTaskStat
 import { PermissionDialog } from "./PermissionDialog.tsx";
 import { SettingsDialog } from "./SettingsDialog.tsx";
 import { ExternalApprovalCard } from "./ExternalApprovalCard.tsx";
+import { TerminalDivider } from "./TerminalDivider.tsx";
 import { WorkspacePanel } from "./WorkspacePanel.tsx";
 import { ControlsDialog, type ControlsTab } from "./ControlsDialog.tsx";
 import { CheckpointsDialog } from "./CheckpointsDialog.tsx";
@@ -131,6 +132,7 @@ import { WerewolfRadarControl, type JumpToWerewolf } from "./WerewolfReport.tsx"
 import { PiLogo, WelcomeArt } from "./Welcome.tsx";
 import "./desktop-surface.css";
 import "./editor-surfaces.css";
+import "./ui-v2.css";
 import { ConversationHistory } from "./ConversationHistory.tsx";
 import { MoonWatchIcon } from "./WerewolfIcons.tsx";
 import type { GitCheckpoint } from "../git-types.ts";
@@ -189,7 +191,6 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const stopInProgress = useRef<string | undefined>(undefined);
 	const [stoppingRunId, setStoppingRunId] = useState<string>();
 	const [sidebar, setSidebar] = useState(true);
-	const [workspacesOpen, setWorkspacesOpen] = useState(true);
 	const [historyScope, setHistoryScope] = useState<"all" | "project">("all");
 	const [returnToSettings, setReturnToSettings] = useState(false);
 	const sidebarScrollTop = useRef(0);
@@ -212,6 +213,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const [sidebarUserWidth, setSidebarUserWidth] = useState(() => savedInspectorWidth("pi.sidebarWidth", 256));
 	const [inspectorWidth, setInspectorWidth] = useState(() => savedInspectorWidth("pi.inspectorWidth", 400));
 	const [reviewWidth, setReviewWidth] = useState(() => savedInspectorWidth("pi.reviewInspectorWidth", 500));
+	const [terminalWidth, setTerminalWidth] = useState(() => savedInspectorWidth("pi.terminalWidth", 500));
 	const [terminalHeight, setTerminalHeight] = useState(() => {
 		const stored = Number(localStorage.getItem("pi.terminalHeight"));
 		return Number.isFinite(stored) && stored >= 160 ? stored : 0;
@@ -310,6 +312,12 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const [doctorOpen, setDoctorOpen] = useState(false);
 	const [usageOpen, setUsageOpen] = useState(false);
 	const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+	const [extensionsOpen, setExtensionsOpen] = useState(false);
+	const extensionButton = useRef<HTMLButtonElement>(null);
+	const changeToolsPage = (next: boolean) => {
+		setExtensionsOpen(next);
+		requestAnimationFrame(() => extensionButton.current?.focus());
+	};
 	const moreMenuRef = useRef<HTMLDivElement>(null);
 	const moreMenuTrigger = useRef<HTMLButtonElement>(null);
 	const scroll = useRef<HTMLDivElement>(null);
@@ -1965,6 +1973,10 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		viewportWidth < preferredInspectorWidth + minConversationWidth + preferredSidebarWidth;
 	const sidebarVisible = sidebar && !compactInspector && !fullReview;
 	const sidebarWidth = sidebarVisible ? preferredSidebarWidth : 0;
+	// Preserve the PTY when another inspector opens or the window narrows.
+	const sideTerminal = !inspectorOpen && viewportWidth - sidebarWidth >= 980;
+	const maxTerminalWidth = viewportWidth - sidebarWidth - minConversationWidth;
+	const terminalSize = sideTerminal ? Math.max(420, Math.min(terminalWidth, maxTerminalWidth)) : terminalHeight;
 	const maxInspectorWidth = Math.max(minInspectorWidth, Math.min(1000, viewportWidth - sidebarWidth - minConversationWidth));
 	const clampInspector = (width: number) => Math.round(Math.min(maxInspectorWidth, Math.max(minInspectorWidth, width)));
 	const dockedWidth = clampInspector(reviewing ? reviewWidth : inspectorWidth);
@@ -2139,54 +2151,17 @@ function Desktop({ api }: { api: DesktopAPI }) {
 						onScroll={(event) => { sidebarScrollTop.current = event.currentTarget.scrollTop; }}
 					>
 						<TaskAttention items={attention} openAll={openTaskManager} />
-						{snapshot.projects.length > 0 && (
-							<section className="cl-side-workspaces" aria-label="工作目录">
-								<button
-									type="button"
-									className="cl-section-toggle"
-									aria-expanded={workspacesOpen}
-									aria-controls="sidebar-workspaces"
-									onClick={() => setWorkspacesOpen((value) => !value)}
-								>
-									<span>工作目录</span>
-									<ChevronRight size={13} className={`cl-conv-fold-icon ${workspacesOpen ? "open" : ""}`} aria-hidden="true" />
-								</button>
-								<div id="sidebar-workspaces">
-									<SmoothCollapse open={workspacesOpen}>
-										<div className="cl-workspace-list">
-											{snapshot.projects.map((item) => {
-												const isCurrent = item.path === project?.path;
-												const Icon = isCurrent ? FolderOpen : Folder;
-												return (
-													<button
-														key={item.path}
-														type="button"
-														className={`cl-workspace-row ${isCurrent ? "active" : ""}`}
-														aria-current={isCurrent ? "true" : undefined}
-														title={item.path}
-														disabled={changing}
-														onClick={() => {
-															if (isCurrent) {
-																if (snapshot.projects.length > 1) setHistoryScope("project");
-																composerInputRef.current?.focus();
-															} else if (!planApplyingRef.current) {
-																void app.switchTo(() => api.selectProject(item.path), () => setHistoryScope("project"));
-															}
-														}}
-													>
-														<Icon size={14} aria-hidden="true" />
-														<span>{item.name}</span>
-													</button>
-												);
-											})}
-										</div>
-									</SmoothCollapse>
-								</div>
-							</section>
-						)}
-						{snapshot.conversations.length > 0 && (
+						{(snapshot.projects.length > 0 || snapshot.conversations.length > 0) && (
 							<ConversationHistory
 								history={sidebarGroups}
+								projects={snapshot.projects}
+								currentPath={project?.path}
+								openProject={path => {
+									if (project?.path === path) {
+										if (snapshot.projects.length > 1) setHistoryScope("project");
+										composerInputRef.current?.focus();
+									} else selectWorkspace(path);
+								}}
 								scope={historyScope}
 								switchScope={setHistoryScope}
 								multipleProjects={Boolean(project && snapshot.projects.length > 1)}
@@ -2212,14 +2187,15 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								}}
 							/>
 						)}
-						{!snapshot.conversations.length && <p className="cl-side-empty">打开项目后即可新建会话。</p>}
+						{!snapshot.projects.length && <p className="cl-side-empty">打开项目后即可新建会话。</p>}
 					</div>
 					<div className="cl-side-foot">
 						<div className="cl-side-foot-status">
-							<span className={`cl-engine ${ready && snapshot.models.length ? "ok" : ""}`}>
-								<i />
-								{!ready ? "引擎未就绪" : !snapshot.models.length ? "未连接模型" : "Pi 引擎就绪"}
-							</span>
+							{(!ready || !snapshot.models.length) && <span className="cl-engine">
+								<i />{!ready ? "引擎未就绪" : "未连接模型"}
+							</span>}
+							{snapshot.settings.chatgpt?.enabled && snapshot.state?.model?.provider === CHATGPT_PROVIDER ?
+								<SubscriptionStrip snapshot={snapshot} account={subscriptionAccount} open={() => setUsageOpen(true)} /> : (
 							<button
 								type="button"
 								className="cl-foot-sandbox"
@@ -2228,7 +2204,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 							>
 								<BarChart3 size={15} />
 								<span>用量统计</span>
-							</button>
+							</button>)}
 						</div>
 						<button
 							type="button"
@@ -2291,7 +2267,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 							onSelectProject={selectWorkspace}
 							onOpenProject={openWorkspace}
 						/>
-						{snapshot.active && (
+						{snapshot.active && (!welcome || snapshot.active.title !== "新会话") && (
 							<>
 								<span className="cl-top-sep" aria-hidden="true">/</span>
 								<button
@@ -2396,6 +2372,12 @@ function Desktop({ api }: { api: DesktopAPI }) {
 							}}
 							onKeyDown={(event) => {
 								if (event.key === "Escape" && moreMenuOpen) {
+									if (extensionsOpen) {
+										event.preventDefault();
+										event.stopPropagation();
+										changeToolsPage(false);
+										return;
+									}
 									event.preventDefault();
 									event.stopPropagation();
 									moreMenuTrigger.current?.focus();
@@ -2413,7 +2395,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								aria-haspopup="menu"
 								aria-expanded={moreMenuOpen}
 								title="更多工具与会话操作"
-								onClick={() => setMoreMenuOpen((prev) => !prev)}
+								onClick={() => { setExtensionsOpen(false); setMoreMenuOpen((prev) => !prev); }}
 							>
 								<MoreHorizontal size={15} />
 							</button>
@@ -2421,7 +2403,12 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								{(moreMenuNodeRef) => (
 								<div ref={moreMenuNodeRef} className="cc-more-menu" role="menu" aria-label="更多工具菜单">
 									<div className="cc-more-group">
-										<div className="cc-more-label">项目与工作区</div>
+										<button type="button" role="menuitem" ref={extensionButton} className="cc-more-item pi-more-next"
+											onClick={() => changeToolsPage(!extensionsOpen)}>
+											<ChevronRight size={15} style={{ transform: extensionsOpen ? "rotate(180deg)" : undefined }} />
+											<span>{extensionsOpen ? "返回更多工具" : "扩展与集成"}</span>
+										</button>
+										{extensionsOpen ? <>
 										<button
 											type="button"
 											role="menuitem"
@@ -2448,6 +2435,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 											<Globe size={14} />
 											<span>打开 Kaggle Notebook</span>
 										</button>
+										</> : <>
 										<button
 											type="button"
 											role="menuitem"
@@ -2494,6 +2482,18 @@ function Desktop({ api }: { api: DesktopAPI }) {
 											className="cc-more-item"
 											onClick={() => {
 												setMoreMenuOpen(false);
+												setControlsTab("tools");
+											}}
+										>
+											<SlidersHorizontal size={14} />
+											<span>工具与权限</span>
+										</button>
+										<button
+											type="button"
+											role="menuitem"
+											className="cc-more-item"
+											onClick={() => {
+												setMoreMenuOpen(false);
 												setPaletteOpen(true);
 											}}
 										>
@@ -2501,10 +2501,11 @@ function Desktop({ api }: { api: DesktopAPI }) {
 											<span>命令面板</span>
 											<kbd aria-hidden="true">⌘P</kbd>
 										</button>
+									</>}
 									</div>
 									<div className="cc-more-divider" />
-									<div className="cc-more-group">
-										<div className="cc-more-label">扩展与权限</div>
+									{extensionsOpen ? <div className="cc-more-group">
+										<div className="cc-more-label">代理与服务</div>
 										<button
 											type="button"
 											role="menuitem"
@@ -2531,18 +2532,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 											<Plug size={14} />
 											<span>MCP 服务器</span>
 										</button>
-										<button
-											type="button"
-											role="menuitem"
-											className="cc-more-item"
-											onClick={() => {
-												setMoreMenuOpen(false);
-												setControlsTab("tools");
-											}}
-										>
-											<SlidersHorizontal size={14} />
-											<span>工具与权限</span>
-										</button>
+										</div> : <div className="cc-more-group">
 										<div className="cc-more-label">会话管理</div>
 										<button
 											type="button"
@@ -2597,7 +2587,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 												<span>设置</span>
 											</button>
 										)}
-									</div>
+									</div>}
 								</div>
 								)}
 							</SurfacePresence>
@@ -2745,7 +2735,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 						<button type="button" className="primary-button" onClick={() => { setConnecting(true); setSettings(true); }}>连接模型</button>
 					</div>
 				)}
-				<div className="cl-body">
+				<div className={sideTerminal ? "cl-body pi-side-terminal" : "cl-body"}>
 					<div className="cl-conversation" data-welcome={welcome}>
 						{focusedSubagentTask ? (
 							<ErrorBoundary variant="panel" label="子任务对话视图" resetKey={focusedSubagentTask.id}>
@@ -2912,22 +2902,9 @@ function Desktop({ api }: { api: DesktopAPI }) {
 													{snapshot.active
 														? !snapshot.models.length
 															? "连接模型，开始第一个任务"
-															: "今天想一起构建什么？"
+															: "今天想做什么？"
 														: snapshot.models.length ? "选择工作目录开始" : "连接模型并选择项目"}
 												</h1>
-												{snapshot.active && project && (
-													<div className="pi-workspace-context" title={`${project.path}${gitSummary?.branch ? ` · ${gitSummary.branch}` : ""}`}>
-														<Folder size={14} />
-														<span>{project.name}</span>
-														{gitSummary?.isGit && gitSummary.branch && (
-															<>
-																<i className="cc-empty-dot" aria-hidden="true" />
-																<GitBranch size={13} />
-																<code>{gitSummary.branch}</code>
-															</>
-														)}
-													</div>
-												)}
 											</div>
 											{(!snapshot.active || !snapshot.models.length) && (
 												<div className="cc-onboard-steps" role="region" aria-label="快速开始步骤">
@@ -3341,7 +3318,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 							</div>
 						)}
 						{snapshot.active && <LiveComposer
-							subscriptionAccount={subscriptionAccount}
+							subscriptionAccount={sidebarVisible ? undefined : subscriptionAccount}
 							key={snapshot.active.id}
 							snapshot={snapshot}
 							activeProject={project}
@@ -3438,65 +3415,13 @@ function Desktop({ api }: { api: DesktopAPI }) {
 					<Presence
 						show={terminalOpen}
 						className="cc-terminal-track"
-						style={
-							terminalHeight > 0
-								? ({
-										"--terminal-height": `${Math.round(Math.min(Math.max(160, viewportHeight - 200), Math.max(160, terminalHeight)))}px`,
-									} as CSSProperties)
-								: undefined
-						}
+						style={sideTerminal
+							? { "--terminal-width": terminalSize + "px" } as CSSProperties
+							: terminalHeight > 0 ? { "--terminal-height": Math.min(Math.max(160, viewportHeight - 200), terminalHeight) + "px" } as CSSProperties
+							: undefined}
 					>
-						{terminalOpen && (
-							<div
-								className="cc-terminal-resize"
-								role="separator"
-								aria-orientation="horizontal"
-								aria-label="调整终端面板高度"
-								tabIndex={0}
-								title="上下拖动调整终端高度，双击恢复默认"
-								onDoubleClick={() => {
-									setTerminalHeight(0);
-									localStorage.removeItem("pi.terminalHeight");
-								}}
-								onKeyDown={(event) => {
-									if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
-									event.preventDefault();
-									const base = terminalHeight > 0 ? terminalHeight : Math.round(Math.min(360, Math.max(180, viewportHeight * 0.34)));
-									const maxH = Math.max(160, viewportHeight - 200);
-									const next = Math.round(Math.min(maxH, Math.max(160, base + (event.key === "ArrowUp" ? 28 : -28))));
-									setTerminalHeight(next);
-									localStorage.setItem("pi.terminalHeight", String(next));
-								}}
-								onPointerDown={(event) => {
-									event.preventDefault();
-									const handle = event.currentTarget;
-									const track = handle.parentElement;
-									const panelEl = track?.querySelector(".terminal-panel");
-									const fallbackH = terminalHeight > 0 ? terminalHeight : Math.round(Math.min(360, Math.max(180, viewportHeight * 0.34)));
-									const measuredH = panelEl ? panelEl.getBoundingClientRect().height : (track ? track.getBoundingClientRect().height : 0);
-									const startHeight = measuredH >= 120 ? measuredH : fallbackH;
-									const maxH = Math.max(160, viewportHeight - 200);
-									handle.setPointerCapture(event.pointerId);
-									document.body.classList.add("cc-resizing");
-									const startY = event.clientY;
-									let latest = startHeight;
-									const move = (e: PointerEvent) => {
-										latest = Math.round(Math.min(maxH, Math.max(160, startHeight + (startY - e.clientY))));
-										setTerminalHeight(latest);
-									};
-									const up = () => {
-										handle.removeEventListener("pointermove", move);
-										handle.removeEventListener("pointerup", up);
-										handle.removeEventListener("pointercancel", up);
-										document.body.classList.remove("cc-resizing");
-										localStorage.setItem("pi.terminalHeight", String(latest));
-									};
-									handle.addEventListener("pointermove", move);
-									handle.addEventListener("pointerup", up);
-									handle.addEventListener("pointercancel", up);
-								}}
-							/>
-						)}
+						{terminalOpen && <TerminalDivider side={sideTerminal} max={sideTerminal ? maxTerminalWidth : Math.max(160, viewportHeight - 200)}
+							setSize={sideTerminal ? setTerminalWidth : setTerminalHeight} />}
 						<ErrorBoundary variant="panel" label="终端面板" resetKey={snapshot.active?.id}>
 						<TerminalPanel
 							key={snapshot.active?.id}

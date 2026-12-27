@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { ArrowUpRight, Braces, CodeXml, GitBranch, GitCompareArrows, Layers3, SquareTerminal, Terminal } from "lucide-react";
+import { GitCompareArrows, Layers3, SquareTerminal } from "lucide-react";
 
 export function PiLogo({ size = 22 }: { size?: number }) {
 	const id = useId();
@@ -22,27 +22,7 @@ export function PiLogo({ size = 22 }: { size?: number }) {
 }
 
 export function WelcomeArt() {
-	return (
-		<div className="pi-welcome-art" aria-hidden="true">
-			<svg viewBox="0 0 460 100" fill="none" stroke="currentColor" className="pi-circuit">
-				<g opacity=".38">
-					<path d="M20 28h90q9 0 15 7l10 11q5 5 13 5h46m72 0h44q9 0 16-8l10-11q6-7 17-7h87"/>
-					<path d="M46 78h98q10 0 16-7l13-13q6-7 17-7m80 0q12 0 20 9l10 11q7 7 18 7h95"/>
-					<path d="M145 16h11q9 0 16 8l11 12q7 7 16 7m63 0q7 0 14-7l13-14q6-6 14-6h9" strokeDasharray="3 4"/>
-				</g>
-				{[[112,28],[144,78],[324,45],[353,25],[176,55],[315,78]].map(([cx,cy]) =>
-					<circle key={cx} cx={cx} cy={cy} r="2.5" fill="var(--cl-bg)" strokeWidth="1.5" />
-				)}
-				{[CodeXml, GitBranch, Braces, Terminal].map((Icon, i) => (
-					<g key={i} transform={["translate(77 28)", "translate(113 78)", "translate(384 25)", "translate(349 78)"][i]}>
-						<rect x="-15" y="-15" width="30" height="30" rx="9" fill="var(--cl-surface)" strokeOpacity=".36"/>
-						<Icon x="-8" y="-8" size={16} strokeWidth={1.8}/>
-					</g>
-				))}
-			</svg>
-			<PiLogo size={66} />
-		</div>
-	);
+	return <div className="pi-welcome-art" aria-hidden="true"><PiLogo size={44} /></div>;
 }
 
 const starters = [
@@ -55,11 +35,9 @@ export function StarterActions({ onChoose }: { onChoose: (prompt: string) => voi
 	return (
 		<div className="pi-starters" role="group" aria-label="任务建议">
 			{starters.map(({ icon: Icon, name, detail, prompt }) => (
-				<button key={name} type="button" className="cc-starter-card" onClick={() => onChoose(prompt)} title={prompt}>
-					<span className="pi-starter-icon"><Icon size={19} /></span>
+				<button key={name} type="button" className="cc-starter-card" onClick={() => onChoose(prompt)} title={detail}>
+					<Icon size={15} aria-hidden />
 					<strong>{name}</strong>
-					<small>{detail}</small>
-					<ArrowUpRight size={15} aria-hidden="true" />
 				</button>
 			))}
 		</div>

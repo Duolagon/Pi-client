@@ -2,7 +2,7 @@ import { SubscriptionStrip, type AccountView } from "./SubscriptionUsage.tsx";
 import { CHATGPT_PROVIDER } from "../chatgpt-types.ts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ultracodeKeywordRanges } from "../coding-tier.ts";
-import { ArrowUp, Brain, Eye, File, Folder, Paperclip, ShieldCheck, Square, X } from "lucide-react";
+import { ArrowUp, Plus, AtSign, Slash, Blocks, Workflow, Eye, File, Folder, Paperclip, ShieldCheck, Square, X } from "lucide-react";
 import { Modal } from "../prototype/ui.tsx";
 import type { Command, FileEntry, FileReferenceAvailability, Message, CodingTier, PermissionMode, Project, SandboxStatus, Snapshot, ThinkingLevel } from "../shared.ts";
 import { SandboxControl } from "./SandboxControl.tsx";
@@ -186,7 +186,7 @@ export function LiveComposer({
 	fail,
 }: {
 	snapshot: Snapshot;
-	subscriptionAccount: AccountView;
+	subscriptionAccount?: AccountView;
 	activeProject?: Project;
 	draft: string;
 	messages: readonly Message[];
@@ -257,6 +257,20 @@ export function LiveComposer({
 	const [selection, setSelection] = useState({ start: draft.length, end: draft.length });
 	const [editorFocused, setEditorFocused] = useState(false);
 	const [delivery, setDelivery] = useState<NonNullable<Prompt["streamingBehavior"]>>("followUp");
+	const [addOpen, setAddOpen] = useState(false);
+	const addRef = useRef<HTMLDivElement>(null);
+	useEffect(() => {
+		if (!addOpen) return;
+		const close = (event: Event) => {
+			if (!addRef.current?.contains(event.target as Node)) setAddOpen(false);
+		};
+		document.addEventListener("pointerdown", close);
+		document.addEventListener("focusin", close);
+		return () => {
+			document.removeEventListener("pointerdown", close);
+			document.removeEventListener("focusin", close);
+		};
+	}, [addOpen]);
 	const [skillsOpen, setSkillsOpen] = useState(false);
 	const [skillsFilter, setSkillsFilter] = useState("");
 	const [skillsIndex, setSkillsIndex] = useState(0);
@@ -689,7 +703,7 @@ export function LiveComposer({
 	};
 
 	// The menu opens above the editor, which is centered on a fresh conversation.
-	const measureMenu = skillsOpen || sandboxOpen || slashOptions.length > 0 || !!atMatch;
+	const measureMenu = addOpen || skillsOpen || sandboxOpen || slashOptions.length > 0 || !!atMatch;
 	useLayoutEffect(() => {
 		const root = composer.current;
 		const viewport = root?.closest(".cl-conversation");
@@ -714,7 +728,22 @@ export function LiveComposer({
 			dock.style.removeProperty("--pi-draft-growth");
 		};
 	}, [measureMenu, welcome]);
-	const status = snapshot.active && (
+	const inlineUsage = !running && !dockStatus && hasModel;
+	const telemetry = snapshot.active && (
+		<StatusLine
+			usage={usage}
+			snapshot={snapshot}
+			running={running}
+			hideModel
+			canCompact={!running && !changing && messages.length > 0}
+			onCompact={() => onBuiltinSlash("compact")}
+			onOpenContext={() => onBuiltinSlash("context")}
+			onOpenStats={() => onBuiltinSlash("stats")}
+		/>
+	);
+	const showStatus = !inlineUsage || snapshot.active?.codingTier === "multi" || snapshot.active?.codingTier === "ultracode" ||
+		snapshot.active?.turnTier === "ultracode" || (backgroundWork && backgroundWork.agents + backgroundWork.workflows + backgroundWork.shells > 0);
+	const status = snapshot.active && showStatus && (
 		<div className={`cc-dock-header ${dockStatus?.active ? "is-live" : ""}`}>
 			<div className="cc-dock-header-left">
 				{dockStatus?.active && !running && <ThreeBodyLoader size={24} />}
@@ -733,22 +762,7 @@ export function LiveComposer({
 					<span className="cc-multi-badge" title="本会话为 multi 档位：主控模型拆分任务，交给 Codex / Claude Code / Kimi Code 执行">multi{snapshot.settings.multiProfiles?.active ? " · " + snapshot.settings.multiProfiles.active : ""}</span>
 				)}
 				{dockStatus?.stepBadge && <span className="cc-dock-step">{dockStatus.stepBadge}</span>}
-				{dockStatus ? (
-					<span className="cc-dock-state-label" title={dockStatus.label}>{dockStatus.label}</span>
-				) : (
-					<div className="pi-input-actions">
-						<button type="button" disabled={changing} onClick={beginReference} title="在光标处引用项目文件">
-							<kbd>@</kbd> 引用文件
-						</button>
-						{!draft ? (
-							<button type="button" disabled={changing} onClick={() => { setSlashDismissed(false); applyDraftEdit("/"); }}>
-								<kbd>/</kbd> 快捷指令
-							</button>
-						) : (
-							<span><kbd>⇧ ↵</kbd> 换行</span>
-						)}
-					</div>
-				)}
+				{dockStatus && <span className="cc-dock-state-label" title={dockStatus.label}>{dockStatus.label}</span>}
 				{dockStatus?.detail && <span className="cc-dock-state-detail">· {dockStatus.detail}</span>}
 				{running && (
 					<span className="cc-dock-timer" aria-hidden="true">
@@ -772,16 +786,7 @@ export function LiveComposer({
 						{backgroundWork.agents + backgroundWork.workflows + backgroundWork.shells} 个后台任务
 					</button>
 				)}
-				<StatusLine
-					usage={usage}
-					snapshot={snapshot}
-					running={running}
-					hideModel
-					canCompact={!running && !changing && messages.length > 0}
-					onCompact={() => onBuiltinSlash("compact")}
-					onOpenContext={() => onBuiltinSlash("context")}
-					onOpenStats={() => onBuiltinSlash("stats")}
-				/>
+				{!inlineUsage && telemetry}
 			</div>
 		</div>
 	);
@@ -838,7 +843,7 @@ export function LiveComposer({
 					</div>
 				)}
 			</SurfacePresence>
-			<SubscriptionStrip snapshot={snapshot} account={subscriptionAccount} open={() => onBuiltinSlash("stats")} />
+			{subscriptionAccount && <SubscriptionStrip snapshot={snapshot} account={subscriptionAccount} open={() => onBuiltinSlash("stats")} />}
 			<form
 				className={`cl-composer-box ${draggingFiles ? "is-dragging" : ""}`.trim()}
 				onSubmit={(event) => {
@@ -1141,60 +1146,108 @@ export function LiveComposer({
 				{keywordRanges.length > 0 && <span className="cc-keyword-hint">本轮按 ultracode 运行</span>}
 				<div className="cc-dock-toolbar">
 					<div className="cc-dock-left">
-						<button className="cl-icon-btn" type="button" aria-label="添加附件" title="添加图片或代码附件" onClick={() => fileInput.current?.click()}>
-							<Paperclip size={17} />
-						</button>
-						<SelectPopover
-							ariaLabel="选择模型"
-							className="cc-dock-model"
-							value={selected ? `${selected.provider}\0${selected.id}` : ""}
-							placeholder="未连接模型"
-							disabled={changing || running || !snapshot.models.length}
-							options={snapshot.models.map((model) => ({
-								value: `${model.provider}\0${model.id}`,
-								label: model.name || model.id,
-								hint: model.provider === CHATGPT_PROVIDER ? "ChatGPT 订阅" : undefined,
-							}))}
-							onChange={(val) => {
-								const [provider, modelId] = val.split("\0");
-								if (provider && modelId) void command({ type: "set_model", provider, modelId });
-							}}
-						/>
-						{snapshot.thinkingLevels.length > 0 && (
+						<div className="pi-add" ref={addRef} onKeyDown={event => {
+							const trigger = addRef.current?.querySelector("button");
+							if (event.key === "Escape" && addOpen) {
+								event.preventDefault();
+								event.stopPropagation();
+								setAddOpen(false);
+								trigger?.focus();
+							}
+							if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+								event.preventDefault();
+								setAddOpen(true);
+								const step = event.key === "ArrowDown" ? 1 : -1;
+								requestAnimationFrame(() => {
+									const items = [...(addRef.current?.querySelectorAll<HTMLButtonElement>(".pi-add-list button:enabled") ?? [])];
+									const index = items.findIndex(item => item === document.activeElement);
+									items[index < 0 ? step > 0 ? 0 : items.length - 1 : (index + step + items.length) % items.length]?.focus();
+								});
+							}
+						}}>
+							<button type="button" className="cl-icon-btn" aria-label="添加内容" aria-expanded={addOpen}
+								title="添加附件、引用文件或使用技能" onClick={() => setAddOpen(!addOpen)}><Plus size={19} /></button>
+							{addOpen && <div className="pi-add-list" role="group" aria-label="添加内容与工具" onClick={event => {
+								if ((event.target as Element).closest("button:enabled")) setAddOpen(false);
+							}}>
+								<button type="button" onClick={() => { addRef.current?.querySelector("button")?.focus(); fileInput.current?.click(); }}>
+									<Paperclip size={15} />添加附件</button>
+								<button type="button" disabled={changing} aria-label="@ 引用文件" onClick={beginReference}>
+									<AtSign size={15} />引用文件<kbd>@</kbd></button>
+								{!draft && <button type="button" disabled={changing} onClick={() => { setSlashDismissed(false); applyDraftEdit("/"); }}>
+									<Slash size={15} />快捷指令<kbd>/</kbd></button>}
+								{snapshot.commands.length > 0 && <button type="button" className="pi-skill-item" onClick={() => {
+									setSkillsFilter(""); setSkillsIndex(0); setSkillsOpen(true);
+								}}><Blocks size={15} />技能与命令</button>}
+							</div>}
+						</div>
+						<div className="pi-model-group" role="group" aria-label="模型与思考强度">
 							<SelectPopover
-								ariaLabel="思考强度"
-								icon={<Brain size={12.5} />}
-								value={snapshot.state?.thinkingLevel ?? "off"}
-								disabled={changing || running || !snapshot.thinkingLevels.length}
-								options={snapshot.thinkingLevels.map((level) => ({
-									value: level,
-									label: level,
-									shortLabel: THINKING_HINT[level] ?? level,
-									hint: THINKING_HINT[level],
+								ariaLabel="选择模型"
+								className="cc-dock-model"
+								value={selected ? `${selected.provider}\0${selected.id}` : ""}
+								placeholder="未连接模型"
+								disabled={changing || running || !snapshot.models.length}
+								options={snapshot.models.map((model) => ({
+									value: `${model.provider}\0${model.id}`,
+									label: model.name || model.id,
+									hint: model.provider === CHATGPT_PROVIDER ? "ChatGPT 订阅" : undefined,
 								}))}
-								onChange={(val) => void command({ type: "set_thinking_level", level: val as ThinkingLevel })}
+								onChange={(val) => {
+									const [provider, modelId] = val.split("\0");
+									if (provider && modelId) void command({ type: "set_model", provider, modelId });
+								}}
 							/>
-						)}
-						<span className="cc-dock-divider" aria-hidden="true" />
-						<SelectPopover
-							ariaLabel="权限模式"
-							dotClass={permissionMode}
-							pillClassName="ghost"
-							title="切换权限模式（快捷键 Shift+Tab）"
-							value={permissionMode}
-							disabled={changing || !snapshot.active}
-							options={(Object.keys(PERMISSION_LABEL) as PermissionMode[]).map((mode) => ({
-								value: mode,
-								label: PERMISSION_LABEL[mode],
-								shortLabel: PERMISSION_SHORT_LABEL[mode],
-								dotClass: mode,
-							}))}
-							onChange={(val) => setPermission(val as PermissionMode)}
-						/>
+							{snapshot.thinkingLevels.length > 0 && (
+								<SelectPopover
+									ariaLabel="思考强度"
+									className="pi-effort"
+									title="思考强度"
+									value={snapshot.state?.thinkingLevel ?? "off"}
+									disabled={changing || running || !snapshot.thinkingLevels.length}
+									options={snapshot.thinkingLevels.map((level) => ({
+										value: level,
+										label: level,
+										shortLabel: THINKING_HINT[level] ?? level,
+										hint: THINKING_HINT[level],
+									}))}
+									onChange={(val) => void command({ type: "set_thinking_level", level: val as ThinkingLevel })}
+								/>
+							)}
+						</div>
+						<div className="pi-access-group" role="group" aria-label="执行权限与沙箱">
+							<SelectPopover
+								ariaLabel="权限模式"
+								dotClass={permissionMode}
+								pillClassName="ghost"
+								title="切换权限模式（快捷键 Shift+Tab）"
+								value={permissionMode}
+								disabled={changing || !snapshot.active}
+								options={(Object.keys(PERMISSION_LABEL) as PermissionMode[]).map((mode) => ({
+									value: mode,
+									label: PERMISSION_LABEL[mode],
+									shortLabel: PERMISSION_SHORT_LABEL[mode],
+									dotClass: mode,
+								}))}
+								onChange={(val) => setPermission(val as PermissionMode)}
+							/>
+							<SandboxControl
+								enabled={Boolean(snapshot.settings.sandbox)}
+								offline={Boolean(snapshot.settings.sandbox && snapshot.settings.sandboxOffline)}
+								status={sandboxStatus}
+								projectPath={activeProject?.path}
+								disabled={changing || running}
+								open={sandboxOpen}
+								onOpenChange={setSandboxOpen}
+								onChange={onUpdateSandbox}
+							/>
+						</div>
 						<SelectPopover
 							ariaLabel="编排档位"
+							className={snapshot.active?.codingTier && snapshot.active.codingTier !== "standard" ? "pi-tier custom" : "pi-tier"}
+							icon={<Workflow size={16} />}
 							pillClassName="ghost"
-							title="选择任务执行方式。日常任务使用标准模式即可。"
+							title={"执行模式 · " + (snapshot.active?.codingTier === "multi" ? "外部协作" : snapshot.active?.codingTier === "ultracode" ? "多路并行" : "标准")}
 							value={snapshot.active?.codingTier ?? "standard"}
 							disabled={changing || !snapshot.active || snapshot.active?.kind === "subagent"}
 							options={[
@@ -1204,33 +1257,11 @@ export function LiveComposer({
 							]}
 							onChange={(val) => setCodingTier(val as CodingTier)}
 						/>
-						<SandboxControl
-							enabled={Boolean(snapshot.settings.sandbox)}
-							offline={Boolean(snapshot.settings.sandbox && snapshot.settings.sandboxOffline)}
-							status={sandboxStatus}
-							projectPath={activeProject?.path}
-							disabled={changing || running}
-							open={sandboxOpen}
-							onOpenChange={setSandboxOpen}
-							onChange={onUpdateSandbox}
-						/>
 					</div>
 					<div className="cc-dock-right">
+						{inlineUsage && telemetry}
 						{snapshot.commands.length > 0 && (
 							<div className="cl-skills" ref={skillsRef}>
-								<button
-									type="button"
-									className={`cc-skills-trigger ${skillsOpen ? "open" : ""}`}
-									aria-expanded={skillsOpen}
-									title="查找技能或命令，保留已写好的任务内容"
-									onClick={() => {
-										setSkillsFilter("");
-										setSkillsIndex(0);
-										setSkillsOpen((open) => !open);
-									}}
-								>
-									技能
-								</button>
 								<SurfacePresence show={skillsOpen} direction="up">
 									{(skillsMenuRef) => (
 									<div ref={skillsMenuRef} className="cl-skills-list" role="region" aria-label="Skills 列表">

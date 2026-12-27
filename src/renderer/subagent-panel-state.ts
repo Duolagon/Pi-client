@@ -348,3 +348,19 @@ export function collectDescendantApprovals(
 	walk(rootConversationId, 1);
 	return results;
 }
+
+/** Keep pinned/custom ordering within each project, including paths with no current history. */
+export function projectHistory(groups: SidebarConversationGroups["groups"], paths: string[]) {
+	const index = new Map<string, SidebarConversationGroups["groups"]>();
+	for (const path of paths) index.set(path, []);
+	for (const group of groups) {
+		for (const item of group.items) {
+			let sections = index.get(item.project);
+			if (!sections) index.set(item.project, sections = []);
+			const last = sections.at(-1);
+			if (last && last.kind === group.kind && last.label === group.label) last.items.push(item);
+			else sections.push({ ...group, items: [item] });
+		}
+	}
+	return Array.from(index, ([path, sections]) => ({ path, sections }));
+}

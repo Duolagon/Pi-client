@@ -615,7 +615,6 @@ export function TranscriptView({
 		.filter(([, tool]) => tool.name === approvalTool && tool.status === "running") : [];
 	const waitingToolId = approvals.length === 1 ? approvals[0][0] : undefined;
 	const allUnits = useMemo(() => rows ?? transcriptRows(state.messages), [rows, state.messages]);
-	const latestTurn = allUnits.findLastIndex(unit => unit.kind === "turn");
 	return (
 		<div className="cl-transcript">
 			<TranscriptWindow rows={allUnits} navigation={navigation}>
@@ -792,7 +791,6 @@ export function TranscriptView({
 					.filter((b): b is Extract<typeof b, { type: "text" }> => b.type === "text")
 					.map((b) => b.text)
 					.join("\n\n");
-				const isLatestTurn = index === latestTurn;
 				return (
 					<ErrorBoundary key={`turn-${unit.messages[0].timestamp}-${index}`} variant="inline" label="助手回复">
 					<article
@@ -824,7 +822,6 @@ export function TranscriptView({
 									onZoomImage: setLightbox,
 								}),
 							),
-							isLatestTurn,
 							expand,
 						)}
 						{missingExecution && (
@@ -871,7 +868,9 @@ export function TranscriptView({
 										className="cc-turn-checks"
 										summary={
 											<>
-												<span>{verdict!.checks.length} 项检查</span>
+												{verdict?.omen === "verified" ?
+													<span className="pi-passed" title={verdict.reason}><OmenGlyph omen={verdict.omen} width={13} height={13} />{verdict.label}</span>
+													: <span>{verdict!.checks.length} 项检查</span>}
 												<ChevronRight size={12} className="cl-tool-chevron" />
 											</>
 										}
@@ -887,7 +886,7 @@ export function TranscriptView({
 										</ul>
 									</AnimatedDetails>
 								)}
-								{verdict && verdict.omen !== "none" && (
+								{verdict && verdict.omen !== "none" && verdict.omen !== "verified" && (
 									<span className={`cc-omen cc-omen-${verdict.omen}`} title={`${verdict.label}：${verdict.reason}`} tabIndex={0} role="img" aria-label={`${verdict.label}：${verdict.reason}`}>
 										<OmenGlyph omen={verdict.omen} width={13} height={13} />
 										<span className="cc-omen-label">{verdict.label}</span>
@@ -895,15 +894,16 @@ export function TranscriptView({
 								)}
 								{werewolfReview && <WerewolfBadge review={werewolfReview} onOpen={() => setWerewolfReportId(werewolfReview.id)} />}
 								<div className="cc-turn-meta">
-									{last.model && <span className="cc-turn-model" title={last.model}>{last.model}</span>}
-									{usage.calls > 0 && (
-										<span title={`本轮主任务 ${usage.calls} 次有用量记录的调用 · 输入 ${usage.input} · 输出 ${usage.output} · 缓存读写 ${usage.cached} Token。费用按模型报价估算，独立鉴定另计。`}>
-											本轮输入 {formatTokens(usage.input)} · 输出 {formatTokens(usage.output)}
-											{usage.cost > 0 && ` · $${usage.cost.toFixed(4)}`}
-										</span>
-									)}
+									{usage.calls > 0 ? (
+										<details className="pi-receipt">
+											<summary title="本轮模型与用量"><time title={new Date(last.timestamp).toLocaleString("zh-CN")}>{formatTime(last.timestamp)}</time><ChevronRight size={12} /></summary>
+											<span title={`本轮主任务 ${usage.calls} 次有用量记录的调用 · 输入 ${usage.input} · 输出 ${usage.output} · 缓存读写 ${usage.cached} Token。费用按模型报价估算，独立鉴定另计。`}>
+												{last.model && <strong>{last.model} · </strong>}<span>{formatTokens(usage.input)} 输入 · {formatTokens(usage.output)} 输出 · {formatTokens(usage.cached)} 缓存</span>
+												{usage.cost > 0 && ` · $${usage.cost.toFixed(4)}`}
+											</span>
+										</details>
+									) : <time title={new Date(last.timestamp).toLocaleString("zh-CN")}>{formatTime(last.timestamp)}</time>}
 									{reviewCost > 0 && <span title="狼人核验费用单独计算">核验 ${reviewCost.toFixed(4)}</span>}
-									<time title={new Date(last.timestamp).toLocaleString("zh-CN")}>{formatTime(last.timestamp)}</time>
 								</div>
 								<TranscriptCopy kind="reply" text={turnText} />
 							</footer>
@@ -1153,7 +1153,6 @@ type EditSpotlight = {
 /** Folds every run of work steps (tool calls plus the thinking between them) in a turn into one ToolGroup. */
 function groupTurnItems(
 	items: TurnItem[],
-	isLatestTurn = false,
 	forceExpand = false,
 ): ReactNode[] {
 	const entries: Array<
@@ -1230,10 +1229,7 @@ function groupTurnItems(
 		}
 	}
 	flush();
-	const lastEditGroupIdx = isLatestTurn
-		? entries.findLastIndex((e) => e.kind === "group" && e.editSpotlights.length > 0)
-		: -1;
-	return entries.map((entry, idx) =>
+	return entries.map(entry =>
 		entry.kind === "node" ? (
 			entry.node
 		) : (
@@ -1243,7 +1239,6 @@ function groupTurnItems(
 				header={entry.header}
 				live={entry.live}
 				editSpotlights={entry.editSpotlights}
-				autoExpandLastEdit={idx === lastEditGroupIdx}
 				forceExpand={forceExpand}
 			>
 				<ExecutionSteps items={entry.items} />
@@ -1254,14 +1249,12 @@ function groupTurnItems(
 
 function EditSpotlightRow({
 	item,
-	defaultOpen = false,
 	forceExpand = false,
 }: {
 	item: EditSpotlight;
-	defaultOpen?: boolean;
 	forceExpand?: boolean;
 }) {
-	const [open, setOpen] = useDisclosure(`spotlight-${item.id}`, defaultOpen);
+	const [open, setOpen] = useDisclosure(`spotlight-${item.id}`, false);
 	const [showAllLines, setShowAllLines] = useState(false);
 	const isOpen = Boolean(open || forceExpand);
 	const baseName = item.target.split("/").pop() || item.target;
@@ -1343,7 +1336,6 @@ function ToolGroup({
 	header,
 	live,
 	editSpotlights,
-	autoExpandLastEdit = false,
 	forceExpand = false,
 	children,
 }: {
@@ -1351,7 +1343,6 @@ function ToolGroup({
 	header: ReturnType<typeof summarizeSteps>;
 	live: ReactNode[];
 	editSpotlights: EditSpotlight[];
-	autoExpandLastEdit?: boolean;
 	forceExpand?: boolean;
 	children: ReactNode;
 }) {
@@ -1387,11 +1378,10 @@ function ToolGroup({
 			<SmoothCollapse open={isOpen}>{children}</SmoothCollapse>
 			{!isOpen && (live.length > 0 || editSpotlights.length > 0) && (
 				<div className="cc-tool-group-body">
-					{editSpotlights.map((item, idx) => (
+					{editSpotlights.map(item => (
 						<EditSpotlightRow
 							key={item.id}
 							item={item}
-							defaultOpen={autoExpandLastEdit && idx === editSpotlights.length - 1}
 							forceExpand={forceExpand}
 						/>
 					))}

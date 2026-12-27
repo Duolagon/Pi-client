@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { _electron as electron } from "playwright";
+import { verifyDesktopLayout } from "./verify-ui-v2.mjs";
 import { verifyEditorSurfaces } from "./verify-editor-surfaces.mjs";
 import { verifyCommitDraft } from "./verify-commit-draft.mjs";
 import { verifyMultiRoles } from "./verify-multi-roles.mjs";
@@ -159,6 +160,8 @@ async function verifyClient() {
 	};
 	const openMore = async (name) => {
 		await page.getByRole("button", { name: "更多工具", exact: true }).click();
+		if (["打开 Kaggle Notebook", "本地网页预览", "Agents 与子 Agent", "MCP 服务器"].includes(name))
+			await page.getByRole("menuitem", { name: "扩展与集成", exact: true }).click();
 		await page.getByRole("menuitem", { name, exact: true }).click();
 	};
 	const selectListbox = async (control) => {
@@ -191,6 +194,11 @@ async function verifyClient() {
 		await page.screenshot({ path: join(screenshots, `client-${theme}.png`), scale: "css", animations: "disabled" });
 	};
 	await ready();
+	if (process.argv.includes("--ui-v2")) {
+		await verifyDesktopLayout({ application, page, root, openMore, screenshots: workspaceScreenshots });
+		assert.deepEqual(pageErrors, []);
+		return;
+	}
 	if (process.argv.includes("--editors-only")) {
 		await verifyEditorSurfaces({ application, page, project, agentDir, selectValue, selectControl, screenshots: workspaceScreenshots });
 		assert.deepEqual(pageErrors, []);
@@ -200,7 +208,7 @@ async function verifyClient() {
 	if (capture) {
 		await mkdir(screenshots, { recursive: true });
 		await page.locator(".cc-starter-card").first().waitFor();
-		await page.locator(".pi-workspace-context code").waitFor();
+		await page.locator(".cc-ws-branch").waitFor();
 		await captureClient("welcome");
 	}
 	// Exercise only new fixture conversations. Include the active chat and a collapsed archive.
@@ -325,7 +333,14 @@ async function verifyClient() {
 		await strip.getByText("API 等值 $0.000112", { exact: true }).waitFor();
 		assert.match(await strip.innerText(), /周额度剩余 76%/);
 		assert.match(await strip.innerText(), /本会话 45 Token/);
-		if (process.env.PI_SUB_STRIP_SCREENSHOT) await page.locator(".cl-composer").screenshot({ path: process.env.PI_SUB_STRIP_SCREENSHOT, scale: "css" });
+		await page.locator(".cl-side-foot .pi-sub-strip").waitFor();
+		await button("收起侧栏").click();
+		await page.locator(".cl-composer > .pi-sub-strip").getByText("API 等值 $0.000112", { exact: true }).waitFor();
+		await page.locator(".cl-side-foot").waitFor({ state: "hidden" });
+		await button("展开侧栏").click();
+		await page.locator(".cl-side-foot .pi-sub-strip").waitFor();
+		assert.equal(await strip.count(), 1);
+		if (process.env.PI_SUB_STRIP_SCREENSHOT) await strip.screenshot({ path: process.env.PI_SUB_STRIP_SCREENSHOT, scale: "css" });
 		await strip.click();
 		const usageDialog = page.getByRole("dialog", { name: "用量统计" });
 		const scopeTable = usageDialog.getByRole("table", { name: "按范围统计订阅用量" });
@@ -584,7 +599,7 @@ async function verifyClient() {
 	assert.equal(await modelOptions.getByRole("option").count(), 1);
 	await page.keyboard.press("Shift+Tab");
 	await modelOptions.waitFor({ state: "hidden" });
-	assert.equal(await page.getByRole("button", { name: "添加附件", exact: true }).evaluate((node) => node === document.activeElement), true);
+	assert.equal(await page.getByRole("button", { name: "添加内容", exact: true }).evaluate((node) => node === document.activeElement), true);
 	await modelControl.press("Enter");
 	await searchModels.waitFor();
 	assert.equal(await searchModels.inputValue(), "");
@@ -714,6 +729,7 @@ async function verifyClient() {
 	await page.getByRole("button", { name: "关闭对话框", exact: true }).click();
 	await restoreCard.getByRole("button", { name: "查看恢复记录" }).waitFor();
 	assert.equal(await restoreCard.getByRole("button", { name: "审查本轮改动" }).count(), 0);
+	await page.locator(".cc-turn-meta .pi-receipt summary").last().click();
 	await page.locator(".cc-turn-meta").last().locator('span[title*="本轮主任务 2 次"]').waitFor();
 	checks.push("restored checkpoint keeps history, drops stale review action and totals both model steps");
 
@@ -823,6 +839,7 @@ async function verifyClient() {
 	await partialReply.waitFor();
 	assert.equal(await partialReply.count(), 1);
 	await page.locator(".cc-output-limit").getByText("已达到输出上限，回复不完整。", { exact: true }).waitFor();
+	await page.locator(".cc-turn-meta .pi-receipt summary").last().click();
 	await page.locator(".cc-turn-meta").last().locator(`span[title*="本轮主任务 2 次"][title*="输出 ${totalOutput} ·"]`).waitFor();
 	assert.equal(await page.locator(".cc-werewolf-badge, .cc-grail-bar").count(), 0);
 	assert.equal(await page.getByRole("button", { name: "自动核验", exact: true }).count(), 0);
@@ -855,7 +872,7 @@ async function verifyClient() {
 	const inputY = (await input.boundingBox()).y;
 	assert.equal(await page.getByRole("button", { name: "切换主题", exact: true }).count(), 0);
 	assert.ok(await page.getByRole("button", { name: "更多工具", exact: true }).isVisible());
-	const attachBox = await page.getByRole("button", { name: "添加附件", exact: true }).boundingBox();
+	const attachBox = await page.getByRole("button", { name: "添加内容", exact: true }).boundingBox();
 	const sendBox = await page.getByRole("button", { name: "发送任务", exact: true }).boundingBox();
 	assert.ok(Math.abs(attachBox.y - sendBox.y) < 6, "attachment and send actions share a row at minimum window width");
 	await starter.click();
@@ -864,6 +881,7 @@ async function verifyClient() {
 	assert.ok(Math.abs((await input.boundingBox()).y - inputY) <= 1, "the editor stays put while drafting");
 	await input.fill("请检查原有说明");
 	await input.evaluate(el => el.setSelectionRange(3, 3));
+	await page.getByRole("button", { name: "添加内容", exact: true }).click();
 	await page.getByRole("button", { name: /@ 引用文件/ }).click();
 	const referenceMenu = page.getByRole("listbox", { name: "引用项目文件", exact: true });
 	await referenceMenu.waitFor();
@@ -871,6 +889,7 @@ async function verifyClient() {
 	await input.press("Escape");
 	await referenceMenu.waitFor({ state: "hidden" });
 	await input.fill("");
+	await page.getByRole("button", { name: "添加内容", exact: true }).click();
 	await page.getByRole("button", { name: /快捷指令/ }).click();
 	const slashMenu = page.getByRole("listbox", { name: "斜杠命令", exact: true });
 	await slashMenu.waitFor();
@@ -974,7 +993,16 @@ async function verifyClient() {
 	await checksDetail.getByText("通过 · 退出码 0", { exact: true }).waitFor();
 	await checksDetail.getByRole("button", { name: "在终端重跑", exact: true }).click();
 	await until(async () => await page.getByRole("textbox", { name: "终端命令", exact: true }).inputValue() === "node --test test/greeting.test.mjs", "recorded command in terminal input");
+	if (await page.locator(".pi-side-terminal").count()) {
+		const separator = page.getByRole("separator", { name: "调整终端面板宽度" });
+		await separator.focus();
+		const before = await page.locator(".terminal-panel").boundingBox();
+		await separator.press("ArrowLeft");
+		await until(async () => (await page.locator(".terminal-panel").boundingBox()).width > before.width, "resize side terminal");
+		await separator.dblclick();
+	}
 	await page.getByRole("button", { name: "关闭终端", exact: true }).click();
+	await checksDetail.locator("summary").click();
 	await page.locator(".cl-title-button").click();
 	await page.getByRole("textbox", { name: "会话名称", exact: true }).fill("实现问候函数与测试");
 	await page.getByRole("button", { name: "保存名称", exact: true }).click();
@@ -1422,7 +1450,8 @@ async function verifyClient() {
 	await input.fill("");
 
 	await input.fill("检查当前改动");
-	await page.locator(".cc-skills-trigger").click();
+	await page.getByRole("button", { name: "添加内容", exact: true }).click();
+	await page.locator(".pi-skill-item").click();
 	await page.locator(".cl-skills-list").waitFor();
 	const skillsBox = await page.locator(".cl-skills-list").boundingBox();
 	assert.ok(skillsBox && skillsBox.width <= 460 && skillsBox.x >= 0, `Skills popover must stay bounded (${JSON.stringify(skillsBox)})`);
@@ -1783,7 +1812,7 @@ async function verifyClient() {
 	await mkdir(secondProject);
 	const secondSession = (await page.evaluate((dir) => window.pi.selectProject(dir), secondProject)).active;
 	await openMore("刷新会话");
-	await until(async () => (await page.locator(".cl-conv.selected").innerText()).includes("parallel-project"), "the other project");
+	await until(async () => (await page.locator(".pi-project:has(.cl-conv.selected) .cl-workspace-row").innerText()).includes("parallel-project"), "the other project");
 	await page.locator(".cl-workspace-row.active").click();
 	assert.equal(await page.locator(".history-scope").getByText("本项目", { exact: true }).getAttribute("aria-pressed"), "true");
 	await page.locator(".cl-side-history").getByRole("button", { name: "多选", exact: true }).click();
@@ -1823,7 +1852,7 @@ async function verifyClient() {
 	await submit("审批拒绝验证");
 	await page.getByRole("button", { name: "稍后处理", exact: true }).click();
 	await input.fill("只属于第一条会话的草稿");
-	await page.locator(".cl-conv").filter({ hasText: "parallel-project" }).click();
+	await page.locator('.pi-project [data-conv-id="' + secondSession.id + '"]').click();
 	await ready();
 	assert.notEqual(secondSession.id, approvalSession.id);
 	assert.equal(await input.inputValue(), "");
@@ -2546,6 +2575,8 @@ async function verifyClient() {
 	await exactSpotlight.locator("..").locator(".cc-diff-add .tok-keyword").getByText("const", { exact: true }).waitFor();
 	const broadSpotlight = updateSpotlights.filter({ hasText: "差异预览" });
 	assert.equal(await broadSpotlight.locator(".cc-tool-diff-stat").count(), 0);
+	assert.equal(await broadSpotlight.getAttribute("aria-expanded"), "false");
+	await broadSpotlight.click();
 	const broadDiff = broadSpotlight.locator("..");
 	await broadDiff.getByText("改动前（未逐行对比）", { exact: true }).waitFor();
 	await broadDiff.getByText("改动后（未逐行对比）", { exact: true }).waitFor();

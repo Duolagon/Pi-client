@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Check, ChevronRight, CornerDownRight, ListChecks, LockKeyhole, Pin, Trash2 } from "lucide-react";
+import { useMemo, useEffect, useRef, useState, type ReactNode } from "react";
+import { Check, Folder, ChevronRight, CornerDownRight, ListChecks, LockKeyhole, Pin, Trash2 } from "lucide-react";
 import { Modal } from "../prototype/ui.tsx";
 import type { Conversation, DesktopAPI, DesktopTask, SessionActivity } from "../shared.ts";
 import { runLabels, type RunPhase } from "./run-status.ts";
-import type { SidebarConversationGroups } from "./subagent-panel-state.ts";
+import { projectHistory, type SidebarConversationGroups } from "./subagent-panel-state.ts";
 import { SmoothCollapse } from "./SmoothCollapse.tsx";
 import "./conversation-history.css";
 
@@ -29,6 +29,9 @@ function formatTime(timestamp: number): string {
 type Removal = Awaited<ReturnType<DesktopAPI["removeConversations"]>>;
 interface Props {
 	history: SidebarConversationGroups;
+	projects: { path: string; name: string }[];
+	currentPath?: string;
+	openProject: (path: string) => void;
 	scope: "all" | "project";
 	switchScope: (scope: "all" | "project") => void;
 	multipleProjects: boolean;
@@ -46,7 +49,7 @@ interface Props {
 }
 
 export function ConversationHistory({
-	history, scope, switchScope, multipleProjects, projectName, activeId, changing,
+	history, projects, currentPath, openProject, scope, switchScope, multipleProjects, projectName, activeId, changing,
 	activity, runPhases, tasks, unread, onSelect, onMenu, menuButton, onRemove,
 }: Props) {
 	const { groups, archived, childrenByParent } = history;
@@ -69,7 +72,28 @@ export function ConversationHistory({
 		if (linked.has(item.id)) return "关联任务";
 		return "";
 	};
-	const visible = selecting ? groups.flatMap(group => group.items).concat(archiveOpen ? archived : []) : [];
+	const duplicateNames = useMemo(() => {
+		const seen = new Set<string>();
+		const duplicates = new Set<string>();
+		for (const { name } of projects) {
+			if (seen.has(name)) duplicates.add(name);
+			seen.add(name);
+		}
+		return duplicates;
+	}, [projects]);
+	const [folds, setFolds] = useState<Record<string, boolean>>({});
+	const [foldAll, setFoldAll] = useState(false);
+	const tree = useMemo(() => projectHistory(groups, projects
+		.filter(p => scope === "all" || p.path === currentPath).map(p => p.path)), [groups, projects, scope, currentPath]);
+	useEffect(() => {
+		setFoldAll(false);
+		if (currentPath) setFolds(prev => prev[currentPath] ? { ...prev, [currentPath]: false } : prev);
+		const parent = [...childrenByParent].find(([, children]) => children.some(child => child.id === activeId))?.[0];
+		if (parent) setExpanded(prev => prev[parent] === false ? { ...prev, [parent]: true } : prev);
+	}, [activeId, currentPath, scope]);
+	// Range selection follows the rendered order. Never delete hidden rows.
+	const visible = selecting ? tree.flatMap(({ path, sections }) =>
+		foldAll || folds[path] ? [] : sections.flatMap(section => section.items)).concat(archiveOpen ? archived : []) : [];
 	const eligible = visible.filter(item => !protectedReason(item));
 	const checked = eligible.filter(item => selection?.has(item.id));
 	const all = eligible.length > 0 && checked.length === eligible.length;
@@ -82,12 +106,12 @@ export function ConversationHistory({
 		setSelection(null);
 		anchor.current = null;
 	}, [activeId, scope]);
-	const activeArchived = archived.some(item => item.id === activeId);
+	const activeArchived = archived.some(item => item.id === activeId || childrenByParent.get(item.id)?.some(child => child.id === activeId));
 	useEffect(() => {
 		if (activeArchived) setArchiveOpen(true);
 	}, [activeArchived, activeId]);
 	useEffect(() => {
-		if (previous.current === activeId || (activeArchived && !archiveOpen)) return;
+		if (previous.current === activeId || (activeArchived && !archiveOpen) || foldAll || (currentPath && folds[currentPath])) return;
 		previous.current = activeId;
 		// A search or shortcut can change chats far outside the viewport. Preserve
 		// the user's scroll position when the sidebar merely reopens.
@@ -95,7 +119,7 @@ export function ConversationHistory({
 			list.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest" });
 		});
 		return () => cancelAnimationFrame(frame);
-	}, [activeId, activeArchived, archiveOpen]);
+	}, [activeId, activeArchived, archiveOpen, currentPath, foldAll, folds]);
 
 	const selectAll = (value: boolean) => {
 		anchor.current = null;
@@ -138,14 +162,14 @@ export function ConversationHistory({
 		const active = id === activeId;
 		const locked = selecting ? protectedReason(item) : "";
 		const picked = !locked && selection?.has(id);
-		const project = projectName(item.project);
+		const project = item.archived ? projectName(item.project) : "";
 		const time = formatTime(item.updatedAt);
 		const status = locked ? <span className="cl-conv-status">{locked}</span>
 			: activity[id] === "approval" || childWaiting ? <span className="cl-conv-status warn">待确认{childWaiting ? " " + childWaiting : ""}</span>
 			: activity[id] === "running" ? <span className="cl-conv-status run">{runLabels[runPhases[id] ?? "running"]}</span>
 			: unread(id) ? <span className="cl-conv-status cc-unread">未读</span>
 			: !open && children.some(child => unread(child.id)) ? <span className="cl-conv-status cc-unread">子任务未读</span> : null;
-		const subtitle = child ? "子 Agent" : showProjects ? project : "";
+		const subtitle = child ? "子 Agent" : showProjects && item.archived ? project : "";
 		return (
 			<div key={id} className="cl-conv-wrap">
 				<div className={"cl-conv-row" + (picked || (!selecting && active) ? " selected" : "")}>
@@ -169,6 +193,7 @@ export function ConversationHistory({
 						<span className="cl-conv-copy">
 							<span className="cl-conv-line">
 								<span className="cl-conv-title">{title}</span>{status}
+								{item.pinned && !child && <Pin size={11} aria-label="置顶" />}
 								{!subtitle && !status && <time>{time}</time>}
 							</span>
 							{subtitle && <span className="cl-conv-sub"><span>{subtitle}</span><time>{time}</time></span>}
@@ -199,14 +224,18 @@ export function ConversationHistory({
 		}}>
 			<div className="history-tools">
 				<div className="history-bar">
+					{!selecting && <button className="pi-tree-fold" type="button" aria-label="工作目录" title={foldAll ? "展开项目" : "收起项目"}
+						aria-expanded={!foldAll} onClick={() => setFoldAll(!foldAll)}>
+						<ChevronRight size={13} />{!multipleProjects && "项目"}
+					</button>}
 					{selecting ? <strong aria-live="polite">{multipleProjects && (showProjects ? "全部项目 · " : "本项目 · ")}已选 {checked.length} 项</strong>
 						: multipleProjects ? <div className="history-scope" role="group" aria-label="会话范围">
 							<button type="button" aria-pressed={scope === "all"} onClick={() => switchScope("all")}>全部</button>
 							<button type="button" aria-pressed={scope === "project"} onClick={() => switchScope("project")}>本项目</button>
-						</div> : <h2 className="cl-side-section-label">会话历史</h2>}
+						</div> : null}
 					<button type="button" ref={toggle} disabled={changing}
 						title={selecting ? "退出多选 (Esc)" : "批量删除会话"}
-						onClick={() => selecting ? endSelection() : setSelection(new Set())}>
+						onClick={() => { if (selecting) endSelection(); else { setFoldAll(false); setSelection(new Set()); } }}>
 						{!selecting && <ListChecks size={15} aria-hidden />}{selecting ? "取消" : "多选"}
 					</button>
 				</div>
@@ -217,13 +246,42 @@ export function ConversationHistory({
 						onClick={() => setPending(checked)}><Trash2 size={14} aria-hidden />删除</button>
 				</div>}
 			</div>
-			{!groups.length && <p className="cl-side-empty">{scope === "project" ? "本项目暂无未归档会话" : "暂无未归档会话"}</p>}
-			{groups.map(group => (
-				<section className="cl-group" key={group.kind + ":" + group.label}>
-					<h3 className="cl-group-label" title={group.label}>{group.kind === "pinned" && <Pin size={12} aria-hidden />}{group.label}</h3>
-					{group.items.map(item => row(item))}
-				</section>
-			))}
+			{!foldAll && tree.map(({ path, sections }) => {
+				const baseName = projectName(path);
+				const name = duplicateNames.has(baseName)
+					? path.split("/").filter(Boolean).slice(-2).join("/") : baseName;
+				const current = currentPath === path;
+				const folded = folds[path];
+				return <section className="pi-project" key={path} aria-label={name}>
+					<div className="pi-project-heading">
+						<button type="button" className="pi-tree-fold" aria-expanded={!folded}
+							aria-label={(folded ? "展开 " : "收起 ") + name} onClick={() => {
+								setFolds(prev => ({ ...prev, [path]: !folded }));
+								anchor.current = null;
+								if (!folded && selection) {
+									const next = new Set(selection);
+									for (const section of sections) for (const item of section.items) next.delete(item.id);
+									setSelection(next);
+								}
+							}}><ChevronRight size={13} /></button>
+						<button type="button" className={"cl-workspace-row" + (current ? " active" : "")}
+							title={path} disabled={changing || selecting} aria-current={current ? "true" : undefined}
+							onClick={() => {
+								setFolds(prev => ({ ...prev, [path]: false }));
+								openProject(path);
+							}}>
+							<Folder size={15} aria-hidden /><span>{name}</span>
+						</button>
+					</div>
+					{!folded && sections.map(group => (
+						<div className="cl-group" key={group.kind + ":" + group.label}>
+							{group.kind === "custom" && <h3 className="cl-group-label" title={group.label}>{group.label}</h3>}
+							{group.items.map(item => row(item))}
+						</div>
+					))}
+					{!folded && !sections.length && <p className="cl-side-empty">暂无未归档会话</p>}
+				</section>;
+			})}
 			{archived.length > 0 && <section className="cl-group cl-group-archived">
 				<button type="button" className="cl-section-toggle cl-archived-toggle"
 					aria-expanded={archiveOpen} aria-controls="sidebar-archived-conversations"

@@ -66,11 +66,8 @@ export function SubscriptionStrip({ snapshot, account, open }: { snapshot: Snaps
 	const row = subscriptionSummary(snapshot.modelUsage) ?? noTokens;
 	return <button type="button" aria-label="查看订阅用量" className="pi-sub-strip" onClick={open}
 		title={"本会话订阅用量 · " + row.tokens.toLocaleString() + " Token · API 等值 " + amount(row)}>
-		<span className="pi-sub-model"><Gauge size={14} aria-hidden />{model.id}</span>
-		<span>{quotaLabel(account)}</span>
-		<span>本会话 {compactTokens(row.tokens)} Token</span>
-		<strong>API 等值 {amount(row, true)}</strong>
-		<ChevronRight size={14} aria-hidden />
+		<span className="pi-sub-account"><Gauge size={15} aria-hidden />{quotaLabel(account)}<ChevronRight size={13} aria-hidden /></span>
+		<span className="pi-sub-local"><span>本会话 {compactTokens(row.tokens)} Token</span><span>API 等值 {amount(row, true)}</span></span>
 	</button>;
 }
 

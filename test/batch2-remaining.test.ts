@@ -4,7 +4,7 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { formatPullRequestCommentsPrompt, readPullRequest, readPullRequestComments, setPullRequestAutoMerge } from "../src/review-service.ts";
-import { groupSidebarConversations } from "../src/renderer/subagent-panel-state.ts";
+import { groupSidebarConversations, projectHistory } from "../src/renderer/subagent-panel-state.ts";
 import type { Conversation } from "../src/shared.ts";
 import { evaluatePermission } from "../src/permission-policy.ts";
 import { buildSeatbeltProfile } from "../src/sandbox.ts";
@@ -436,4 +436,22 @@ test("#24 /goal: command parser, completion marker, and turn/cost caps", () => {
 	const overTurns = evaluateGoalContinuation(turn2.next, "Still working", 1.0, 4000);
 	assert.equal(overTurns.shouldContinue, false);
 	assert.equal(overTurns.next.status, "max_turns");
+});
+
+test("project history preserves project boundaries, pinned and custom ordering and child ownership", () => {
+	const chat = (id: string, project: string, extra: Partial<Conversation> = {}): Conversation =>
+		({ id, title: id, project, updatedAt: 1000, ...extra });
+	const history = groupSidebarConversations([
+		chat("a", "/one/client"), chat("b", "/two/client"), chat("old", "/orphan"),
+		chat("pinned", "/one/client", { pinned: true }),
+		chat("named", "/one/client", { group: "ui" }),
+		chat("archived", "/two/client", { archived: true }),
+		chat("child", "/one/client", { kind: "subagent", parentConversationId: "a" }),
+	], 2000);
+	const tree = projectHistory(history.groups, ["/two/client", "/empty", "/one/client"]);
+	assert.deepEqual(tree.map(p => [p.path, p.sections.flatMap(g => g.items.map(c => c.id))]), [
+		["/two/client", ["b"]], ["/empty", []], ["/one/client", ["pinned", "named", "a"]], ["/orphan", ["old"]],
+	]);
+	assert.equal(history.childrenByParent.get("a")?.[0].id, "child");
+	assert.equal(history.archived[0].id, "archived");
 });

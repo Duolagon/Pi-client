@@ -250,6 +250,7 @@ export function AgentsDialog({
 						<button
 							type="button"
 							key={agent.name}
+							title={agent.name + "\n" + agent.description}
 							className={`cc-agent-item ${selected?.name === agent.name ? "active" : ""}`}
 							disabled={busy}
 							onClick={() => void leave(() => select(agent))}

@@ -62,7 +62,7 @@ function ContextRing({ pct }: { pct: number }) {
 	const offset = c - (clamped / 100) * c;
 	const tone = clamped >= 85 ? "danger" : clamped >= 65 ? "warn" : "ok";
 	return (
-		<svg className={`cc-ctx-ring ${tone}`} width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+		<svg className={`cc-ctx-ring ${tone}`} width="16" height="16" viewBox="0 0 12 12" aria-hidden="true">
 			<circle className="cc-ctx-ring-track" cx="6" cy="6" r={r} fill="none" strokeWidth="1.6" />
 			<circle
 				className="cc-ctx-ring-fill"
@@ -167,6 +167,15 @@ export function StatusLine({
 
 	useEffect(() => {
 		if (!hudOpen) return;
+		const trigger = rootRef.current;
+		const measure = () => {
+			if (!trigger) return;
+			const top = trigger.closest(".cl-conversation")?.getBoundingClientRect().top ?? 0;
+			trigger.style.setProperty("--pi-hud-space", Math.max(92, trigger.getBoundingClientRect().top - top - 16) + "px");
+		};
+		measure();
+		const observer = new ResizeObserver(measure);
+		if (trigger) observer.observe(trigger.closest(".cl-conversation") ?? trigger);
 		const onDown = (event: MouseEvent) => {
 			if (rootRef.current && !rootRef.current.contains(event.target as Node)) setHudOpen(false);
 		};
@@ -176,6 +185,7 @@ export function StatusLine({
 		window.addEventListener("mousedown", onDown);
 		window.addEventListener("keydown", onKey);
 		return () => {
+			observer.disconnect();
 			window.removeEventListener("mousedown", onDown);
 			window.removeEventListener("keydown", onKey);
 		};
@@ -210,8 +220,9 @@ export function StatusLine({
 			<button
 				type="button"
 				className="cc-status-hud-trigger"
+				aria-label={contextPct !== undefined ? "上下文 " + Math.round(contextPct) + "%，查看用量与费用" : undefined}
 				aria-expanded={interactive ? hudOpen : undefined}
-				title="点击查看上下文与费用明细"
+				title={(contextPct === undefined ? "" : "上下文 " + Math.round(contextPct) + "% · ") + "点击查看上下文与费用明细"}
 				onClick={() => {
 					if (interactive) setHudOpen((v) => !v);
 				}}
@@ -225,7 +236,7 @@ export function StatusLine({
 				{contextPct !== undefined && (
 					<span className="cc-status-item cc-status-ctx">
 						<ContextRing pct={contextPct} />
-						<span>上下文 {Math.round(contextPct)}%</span>
+						<span className={contextPct < 65 ? "visually-hidden" : undefined}>上下文 {Math.round(contextPct)}%</span>
 					</span>
 				)}
 				{contextPending && <span className="cc-status-item cc-status-ctx">上下文待更新</span>}
