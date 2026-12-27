@@ -27,6 +27,7 @@ const builtExecutable = join(
 const executable = executableArgument >= 0 ? resolve(process.argv[executableArgument + 1]) : builtExecutable;
 const capture = process.argv.includes("--screenshots");
 const workspaceScreenshots = process.argv.includes("--workspace-screenshots") ? join(repo, "artifacts/workspace-regressions") : undefined;
+if (workspaceScreenshots) await mkdir(workspaceScreenshots, { recursive: true });
 const contestScreenshots = process.argv.includes("--contest-screenshots") ? join(repo, "artifacts/contest-handoff") : undefined;
 const testArgs = process.platform === "darwin" ? ["--use-mock-keychain"] : [];
 async function until(check, label) {
@@ -111,6 +112,7 @@ const env = {
 	PI_DESKTOP_FIXTURE_SHELL: process.env.SHELL || "/bin/sh",
 	ELECTRON_RUN_AS_NODE: undefined,
 	HOME: root,
+	CODEX_HOME: join(root, ".codex"),
 	PI_CODING_AGENT_DIR: agentDir,
 	PI_DESKTOP_DATA_DIR: join(root, "desktop"),
 	PI_DESKTOP_WORKSPACE: project,
@@ -195,7 +197,7 @@ async function verifyClient() {
 	};
 	await ready();
 	if (process.argv.includes("--ui-v2")) {
-		await verifyDesktopLayout({ application, page, root, openMore, screenshots: workspaceScreenshots });
+		await verifyDesktopLayout({ application, page, root, openMore, selectValue, selectControl, screenshots: workspaceScreenshots });
 		assert.deepEqual(pageErrors, []);
 		return;
 	}
@@ -304,10 +306,17 @@ async function verifyClient() {
 		await button("登录 ChatGPT").click();
 		await page.getByText("每周剩余 76%", { exact: true }).waitFor();
 		assert.equal(await selectControl("订阅模型").innerText(), "gpt-fixture");
+		await page.getByText("可用上下文 272,000 Token").waitFor();
+		await selectValue(selectControl("订阅模型"), "gpt-fixture-2");
+		await page.getByText("可用上下文 475,000 Token").waitFor();
+		await page.getByText(/可选上限 872,000（未启用）/).waitFor();
+		if (workspaceScreenshots) await page.screenshot({ path: join(workspaceScreenshots, "subscription-model.png"), animations: "disabled", scale: "css" });
+		await selectValue(selectControl("订阅模型"), "gpt-fixture");
 		if (process.env.PI_SUB_SCREENSHOT) await page.getByRole("dialog").screenshot({ path: process.env.PI_SUB_SCREENSHOT, scale: "css" });
 		await button("连接并使用").click();
 		await page.getByRole("dialog").waitFor({ state: "hidden" });
 		assert.equal((await snapshot()).state.model.provider, "desktop-chatgpt");
+		assert.equal((await snapshot()).state.model.contextWindow, 272000);
 		await submit("subscription smoke");
 		await page.getByText("SUB_REPLY_OK", { exact: true }).waitFor();
 		await idle();
@@ -343,6 +352,10 @@ async function verifyClient() {
 		if (process.env.PI_SUB_STRIP_SCREENSHOT) await strip.screenshot({ path: process.env.PI_SUB_STRIP_SCREENSHOT, scale: "css" });
 		await strip.click();
 		const usageDialog = page.getByRole("dialog", { name: "用量统计" });
+		const usageWindow = await application.browserWindow(page);
+		const initialBounds = await usageWindow.evaluate(w => w.getBounds());
+		await usageWindow.evaluate(w => w.setSize(780, 620));
+		await page.waitForFunction(() => innerWidth === 780 && !document.documentElement.dataset.resizing);
 		const scopeTable = usageDialog.getByRole("table", { name: "按范围统计订阅用量" });
 		await scopeTable.getByRole("row").filter({ hasText: "本月" }).getByText("$0.000112", { exact: true }).waitFor();
 		for (const label of ["本次任务", "当前会话", "今天", "本周", "本月"]) {
@@ -354,6 +367,16 @@ async function verifyClient() {
 		await usageDialog.getByText("缓存命中率 25.0%", { exact: true }).waitFor();
 		await usageDialog.getByText(/周额度已用 24%/).waitFor();
 		assert.doesNotMatch(await usageDialog.innerText(), /5\s*小时/);
+		const refreshUsage = button("刷新额度和用量");
+		await refreshUsage.waitFor();
+		await page.waitForFunction(() => {
+			const dialog = document.querySelector("dialog[open]");
+			const rect = dialog?.querySelector(".cc-usage .dialog-actions")?.getBoundingClientRect();
+			return rect && rect.bottom <= dialog.getBoundingClientRect().bottom && rect.bottom <= innerHeight;
+		});
+		if (workspaceScreenshots) await page.screenshot({ path: join(workspaceScreenshots, "usage-small.png"), animations: "disabled", scale: "css" });
+		await usageWindow.evaluate((w, bounds) => w.setBounds(bounds), initialBounds);
+		await usageWindow.dispose();
 		if (process.env.PI_SUB_DASH_SCREENSHOT) {
 			await usageDialog.evaluate(el => Promise.all(el.getAnimations({ subtree: true })
 				.filter(a => a.effect?.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => {}))));
@@ -376,6 +399,19 @@ async function verifyClient() {
 		const list = await selectListbox(picker);
 		await list.getByRole("option").filter({ hasText: "gpt-fixture-2" }).click();
 		await until(async () => (await snapshot()).state.model.id === "gpt-fixture-2", "ordinary subscription model switch");
+		assert.equal((await snapshot()).state.model.contextWindow, 475000);
+		await page.evaluate(() => window.pi.command({ type: "set_auto_compaction", enabled: true }));
+		await openMore("项目记忆与状态");
+		await page.getByRole("tab", { name: /上下文分析/ }).click();
+		const context = page.getByRole("dialog", { name: "项目记忆与会话状态" });
+		await context.getByText(/475,000 tokens/).first().waitFor();
+		await context.getByText(/458,616 tokens/).waitFor();
+		if (workspaceScreenshots) await page.screenshot({ path: join(workspaceScreenshots, "subscription-context.png"), animations: "disabled", scale: "css" });
+		await page.keyboard.press("Escape");
+		await context.waitFor({ state: "hidden" });
+		await page.reload();
+		await until(async () => (await snapshot()).state?.model?.contextWindow === 475000, "subscription capacity survives reload");
+		checks.push("model switch aligns CLI capacity, effective context, automatic compaction and restored state");
 		await button("设置").click();
 		await button("断开订阅").click();
 		await page.getByRole("dialog", { name: "断开 ChatGPT 订阅？" }).getByRole("button", { name: "断开订阅" }).click();
@@ -1220,7 +1256,7 @@ async function verifyClient() {
 	await worktreeDrawer.getByRole("button", { name: "当前会话", exact: true }).click();
 	await independent.waitFor({ state: "hidden" });
 	checks.push("the task drawer separates standalone Pi tasks from the current conversation");
-	await worktreeDrawer.getByRole("tab", { name: /Worktrees/ }).click();
+	await worktreeDrawer.getByRole("tab", { name: /Worktrees \([1-9]\d*\)/ }).click();
 	await worktreeDrawer.getByRole("button", { name: "清理", exact: true }).click();
 	const cleanupWorktree = worktreeDrawer.getByRole("group", { name: "确认清理 Worktree", exact: true });
 	await cleanupWorktree.getByRole("button", { name: "取消", exact: true }).click();
@@ -3124,6 +3160,8 @@ try {
 	console.error(`Desktop verification failed after: ${checks.join(", ") || "startup"}`);
 	throw error;
 } finally {
+	// Unattended fixtures may still have a draft or live task if an assertion failed.
+	await application?.evaluate(({ dialog }) => { dialog.showMessageBoxSync = () => 1; }).catch(() => {});
 	await application?.close();
 	previewServer?.closeAllConnections();
 	await new Promise((resolve) => previewServer ? previewServer.close(resolve) : resolve());

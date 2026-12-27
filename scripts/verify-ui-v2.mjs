@@ -3,7 +3,7 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
 /** Exercise the packaged renderer with the local provider and an isolated profile. */
-export async function verifyDesktopLayout({ application, page, root, openMore, screenshots }) {
+export async function verifyDesktopLayout({ application, page, root, openMore, selectValue, selectControl, screenshots }) {
 	const btn = name => page.getByRole("button", { name, exact: true });
 	const win = await application.browserWindow(page);
 	const settle = async () => {
@@ -58,6 +58,135 @@ export async function verifyDesktopLayout({ application, page, root, openMore, s
 		await shot("review");
 		await btn("取消").click();
 		log("Both optional code review systems start disabled");
+		await btn("设置").click();
+		const search = page.getByRole("searchbox", { name: "搜索设置项" });
+		await search.fill("额度");
+		await page.getByRole("button", { name: "ChatGPT 订阅", pressed: true }).waitFor();
+		await search.fill("不存在的设置xyz");
+		assert.equal(await page.locator(".cc-settings-main").isVisible(), false);
+		await search.fill("MCP");
+		await shot("mcp-search");
+		await search.press("Enter");
+		await page.getByRole("dialog", { name: "MCP 服务器", exact: true }).waitFor();
+		await btn("← 返回设置").click();
+		assert.equal(await search.inputValue(), "MCP");
+		await search.fill("");
+		await btn("项目工具与扩展").click();
+		await page.getByText("自定义子 Agent", { exact: true }).click();
+		const field = page.getByLabel("Agent 名称", { exact: true });
+		await field.fill("draft-review");
+		await application.evaluate(({ dialog }) => {
+			globalThis.__exitQuestions = [];
+			globalThis.__originalConfirm = dialog.showMessageBoxSync;
+			dialog.showMessageBoxSync = (_window, options) => {
+				globalThis.__exitQuestions.push([options.message, options.defaultId]);
+				return 0;
+			};
+		});
+		try {
+			await win.evaluate(w => w.close());
+			await application.evaluate(({ app }) => app.quit());
+			const questions = await application.evaluate(() => globalThis.__exitQuestions);
+			assert.equal(questions.length, 2);
+			for (const [message, id] of questions) {
+				assert.match(message, /未保存/);
+				assert.equal(id, 0);
+			}
+			assert.equal(await field.inputValue(), "draft-review");
+		} finally {
+			await application.evaluate(({ dialog }) => { dialog.showMessageBoxSync = globalThis.__originalConfirm; });
+		}
+		await page.keyboard.press("Escape");
+		await btn("放弃更改").click();
+		await btn("取消").click();
+		log("Settings search, child navigation, unsaved drafts on native close and app quit");
+
+		for (const name of ["命令面板", "项目记忆与状态", "检查点与回滚", "会话分支树", "打开 Kaggle Notebook", "工具与权限"]) {
+			await openMore(name);
+			await page.getByRole("dialog").waitFor();
+			await settle();
+			if (name === "项目记忆与状态") {
+				const editor = page.locator(".cc-memory-editor");
+				await editor.fill("长文".repeat(3000));
+				await settle();
+				const saved = page.getByRole("button", { name: "保存 AGENTS.md", exact: true });
+				assert.ok(await saved.evaluate(node => {
+					const r = node.getBoundingClientRect();
+					return r.bottom <= node.closest("dialog").getBoundingClientRect().bottom && r.top >= 0;
+				}));
+				await shot("memory");
+				await btn("放弃当前草稿").click();
+			}
+			if (name === "工具与权限") {
+				await page.locator(".pi-tool-description summary").first().click();
+				await page.locator(".pi-tool-description p").first().waitFor();
+				const description = page.locator(".pi-tool-description[open] p").first();
+				assert.ok(await description.evaluate(n => {
+					const bounds = n.getBoundingClientRect();
+					const row = n.closest(".cc-tool-ctrl-row").getBoundingClientRect();
+					return bounds.top >= row.top && bounds.bottom <= row.bottom && n.scrollWidth <= n.clientWidth + 1;
+				}), "Expanded instructions fit their own tool row");
+				await shot("tools");
+				await page.getByRole("tab", { name: /权限规则/ }).click();
+				assert.equal(await selectControl("规则动作").getAttribute("data-value"), "ask");
+				await selectValue(selectControl("规则动作"), "allow");
+				await btn("添加").click();
+				const confirm = page.getByRole("dialog", { name: "允许此范围内的所有匹配操作？" });
+				await confirm.waitFor();
+				await shot("allow-confirm");
+				await confirm.getByRole("button", { name: "取消" }).click();
+				assert.equal((await page.evaluate(() => window.pi.permissions.check({ toolName: "bash", input: { command: "echo demo" } }))).action, "ask");
+				await btn("添加").click();
+				await confirm.getByRole("button", { name: "确认允许" }).click();
+				await page.getByRole("tab", { name: /权限规则.*1/ }).waitFor();
+				for (const command of ["echo demo", "git status", "npm test"]) {
+					const result = await page.evaluate(command => window.pi.permissions.check({ toolName: "bash", input: { command } }), command);
+					assert.equal(result.action, "allow");
+					if (command === "npm test") await page.evaluate(id => window.pi.permissions.remove(id), result.ruleId);
+				}
+				assert.equal(await selectControl("规则动作").getAttribute("data-value"), "ask");
+				await page.getByLabel("工具匹配").fill("read");
+				await page.keyboard.press("Escape");
+				await btn("放弃更改").click();
+			} else await page.keyboard.press("Escape");
+			await page.getByRole("dialog").waitFor({ state: "hidden" });
+			await page.waitForFunction(() => document.activeElement?.matches(".cc-more-btn"));
+		}
+		log("Focus returns to the menu, tools expand, project rules require consent, memory actions stay visible");
+		for (const theme of ["dark", "grail", "light"]) {
+			await btn("设置").click();
+			await btn("权限与外观").click();
+			await selectValue(selectControl("外观"), theme);
+			await btn("保存设置").click();
+			await page.waitForFunction(theme => document.documentElement.dataset.theme === theme && !document.querySelector("dialog[open]"), theme);
+			for (const [width, height] of [[1280, 840], [780, 620]]) {
+				await size(width, height);
+				await openMore("工具与权限");
+				const details = page.locator(".pi-tool-description").nth(1);
+				await details.locator("summary").press("Enter");
+				await details.locator("p").waitFor();
+				assert.ok(await details.evaluate(node => {
+					const row = node.closest(".cc-tool-ctrl-row");
+					const r = row.getBoundingClientRect();
+					const next = row.nextElementSibling.getBoundingClientRect();
+					return node.getBoundingClientRect().bottom <= r.bottom && r.bottom <= next.top && r.right <= innerWidth;
+				}));
+				await shot("tools-" + theme + "-" + width);
+				await page.keyboard.press("Escape");
+				await page.waitForFunction(() => document.activeElement?.matches(".cc-more-btn"));
+				await openMore("项目记忆与状态");
+				await page.locator(".cc-memory-editor").fill("长文段落\\n".repeat(300));
+				await settle();
+				assert.ok(await page.locator(".pi-memory .dialog-actions").evaluate(node => {
+					const r = node.getBoundingClientRect();
+					return r.top >= 0 && r.bottom <= node.closest("dialog").getBoundingClientRect().bottom && r.bottom <= innerHeight;
+				}));
+				await btn("放弃当前草稿").click();
+				await page.keyboard.press("Escape");
+				await page.waitForFunction(() => document.activeElement?.matches(".cc-more-btn"));
+			}
+		}
+		log("Keyboard expansion, non-overlap and visible actions across three themes and two window sizes");
 		await size(1380, 840);
 		await btn("终端").click();
 		await terminal.waitFor();

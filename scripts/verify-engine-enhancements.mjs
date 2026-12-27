@@ -124,8 +124,9 @@ exec /bin/sh "$@"
 	await page.evaluate((path) => window.pi.setProjectTrust({ project: path, decision: "trusted" }), initial.active.project);
 	await ready();
 	await page.evaluate(() => window.pi.saveSettings({
-		permission: "ask", theme: "light", grailModel: { provider: "grail-test", id: "grail-judge-1" },
+		permission: "ask", theme: "light", grailEnabled: true, grailModel: { provider: "grail-test", id: "grail-judge-1" },
 	}));
+	assert.equal((await snapshot()).settings.grailEnabled, true, "the isolated review fixture opts in");
 	const mode = page.getByRole("combobox", { name: "权限模式", exact: true });
 	await mode.click();
 	await page.getByRole("listbox").locator('[role="option"][value="auto"]').click();
@@ -186,6 +187,8 @@ exec /bin/sh "$@"
 	await page.getByRole("button", { name: "优秀", exact: true }).click();
 	const report = page.getByRole("dialog", { name: "质量鉴定报告", exact: true });
 	await report.getByRole("heading", { name: "客观检查", exact: true }).waitFor();
+	await report.locator(".pi-review-source").filter({ hasText: "packages/alpha/feature.mjs" }).waitFor();
+	if (screenshots) await page.screenshot({ path: join(screenshots, "review-summary.png"), scale: "css", animations: "disabled" });
 	await report.getByText("查看鉴定快照", { exact: true }).click();
 	const testedTree = report.locator("dt:has-text('客观检查源码') + dd");
 	assert.equal(await testedTree.innerText(), verdict.evidence.source.testedTree);
