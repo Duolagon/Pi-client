@@ -212,7 +212,9 @@ export function PermissionDialog({
 	const filePath = typeof confirmedPath === "string" ? confirmedPath : undefined;
 	const fileReason = parsedConfirm && <p className="cc-perm-reason">
 		{detailReason && <span>{detailReason}{!inline && " · "}</span>}
-		<code>{String(parsedConfirm.input.path ?? "")}</code>
+		{inline && subagentSource && filePath
+			? <code title={filePath}><bdi dir="ltr">{filePath}</bdi></code>
+			: <code>{String(parsedConfirm.input.path ?? "")}</code>}
 	</p>;
 	const controls = (
 		<>

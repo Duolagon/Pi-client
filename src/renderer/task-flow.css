@@ -273,17 +273,64 @@
 	max-height: min(40vh, 340px);
 	overflow: auto;
 }
-/* In a child view the decision sits outside the transcript. Budget space
-   against the conversation (after docking), not the window height. */
-.cl-body:not(.pi-side-terminal) .cl-conversation:has(.cc-subagent-view > .cc-inline-approval) {
-	min-height: min(352px, 70%);
+/* The prototype shell sets a fixed minimum height that exceeds the viewport
+   at high zoom. Keep the approval workspace inside the visible window. */
+.desktop-app.live-app:has(.cc-active-request, .cc-subagent-view > .cc-inline-approval) {
+	min-height: 0;
 }
-.cl-body:not(.pi-side-terminal) .cl-conversation:has(.cc-subagent-view > .cc-inline-approval) + .cc-terminal-track {
+/* Reserve the conversation first while a decision is pending. The bottom
+   terminal can shrink without changing its saved height or the side dock. */
+.cl-body:not(.pi-side-terminal) .cl-conversation:has(.cc-active-request, .cc-subagent-view > .cc-inline-approval) {
+	min-height: min(400px, 78%);
+}
+.cl-body:not(.pi-side-terminal) .cl-conversation:has(.cc-active-request, .cc-subagent-view > .cc-inline-approval) + .cc-terminal-track {
 	flex-shrink: 1;
+	min-height: 0;
 }
-.cl-body:not(.pi-side-terminal) .cl-conversation:has(.cc-subagent-view > .cc-inline-approval) + .cc-terminal-track > .terminal-panel {
+.cl-body:not(.pi-side-terminal) .cl-conversation:has(.cc-active-request, .cc-subagent-view > .cc-inline-approval) + .cc-terminal-track > .terminal-panel {
 	height: 100%;
 }
+/* The parent decision and its jump button live inside the transcript.
+   Scroll auxiliary panels individually so composer popovers can escape. */
+.cl-conversation:has(.cc-active-request) > .cc-composer-dock-stack {
+	max-height: calc(100% - min(168px, 42cqh));
+	min-height: 0;
+}
+.cl-conversation:has(.cc-active-request) > .cc-composer-dock-stack > :not(.cl-composer) {
+	min-height: 0;
+	overflow-y: auto;
+}
+@container conversation (max-height: 500px) {
+	.cl-conversation .cc-active-request {
+		margin-bottom: 8px;
+	}
+	.cc-active-request .cc-inline-approval {
+		padding: 8px 12px;
+	}
+	.cc-active-request .cc-inline-approval-head {
+		margin-bottom: 4px;
+	}
+	.cc-active-request .permission-dialog .dialog-actions {
+		margin-top: 6px;
+	}
+	.cc-active-request .cc-perm-preview {
+		gap: 4px;
+	}
+	.cl-conversation:has(.cc-active-request) .cl-composer .cl-composer-box {
+		padding-block: 6px;
+		gap: 4px;
+	}
+	.cl-conversation:has(.cc-active-request) .cl-composer .cl-composer-box textarea {
+		min-height: 28px;
+		max-height: 48px;
+	}
+	.cl-conversation:has(.cc-active-request) .cc-queue {
+		padding-block: 4px;
+		margin-bottom: 6px;
+	}
+}
+/* Child decisions sit outside the transcript. Keep the path and action row
+   stable while the content preview scrolls. */
 .cc-subagent-view:has(> .cc-inline-approval) {
 	overflow: auto;
 }
@@ -313,8 +360,32 @@
 	display: flex;
 	flex-direction: column;
 }
+.cc-subagent-view .cc-perm-preview {
+	gap: 4px;
+}
+.cc-subagent-view .cc-perm-reason {
+	margin: 0;
+	flex: none;
+	max-height: 40px;
+	overflow: auto;
+}
+/* Start the scrollport at the filename. The inner bdi keeps path order. */
+.cc-subagent-view .cc-perm-reason code {
+	white-space: nowrap;
+	overflow-x: auto;
+	direction: rtl;
+	text-align: left;
+	text-overflow: ellipsis;
+}
+.cc-subagent-view .cc-perm-reason code:is(:hover, :focus) {
+	text-overflow: clip;
+}
+.cc-subagent-view .cc-perm-reason code:focus-visible {
+	outline: 1px solid var(--cl-clay);
+	outline-offset: -1px;
+}
 .cc-subagent-view .cc-perm-preview > :is(.cc-perm-scroll, .permission-detail) {
-	min-height: 40px;
+	min-height: 56px;
 }
 /* Only the preview should scroll, including across multiple edit hunks. */
 .cc-subagent-view .cc-perm-scroll :is(.cc-code-lines, .cc-diff) {
@@ -329,6 +400,9 @@
 @container conversation (max-height: 460px) {
 	.cc-subagent-view:has(> .cc-inline-approval) .cc-subagent-view-head {
 		padding-block: 6px;
+	}
+	.cc-subagent-view:has(> .cc-inline-approval) .cc-subagent-view-title {
+		flex-basis: 240px;
 	}
 	.cc-subagent-view > .cc-inline-approval {
 		padding: 8px 12px;
@@ -347,6 +421,17 @@
 	}
 	.cc-subagent-view:has(> .cc-inline-approval) .cc-subagent-composer-wrap {
 		padding-block: 6px;
+	}
+}
+@container conversation (max-height: 380px) {
+	.cc-subagent-view > .cc-inline-approval + .cl-scroll {
+		min-height: 26px;
+	}
+	.cc-subagent-view .cc-inline-approval-head {
+		max-height: 38px;
+	}
+	.cc-subagent-view > .cc-inline-approval {
+		margin-top: 4px;
 	}
 }
 .cc-conversation-status {
