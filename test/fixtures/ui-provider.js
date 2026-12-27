@@ -23,7 +23,10 @@ export default function uiProvider(pi) {
 	// Wake Pi *inside* prompt preparation. This forces the same race as a
 	// background completion after the desktop has already observed an idle turn.
 	pi.on("input", event => {
-		if (event.text === "并发唤醒验证") {
+		if (event.text === "重启前排队验证") {
+			pi.sendMessage({ customType: "demo_wakeup", content: "等待批准的后台唤醒", display: false },
+				{ deliverAs: "followUp", triggerTurn: true });
+		} else if (event.text === "并发唤醒验证" || event.text === "/tmp/project/README.md 请检查文档") {
 			pi.sendMessage({ customType: "demo_wakeup", content: "本地后台唤醒", display: false },
 				{ deliverAs: "followUp", triggerTurn: true });
 		}
@@ -91,7 +94,12 @@ export default function uiProvider(pi) {
 				return slow.provider.streamSimple(model, context, streamOptions);
 			}
 			let response;
-			if (prompt === "并发唤醒验证") {
+			if (prompt.includes("等待批准的后台唤醒")) {
+				response = results.length ? fauxAssistantMessage("已结束唤醒。")
+					: fauxAssistantMessage(fauxToolCall("write", { path: "wake.txt", content: "fixture" }), { stopReason: "toolUse" });
+			} else if (prompt === "/tmp/project/README.md 请检查文档") {
+				response = fauxAssistantMessage("文档路径已收到。");
+			} else if (prompt === "并发唤醒验证") {
 				response = fauxAssistantMessage("并发提交已处理。");
 			} else if (prompt.includes("本地后台唤醒")) {
 				response = fauxAssistantMessage("已处理后台唤醒。");
@@ -255,12 +263,15 @@ export default function uiProvider(pi) {
 					: fauxAssistantMessage(fauxToolCall("read", { path: "src/greeting.mjs" }), { stopReason: "toolUse" });
 			} else if (prompt === "请用 ultracode 检查标记") {
 				response = fauxAssistantMessage("这一轮按 ultracode 运行。");
-			} else if (prompt === "任务清单展示验证") {
+			} else if (prompt === "任务清单展示验证" || prompt === "八项任务清单验证") {
 				// Two TodoWrite calls: the transcript shows what each changed, the pinned list the latest state.
 				const list = (statuses) => ({ todos: [
 					{ id: "read", content: "读取问候函数", activeForm: "正在读取问候函数", status: statuses[0] },
 					{ id: "test", content: "运行测试", activeForm: "正在运行测试", status: statuses[1] },
 					{ id: "docs", content: "更新说明文档", activeForm: "正在更新说明文档", status: statuses[2] },
+					...(prompt === "八项任务清单验证" ? Array.from({ length: 5 }, (_, i) => ({
+						id: "step" + i, content: "核对文件 " + (i + 1), status: "pending",
+					})) : []),
 				] });
 				response = results.length === 0
 					? fauxAssistantMessage(fauxToolCall("TodoWrite", list(["in_progress", "pending", "pending"])), { stopReason: "toolUse" })
@@ -280,10 +291,11 @@ export default function uiProvider(pi) {
 			} else if (prompt.includes("单文件恢复验证")) {
 				response = results.length ? fauxAssistantMessage("已写入回滚样例。")
 					: fauxAssistantMessage(fauxToolCall("write", { path: "restore-example.txt", content: "fixture\\n" }), { stopReason: "toolUse" });
-			} else if (prompt === "长预览写入验证") {
+			} else if (prompt === "长预览写入验证" || prompt === "长路径预览写入验证") {
 				response = results.length ? fauxAssistantMessage("已处理长预览。")
 					: fauxAssistantMessage(fauxToolCall("write", {
-						path: "src/components/composer/interaction/renderers/agent/child-task-viewer/approval-queue-controller.ts",
+						path: "src/" + (prompt === "长路径预览写入验证" ? "design-and-implementation/forms/layouts/".repeat(3) : "")
+							+ "components/composer/interaction/renderers/agent/child-task-viewer/approval-queue-controller.ts",
 						content: Array.from({ length: 55 }, (_, i) => `export const test${i} = true;`).join("\n"),
 					}), { stopReason: "toolUse" });
 			} else if (prompt === "异常清单审批验证") {
@@ -327,8 +339,8 @@ export default function uiProvider(pi) {
 					? fauxAssistantMessage("已派发后台子 Agent 并准备处理结果。")
 					: fauxAssistantMessage(
 							fauxToolCall("Agent", {
-								description: "E2E 子审批",
-								prompt: prompt.startsWith("长预览") ? "长预览写入验证" : "审批拒绝验证",
+								description: prompt.startsWith("长路径") ? "E2E 子审批 数据导出工作表兼容性和工具链路异常的综合场景验证 检查用户确认范围" : "E2E 子审批",
+								prompt: prompt.startsWith("长路径") ? "长路径预览写入验证" : prompt.startsWith("长预览") ? "长预览写入验证" : "审批拒绝验证",
 								subagent_type: "general-purpose",
 								run_in_background: true,
 							}),

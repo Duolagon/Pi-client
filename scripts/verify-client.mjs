@@ -9,6 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { _electron as electron } from "playwright";
+import { verifyReliability } from "./verify-reliability.mjs";
 import { verifyApprovalBoundaries } from "./verify-approval-boundaries.mjs";
 import { verifyReviewRegressions } from "./verify-review-regressions.mjs";
 import { verifyDesktopLayout } from "./verify-ui-v2.mjs";
@@ -207,6 +208,25 @@ async function verifyClient() {
 		await page.screenshot({ path: join(screenshots, `client-${theme}.png`), scale: "css", animations: "disabled" });
 	};
 	await ready();
+	const restartClient = async () => {
+		await application.close();
+		application = await electron.launch({
+			executablePath: executable,
+			args: testArgs,
+			env: { ...env, PI_DESKTOP_WORKSPACE: undefined },
+			timeout: 30000,
+		});
+		page = await firstTestWindow(application);
+		page.setDefaultTimeout(15000);
+		page.on("pageerror", (error) => pageErrors.push(error.message));
+		await ready();
+		return { page, application };
+	};
+	if (process.argv.includes("--reliability")) {
+		await verifyReliability({ application, page, project, snapshot, ready, idle, submit, restartClient, screenshots: workspaceScreenshots });
+		assert.deepEqual(pageErrors, []);
+		return;
+	}
 	if (process.argv.includes("--approval-boundaries")) {
 		await verifyApprovalBoundaries({ application, page, project, snapshot, ready, idle, submit,
 			exitMarker: env.PI_TEST_EXIT_MARKER, screenshots: workspaceScreenshots });
@@ -2363,17 +2383,7 @@ async function verifyClient() {
 	await ready();
 	await picture.waitFor();
 	assert.equal(await input.inputValue(), "重启后保留的草稿");
-	await application.close();
-	application = await electron.launch({
-		executablePath: executable,
-		args: testArgs,
-		env: { ...env, PI_DESKTOP_WORKSPACE: undefined },
-		timeout: 30000,
-	});
-	page = await firstTestWindow(application);
-	page.setDefaultTimeout(15000);
-	page.on("pageerror", (error) => pageErrors.push(error.message));
-	await ready();
+	await restartClient();
 	await page.getByRole("button", { name: "移除附件 regression.png", exact: true }).waitFor();
 	const recoveredInput = page.getByRole("textbox", { name: "输入任务", exact: true });
 	assert.equal(await recoveredInput.inputValue(), "重启后保留的草稿");
@@ -3027,7 +3037,7 @@ async function verifyClient() {
 		await page.locator(".cl-conversation").screenshot({ path: process.env.PI_TODO_SCREENSHOT, scale: "css", animations: "disabled" });
 		await todoRows.nth(1).locator(".cc-todo-update-head").click();
 	}
-	await pinned.getByRole("button", { name: "完成并收起" }).click();
+	await pinned.getByRole("button", { name: "隐藏此清单" }).click();
 	await pinned.waitFor({ state: "detached" });
 	checks.push("TodoWrite calls show one-line deltas in the transcript and a pinned, expanded ☐/☒ checklist with the activeForm of the current item");
 
