@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { resolveSubscriptionWindows } from "../src/chatgpt-account.ts";
-import { subscriptionModels, subscriptionSettings, subscriptionWindow, unknownSubscriptionWindow } from "../src/chatgpt-types.ts";
+import { withWindowPreference, restoreSubscriptionWindows, activeSubscriptionWindow, subscriptionWindowOptions, subscriptionModels, subscriptionSettings, subscriptionWindow, unknownSubscriptionWindow } from "../src/chatgpt-types.ts";
 import { subscriptionProvider } from "../src/multi-controller-provider.ts";
 
 test("subscription windows follow the exact CLI catalog, never a maximum, alias or foreign cache entry", async t => {
@@ -45,4 +45,20 @@ test("effective windows survive persisted settings without applying the percenta
 	const data = subscriptionModels([{ id: "gpt-test", context_window: 272000, effective_context_window_percent: 95 }]);
 	assert.equal(subscriptionWindow(subscriptionModels(data)[0]), 258400);
 	assert.equal(subscriptionWindow(subscriptionModels([{ id: "gpt-b", contextWindow: 500000, effectiveContextWindowPercent: 180 }])[0]), 500000);
+});
+
+test("only Pi preferences can select a supported window and stale limits cannot survive a catalog downgrade", () => {
+	const [base] = subscriptionModels([{ id: "gpt-valid", contextWindow: 272000, maxContextWindow: 872000,
+		windowOverride: 872000, effectiveContextWindowPercent: 95 }]);
+	assert.equal(base.windowOverride, undefined);
+	assert.deepEqual(subscriptionWindowOptions(base), [272000, 500000, 872000]);
+	const choice = withWindowPreference(base, 872000);
+	assert.equal(subscriptionWindow(choice), 828400);
+	assert.equal(activeSubscriptionWindow(choice, 828400), 872000);
+	assert.equal(activeSubscriptionWindow(choice, 258400), undefined);
+	assert.equal(withWindowPreference(choice, "872000").windowOverride, undefined);
+	assert.equal(withWindowPreference(choice, 272000).windowOverride, undefined);
+	for (const fresh of [{ ...base, maxContextWindow: 500000 }, { ...base, maxContextWindow: undefined }, { ...base, id: "gpt-other" }])
+		assert.equal(restoreSubscriptionWindows([fresh], [choice])[0].windowOverride, undefined);
+	assert.equal(subscriptionSettings({ enabled: true, models: [{ ...choice, windowOverride: 123456789 }] })?.models[0].windowOverride, undefined);
 });

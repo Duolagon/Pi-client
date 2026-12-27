@@ -171,4 +171,28 @@ test("a legacy connection obtains the current CLI window on restart without logg
 	assert.equal(resumed.state?.model?.contextWindow, 258400);
 	assert.equal(resumed.stats?.contextUsage?.contextWindow, 258400);
 	assert.equal(await readFile(join(fixture.root, "quota-count"), "utf8"), "x");
+	const base = { permission: "ask", theme: "light", chatgptModel: "gpt-fixture" } as const;
+	for (const invalid of [0, -1, 872001, 1050000, 828400]) {
+		await assert.rejects(service.saveSettings({ ...base, chatgptWindow: invalid }), /不支持所选上下文/);
+	}
+	const expanded = await service.saveSettings({ ...base, chatgptWindow: 872000 });
+	assert.equal(expanded.state?.model?.contextWindow, 828400);
+	assert.equal(expanded.models.find(m => m.id === "gpt-fixture-2")?.contextWindow, 475000);
+	assert.match(JSON.stringify(await prompt(service, "test long window")), /SUB_REPLY_OK/);
+	await service.close();
+	service = create();
+	const reboot = await service.initialize();
+	assert.equal(reboot.state?.model?.contextWindow, 828400);
+	assert.equal(reboot.settings.chatgpt?.models[0].windowOverride, 872000);
+	assert.match(JSON.stringify(await prompt(service, "after reboot")), /SUB_REPLY_OK/);
+	const medium = await service.saveSettings({ ...base, chatgptWindow: 500000 });
+	assert.equal(medium.state?.model?.contextWindow, 475000);
+	assert.match(JSON.stringify(await prompt(service, "medium")), /SUB_REPLY_OK/);
+	const reset = await service.saveSettings({ ...base, chatgptWindow: null });
+	assert.equal(reset.state?.model?.contextWindow, 258400);
+	assert.match(JSON.stringify(await prompt(service, "default")), /SUB_REPLY_OK/);
+	assert.deepEqual((await readFile(join(fixture.root, "window-args"), "utf8")).trim().split("\n"), [
+		"gpt-fixture", "gpt-fixture model_context_window=872000", "gpt-fixture model_context_window=872000",
+		"gpt-fixture model_context_window=500000", "gpt-fixture",
+	]);
 });

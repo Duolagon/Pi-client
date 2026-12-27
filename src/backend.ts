@@ -5,7 +5,7 @@ import { MultiScan } from "./multi-scan.ts";
 import { PiModelAdapter } from "./multi-pi-adapter.ts";
 import { probePiRoute } from "./multi-pi-probe.ts";
 import { classifyExternalError } from "./external-errors.ts";
-import { CHATGPT_PROVIDER, subscriptionSettings, type SubscriptionStatus } from "./chatgpt-types.ts";
+import { CHATGPT_PROVIDER, restoreSubscriptionWindows, withWindowPreference, subscriptionSettings, type SubscriptionStatus } from "./chatgpt-types.ts";
 import { resolveSubscriptionWindows, subscriptionAccount, SubscriptionCache } from "./chatgpt-account.ts";
 import { runCodexController } from "./multi-codex-controller.ts";
 import { CODEX_CONTROLLER } from "./multi-agent.ts";
@@ -4130,7 +4130,7 @@ export class DesktopService {
 			const live = current?.find(candidate => candidate.id === m.id);
 			return live?.contextWindow ? live : m;
 		}), this.externalDiscoveryOptions().env) : config.models;
-		env.PI_DESKTOP_CHATGPT = JSON.stringify({ ...config, models, executable: codex ? codex.executable : undefined });
+		env.PI_DESKTOP_CHATGPT = JSON.stringify({ ...config, models: restoreSubscriptionWindows(models, config.models), executable: codex ? codex.executable : undefined });
 	}
 
 	async externalExecutors(options?: { verifyCompatibility?: boolean }) { return (await this.external.executors(options)).filter(item => item.id !== "pi-model"); }
@@ -5291,6 +5291,7 @@ export class DesktopService {
 	saveSettings(settings: {
 		modelBudgets?: ModelBudget[];
 		chatgptModel?: string | null;
+		chatgptWindow?: number | null;
 		permission: PermissionMode;
 		theme: Settings["theme"];
 		sandbox?: boolean;
@@ -5341,6 +5342,8 @@ export class DesktopService {
 				settings: this.store.settings, keys: this.store.keys,
 				headerKeys: this.store.headerKeys, webSearchApiKey: this.store.webSearchApiKey,
 			});
+			if (settings.chatgptWindow !== undefined && !settings.chatgptModel)
+				throw new Error("请先选择订阅模型。");
 			if (settings.chatgptModel !== undefined) {
 				if (settings.provider || (settings.chatgptModel !== null && typeof settings.chatgptModel !== "string"))
 					throw new Error("一次只能选择一种模型连接。");
@@ -5358,7 +5361,14 @@ export class DesktopService {
 					// so a catalog change cannot cause Pi to select a different, paid default.
 					const retired = [...new Set([...(old?.retired ?? []), ...(old?.models.map(m => m.id) ?? [])])]
 						.filter(id => !status.models.some(m => m.id === id));
-					next.settings.chatgpt = { enabled: true, models: status.models, retired };
+					const models = restoreSubscriptionWindows(status.models, old?.models).map(m => {
+						if (m.id !== settings.chatgptModel || settings.chatgptWindow === undefined) return m;
+						const selected = withWindowPreference(m, settings.chatgptWindow);
+						if (settings.chatgptWindow !== null && (selected.windowOverride ?? m.contextWindow) !== settings.chatgptWindow)
+							throw new Error("订阅模型不支持所选上下文窗口，请刷新状态后重新选择。");
+						return selected;
+					});
+					next.settings.chatgpt = { enabled: true, models, retired };
 					next.settings.defaultModel = { provider: CHATGPT_PROVIDER, id: settings.chatgptModel };
 				}
 			}

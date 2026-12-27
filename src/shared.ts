@@ -997,6 +997,7 @@ export interface DesktopAPI {
 	saveSettings(settings: {
 		modelBudgets?: import("./model-budget.ts").ModelBudget[];
 		chatgptModel?: string | null;
+		chatgptWindow?: number | null;
 		agentDir?: string;
 		permission: PermissionMode;
 		theme: Settings["theme"];

@@ -8,14 +8,40 @@ export type SubscriptionModel = {
 	contextWindow?: number;
 	effectiveContextWindowPercent?: number;
 	maxContextWindow?: number;
+	/** Pi preference, scoped to this exact model. Never accepted from the CLI catalog. */
+	windowOverride?: number;
 	contextSource?: "catalog" | "cache";
 };
 
 export const unknownSubscriptionWindow = 128_000;
 
+const presets = [272_000, 500_000, 872_000];
+
+export function subscriptionWindowOptions(model: SubscriptionModel) {
+	if (!model.contextWindow || !model.maxContextWindow) return [];
+	return [...new Set([model.contextWindow, ...presets.filter(n => n <= model.maxContextWindow!)])].sort((a, b) => a - b);
+}
+
+export function withWindowPreference(model: SubscriptionModel, value: unknown): SubscriptionModel {
+	const { windowOverride: _, ...base } = model;
+	if (typeof value !== "number" || value === model.contextWindow || !subscriptionWindowOptions(model).includes(value)) return base;
+	return { ...base, windowOverride: value };
+}
+
+// Revalidate saved choices on catalog refresh, model retirement and restart.
+export function restoreSubscriptionWindows(models: SubscriptionModel[], saved?: SubscriptionModel[]) {
+	return models.map(m => withWindowPreference(m, saved?.find(s => s.id === m.id)?.windowOverride));
+}
+
 export function subscriptionWindow(model?: SubscriptionModel) {
 	if (!model?.contextWindow) return unknownSubscriptionWindow;
-	return Math.floor(model.contextWindow * (model.effectiveContextWindowPercent ?? 100) / 100);
+	return Math.floor((model.windowOverride ?? model.contextWindow) * (model.effectiveContextWindowPercent ?? 100) / 100);
+}
+
+// Never label a live session with a preference that its engine hasn't applied yet.
+export function activeSubscriptionWindow(saved: SubscriptionModel | undefined, usable: number | null | undefined) {
+	if (!saved?.contextWindow || !usable || subscriptionWindow(saved) !== usable) return;
+	return saved.windowOverride ?? saved.contextWindow;
 }
 
 function tokenLimit(value: unknown) {
@@ -65,7 +91,8 @@ export function subscriptionModels(raw: unknown): SubscriptionModel[] {
 
 export function subscriptionSettings(raw: unknown): SubscriptionSettings | undefined {
 	if (!raw || typeof raw !== "object" || !("models" in raw)) return;
-	const models = subscriptionModels(raw.models);
+	const models = restoreSubscriptionWindows(subscriptionModels(raw.models),
+		Array.isArray(raw.models) ? raw.models.filter(m => typeof m?.id === "string") : []);
 	const retired = "retired" in raw && Array.isArray(raw.retired) ? raw.retired
 		.filter((id): id is string => isExternalModelId(id, "codex") && !models.some(m => m.id === id)) : [];
 	if (models.length) return { models, retired, enabled: "enabled" in raw && raw.enabled === true };

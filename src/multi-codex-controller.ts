@@ -36,6 +36,7 @@ export async function runCodexController(
 	signal: AbortSignal,
 	subscription = false,
 	record?: (usage: MeterUsage) => Promise<void>,
+	windowOverride?: number,
 ) {
 	signal.throwIfAborted();
 	const prompt = controllerPrompt(transcript);
@@ -67,6 +68,8 @@ export async function runCodexController(
 			"-c",
 			'forced_login_method="chatgpt"',
 			...(subscription ? ["-c", 'model_provider="openai"'] : []),
+			// Pass the nominal limit once. Codex applies its own usable percentage.
+			...(subscription && windowOverride ? ["-c", "model_context_window=" + windowOverride] : []),
 			"--model",
 			model,
 			...(effort ? ["-c", "model_reasoning_effort=" + JSON.stringify(effort)] : []),

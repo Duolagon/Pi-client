@@ -884,7 +884,7 @@ export default function permissions(pi: ExtensionAPI) {
 			const ref = { provider: CHATGPT_PROVIDER, id: model.id };
 			try {
 				return await runCodexController(native.executable, model.id, effort, body.transcript, process.env,
-					signal ?? new AbortController().signal, true, usage => subscriptionPermit({ ...ref, usage }));
+					signal ?? new AbortController().signal, true, usage => subscriptionPermit({ ...ref, usage }), model.windowOverride);
 			} catch (error) {
 				if (!signal?.aborted) await subscriptionPermit(ref).catch(() => {});
 				throw error;

@@ -36,8 +36,14 @@ else if (args[0] === "login") {
 	assert.equal(mode, "chatgpt");
 	assert.equal(process.env.OPENAI_API_KEY, undefined);
 	assert.equal(process.env.PI_DESKTOP_CONNECTIONS, undefined);
-	for (const arg of ['forced_login_method="chatgpt"', 'model_provider="openai"', "--ephemeral", "read-only", "--ignore-user-config", "shell_tool", "gpt-fixture"])
+	for (const arg of ['forced_login_method="chatgpt"', 'model_provider="openai"', "--ephemeral", "read-only", "--ignore-user-config", "shell_tool"])
 		assert.ok(args.includes(arg), arg);
+	const model = args[args.indexOf("--model") + 1];
+	assert.ok(["gpt-fixture", "gpt-fixture-2"].includes(model));
+	const overrides = args.filter(a => a.startsWith("model_context_window="));
+	assert.ok(overrides.length <= 1);
+	if (overrides.length) assert.equal(args[args.indexOf(overrides[0]) - 1], "-c");
+	appendFileSync(join(root, "window-args"), [model, ...overrides].join(" ") + "\n");
 	let input = "";
 	process.stdin.setEncoding("utf8");
 	for await (const part of process.stdin) input += part;
