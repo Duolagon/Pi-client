@@ -53,6 +53,43 @@ export default function uiProvider(pi) {
 			const user = context.messages[index];
 			const prompt = typeof user?.content === "string" ? user.content : (user?.content.filter((block) => block.type === "text").map((block) => block.text).join("\n") ?? "");
 			const results = context.messages.slice(index + 1).filter((message) => message.role === "toolResult");
+			if (prompt === "请帮我查询本机 PID 1234 的进程名、CPU 和常驻内存") {
+				if (!getCurrentTools(context.messages).some(tool => tool.name === "ProcessQuery"))
+					throw new Error("Test requires an offered ProcessQuery");
+				fast.setResponses([fauxAssistantMessage("当前工具列表没有进程查询工具，只有网页搜索类工具。")]);
+				return fast.provider.streamSimple(model, context, streamOptions);
+			}
+			if (prompt.startsWith("本地执行链回归 ")) {
+				const { name, args } = JSON.parse(prompt.slice("本地执行链回归 ".length));
+				if (!["bash", "read", "BashOutput"].includes(name)) throw new Error("Unexpected execution fixture");
+				fast.setResponses([results.length ? fauxAssistantMessage("本地演示模型已返回执行记录") :
+					fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" })]);
+				return fast.provider.streamSimple(model, context, streamOptions);
+			}
+			if (["验证命令受限后的恢复", "验证单次命令允许", "验证单次命令拒绝", "验证授权未保留", "验证离线只读查询", "查看当前进程的 CPU 和内存占用"].includes(prompt)) {
+				const call = (name, args) => fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
+				const query = () => getCurrentTools(context.messages).some(tool => tool.name === "ProcessQuery")
+					? call("ProcessQuery", { pid: process.pid }) : fauxAssistantMessage("缺少进程工具");
+				let reply;
+				if (prompt === "验证命令受限后的恢复") {
+					if (!results.length && getCurrentTools(context.messages).some(tool => tool.name === "ProcessQuery"))
+						throw new Error("ProcessQuery must stay deferred until relevant");
+					reply = !results.length ? call("bash", { command: "ps -p $$ | head -1; echo tail" }) :
+						results.length === 1 ? query() : fauxAssistantMessage("只读进程查询成功");
+				} else if (prompt === "验证离线只读查询") {
+					reply = results.length === 0 ? call("ToolSearch", { query: "select:ProcessQuery" }) :
+						results.length === 1 ? query() : fauxAssistantMessage("离线进程查询成功");
+				} else if (prompt === "查看当前进程的 CPU 和内存占用") {
+					reply = results.length ? fauxAssistantMessage("已读取当前进程快照") : query();
+				} else if (prompt === "验证授权未保留") {
+					reply = results.length ? fauxAssistantMessage("仍在沙箱内") : call("bash", { command: `/bin/ps -p ${process.pid} -o pid=` });
+				} else {
+					reply = results.length ? fauxAssistantMessage(results[0].isError ? "本次已拒绝" : "本次已执行") :
+						call("bash", { command: `/bin/ps -p ${process.pid} -o pid=`, outside_sandbox_reason: "在隔离测试中核对当前 Pi 引擎的进程编号" });
+				}
+				fast.setResponses([reply]);
+				return fast.provider.streamSimple(model, context, streamOptions);
+			}
 			if (prompt.includes("Additional focus: 验证摘要截断")) {
 				fast.setResponses([fauxAssistantMessage("不能替换历史的部分摘要", { stopReason: "length" })]);
 				return fast.provider.streamSimple(model, context, streamOptions);

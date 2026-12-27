@@ -177,6 +177,11 @@ export async function verifyApprovalBoundaries({ application, page, project, sna
 	const todo = page.locator(".cl-tool").filter({ hasText: "任务清单" }).last();
 	await todo.getByText("待执行", { exact: true }).waitFor();
 	await noProposedProgress();
+	// A closing disclosure can still be mounted. Also check the fully expanded queued row.
+	const pendingRow = todo.locator(".cc-tool-row");
+	if (await pendingRow.getAttribute("aria-expanded") !== "true") await pendingRow.click();
+	await todo.getByText("等待前序操作完成，清单尚未更新。", { exact: true }).waitFor();
+	await noProposedProgress();
 	await shot("before-exit");
 	await writeFile(exitMarker, "exit", { flag: "wx" });
 	await page.getByText(/Pi 进程已退出.*91/).first().waitFor();

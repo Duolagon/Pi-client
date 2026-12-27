@@ -1,3 +1,5 @@
+import { verifyExecutionChain } from "./verify-execution-chain.mjs";
+import { verifyProcessQuery } from "./verify-process-query.mjs";
 import { firstTestWindow } from "./test-window.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -230,6 +232,16 @@ async function verifyClient() {
 		await ready();
 		return { page, application };
 	};
+	if (process.argv.includes("--execution-chain")) {
+		await verifyExecutionChain({ page, project, snapshot, ready, idle, until, restartClient, screenshots: workspaceScreenshots });
+		assert.deepEqual(pageErrors, []);
+		return;
+	}
+	if (process.argv.includes("--process-query")) {
+		await verifyProcessQuery({ page, project, snapshot, ready, idle, submit, screenshots: workspaceScreenshots });
+		assert.deepEqual(pageErrors, []);
+		return;
+	}
 	if (process.argv.includes("--reliability")) {
 		await verifyReliability({ application, page, project, snapshot, ready, idle, submit, restartClient, screenshots: workspaceScreenshots });
 		assert.deepEqual(pageErrors, []);
