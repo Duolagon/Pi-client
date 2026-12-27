@@ -34,3 +34,5 @@
 | PI-028 | test/verification-observation.test.ts | 注入退出码为零且看似通过的输出，叠加失败、不确定及损坏的执行记录 | 保留原始退出码，冲突时不得认证通过，支持旧回执 |
 | PI-029 | test/external-delegation-integration.test.ts | 沙箱前后生成包含合成 .env 的检查点，访问旧任务并发起独立审查，另运行 test/grail-integration.test.ts | 模型收不到受保护差异，不完整的鉴定明确停止，本地手动回滚保留 |
 | PI-030 | test/auxiliary-rpc.test.ts | 暂存环境文件、重命名原来的环境文件、在长差异末尾加入受保护路径，再换成模板对照 | 受保护暂存项在模型调用前拒绝，模板仍能起草 |
+| PI-031 | test/sidebar-navigation.test.ts | 切换目录、移动项目、模拟过期顺序及损坏的设置，另运行 --sidebar 和 --ui-v2 | 顺序稳定，重启后保留手动排序和折叠状态，隐藏会话不进入删除预览 |
+| PI-032 | test/sidebar-navigation.test.ts | 提问附比赛链接，重命名旧标题后取消，另运行 --sidebar 和 --ui-v2 | 自动标题去掉网址参数，不覆盖历史手动标题，三档宽度下日期对齐 |
