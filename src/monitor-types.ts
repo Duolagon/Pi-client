@@ -20,6 +20,7 @@ export interface MonitorRecord {
 	updatedAt: number;
 	eventCount: number;
 	exitCode?: number | null;
+	execution?: import("./sandbox-diagnostic.ts").ExecutionAssessment;
 	stopReason?: string;
 	error?: string;
 	/** Background shells: characters of output produced so far (including dropped ones). */

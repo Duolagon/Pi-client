@@ -17,7 +17,7 @@ import type {
 
 const readingTools = new Set(["read", "grep", "find", "ls"]);
 const editTools = new Set(["edit", "write", "NotebookEdit"]);
-const harmlessDesktopTools = new Set(["AgentExecutors", "TaskOutput", "TaskList", "TaskStop", "WorktreeList", "TodoWrite", "TodoCreate", "TodoGet", "TodoUpdate", "TodoList", "CronList", "BashOutput", "KillShell", "StructuredOutput", "AskUserQuestion", "ExitPlanMode", "LSP", "ToolSearch", "ReadToolOutput"]);
+const harmlessDesktopTools = new Set(["AgentExecutors", "TaskOutput", "TaskList", "TaskStop", "WorktreeList", "TodoWrite", "TodoCreate", "TodoGet", "TodoUpdate", "TodoList", "CronList", "ProcessQuery", "BashOutput", "KillShell", "StructuredOutput", "AskUserQuestion", "ExitPlanMode", "LSP", "ToolSearch", "ReadToolOutput"]);
 const pathTools = new Set([...readingTools, "edit", "write", "NotebookEdit"]);
 const wrappers = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "eval", "source", ".", "env", "sudo", "doas", "exec", "command", "xargs"]);
 /** Pass-through process wrappers that Claude Code strips before matching command rules. */
@@ -471,6 +471,15 @@ function parseShell(command: string): ShellCommand {
 		if (wrappers.has(words[0].split("/").at(-1)!) || /^[a-zA-Z_][a-zA-Z0-9_]*=/.test(words[0])) opaque = true;
 	}
 	return { commands, compound, opaque };
+}
+
+/** A one-use host approval must show a single direct invocation with a fixed executable. */
+export function isDirectHostCommand(command: string): boolean {
+	const parsed = parseShell(command);
+	if (parsed.compound || parsed.opaque || parsed.commands.length !== 1) return false;
+	const program = parsed.commands[0][0];
+	const name = executableName(program).toLowerCase();
+	return program.startsWith("/") && !!name && !processWrappers.has(name) && !wrappers.has(name);
 }
 
 const commandAssignments = /^[a-zA-Z_][a-zA-Z0-9_]*=/;

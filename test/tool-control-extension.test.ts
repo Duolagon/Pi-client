@@ -473,7 +473,7 @@ test("real Pi exposes desktop tools and applies a host command without requestin
 		assert.equal(inventory.tools.find((entry) => entry.name === "WorktreeList")?.deferred, true);
 		assert.equal(inventory.tools.find((entry) => entry.name === "PreviewCheck")?.deferred, undefined);
 		const report = await buildContextReport({ project: core.project, agentDir: core.agentDir, home: core.root, tools: inventory.tools, messages: [] });
-		assert.deepEqual(report.deferredToolNames.sort(), deferredSpecialistTools.filter((tool) => tool !== "PreviewCheck").sort());
+		assert.deepEqual(report.deferredToolNames.sort(), deferredSpecialistTools.filter((tool) => tool !== "PreviewCheck" && (tool !== "ProcessQuery" || process.platform === "darwin")).sort());
 		assert.ok(!harness.events.some((event) => event.type === "agent_start"));
 	} finally { await harness.stop(); await item.cleanup(); await host.close(); await core.cleanup(); }
 });
@@ -513,6 +513,8 @@ export default function (pi) {
 				sections: getCurrentSystemMessage(request.messages).sections, results: results.map((result) => result.content[0]?.text),
 			}) + "\\n");
 			let response = fauxAssistantMessage("Local fixture completed.");
+			if (user === "请查看本机 PID 1234")
+				response = fauxAssistantMessage("当前工具列表没有进程查询工具，只有网页搜索类工具。");
 			if (results.length === 0 && user === "Check branch fixture.")
 				response = fauxAssistantMessage(fauxToolCall("WorktreeList", {}), { stopReason: "toolUse" });
 			if (results.length === 0 && user === "Find one feature.")
@@ -535,6 +537,7 @@ export default function (pi) {
 				await harness.request({ type: "prompt", message });
 				await harness.waitFor("agent_settled", since);
 			}
+			return await harness.request<{ messages: { role: string; customType?: string; display?: boolean }[] }>({ type: "get_messages" });
 		} finally { await harness.stop(); }
 	};
 	await run(["Work in a separate worktree.", "Check branch fixture.", "Find one feature.", "Explain project."]);
@@ -561,4 +564,124 @@ export default function (pi) {
 	assert.equal(requests[6].sections.preamble.trim(), "Custom local system preamble.");
 	assert.equal(requests[6].sections.desktop_coding_discipline, `<desktop_coding_discipline>\n${guidelines.join("\n")}\n</desktop_coding_discipline>`);
 	assert.equal(requests[7].sections.desktop_coding_discipline, requests[6].sections.desktop_coding_discipline);
+	if (process.platform === "darwin") {
+		const { messages } = await run(["请查看本机 PID 1234", "Explain fixture."]);
+		const notices = messages.filter(message => message.role === "custom" && message.customType === "desktop_process_capability");
+		assert.equal(notices.length, 1);
+		assert.equal(notices[0].display, true);
+		const followup = (await readFile(requestsFile, "utf8")).trim().split("\n").slice(8).map(line => JSON.parse(line));
+		assert.equal(followup.length, 2, "local correction must not resubmit the prompt");
+		assert.ok(followup[0].names.includes("ProcessQuery"));
+		assert.match(followup[0].sections.desktop_process_query, /ProcessQuery/);
+		assert.ok(!followup[1].names.includes("ProcessQuery"));
+		assert.equal(followup[1].sections.desktop_process_query, undefined);
+		assert.deepEqual(directInvocations, ["WorktreeList"], "correction must not perform a query");
+	}
+});
+
+test("ProcessQuery appears only on demand in the macOS owner and cannot be enabled by a child", { skip: process.platform !== "darwin" }, async context => {
+	const host = new ToolHostServer({ handle: async () => assert.fail("unexpected host request") });
+	await host.start();
+	context.after(() => host.close());
+	const registration = host.register("process-owner");
+	const env = { PI_DESKTOP_HOST_URL: registration.url, PI_DESKTOP_HOST_TOKEN: registration.token };
+	const item = await fixture(env);
+	context.after(item.cleanup);
+	const search = item.definitions.get("ToolSearch")!;
+	const hidden = () => search.prepareLoadout?.({} as never)?.hiddenDeclarations?.includes("ProcessQuery");
+	assert.ok(hidden());
+	const start = (prompt: string) => item.handlers.get("before_agent_start")!({ messageType: "user", prompt }, {});
+	for (const prompt of ["看一下进程", "我电脑为什么发热", "Which process is using CPU?"]) {
+		await start(prompt);
+		assert.ok(!hidden());
+		await start("Review changes.");
+		assert.ok(hidden());
+	}
+	const result = item.handlers.get("tool_result")!;
+	const denied = { toolName: "bash", isError: true, content: [{ type: "text", text: "进程查询未完成。若主会话已启用 ProcessQuery，请改用该只读工具。" }] };
+	await result(denied);
+	assert.ok(hidden(), "output text alone must not unlock tools");
+	const execution = { status: "failed", processDenied: true, exitCode: 0 };
+	await result({ ...denied, details: { exitCode: 7, execution } });
+	assert.ok(hidden(), "mismatched evidence must not unlock tools");
+	await result({ ...denied, content: [], details: { exitCode: 0, execution } });
+	assert.ok(!hidden(), "confirmed denial unlocks the read-only alternative even if the output was shortened");
+	await start("Review changes.");
+	assert.ok(hidden());
+	const found = await search.execute("process-search", { query: "select:ProcessQuery" }, undefined, undefined, {} as never);
+	assert.match((found.content[0] as { text: string }).text, /ProcessQuery/);
+	const child = await fixture({ ...env, PI_DESKTOP_CHILD: "1" });
+	context.after(child.cleanup);
+	await child.write({ ProcessQuery: true });
+	await child.request("apply");
+	assert.ok(!child.active().includes("ProcessQuery"));
+	assert.equal((await child.handlers.get("tool_call")!({ toolName: "ProcessQuery" })).block, true);
+	await assert.rejects(child.definitions.get("ProcessQuery")!.execute("child", {}, undefined, undefined, {} as never), /主会话/);
+});
+
+test("a false no-tools answer yields one local correction only when ProcessQuery was actually offered", { skip: process.platform !== "darwin" }, async t => {
+	const host = new ToolHostServer({ handle: async () => assert.fail("must not run tools on the user's behalf") });
+	await host.start();
+	t.after(() => host.close());
+	const registration = host.register("process-capability");
+	const env = { PI_DESKTOP_HOST_URL: registration.url, PI_DESKTOP_HOST_TOKEN: registration.token };
+	const root = await fixture(env);
+	t.after(root.cleanup);
+	const child = await fixture({ ...env, PI_DESKTOP_CHILD: "1" });
+	t.after(child.cleanup);
+
+	const prompt = "请帮我查询本机 PID 1234 的进程名、CPU 和常驻内存";
+	const denial = "当前工具列表没有进程查询工具，只有网页搜索类工具，而用户禁止联网，也不允许访问文件；因此我无法获取 PID 1234 的进程名、CPU 占用率和常驻内存。";
+	const tool = { name: "ProcessQuery" };
+	const system = { role: "system", content: "", toolsAdded: [tool] };
+	const text = (text: string) => ({ type: "text", text });
+	const start = async (question = prompt, extra: object[] = [], item = root) => {
+		const sections: Record<string, string> = {};
+		await item.handlers.get("before_agent_start")!({ messageType: "user", prompt: question, systemPromptOptions: { sections } }, {});
+		item.handlers.get("context_with_system")!({ messages: [system, { role: "user", content: [text(question)] }, ...extra] });
+		return sections;
+	};
+	const finish = (reply = denial, stopReason = "stop", item = root) => item.handlers.get("turn_end")!({
+		outcome: "completed", continue: false, toolResults: [],
+		message: { role: "assistant", content: [text(reply)], stopReason },
+	}, {});
+	const sections = await start();
+	assert.match(Object.values(sections).join(" "), /ProcessQuery/);
+	const notice = await finish();
+	assert.deepEqual(notice.entries, [{
+		type: "custom_message", display: true, customType: "desktop_process_capability",
+		content: "本轮已提供只读进程工具 ProcessQuery，但模型未调用。",
+		details: { suggestion: "请用 ProcessQuery 查询本机 PID 1234 的进程名、CPU 和常驻内存。" },
+	}]);
+	assert.notEqual(notice.continue, true);
+	assert.equal(await finish(), undefined, "duplicate turn end");
+	await start();
+	assert.ok(await finish("当前环境没有可用的本地命令或进程查询工具，无法读取 PID 1234 的进程名。"));
+	await start();
+	assert.ok(await finish("无法核对：当前可用工具只有网页检索类工具，没有本地进程查询工具", "length"));
+	for (const question of ["请查询远程服务器的 PID 1234", "帮我确认 Docker 容器 PID 1234 的 CPU", "什么是 PID？", "帮我写进程查询工具", "分析这次代码提交"]) {
+		await start(question);
+		assert.equal(await finish(), undefined, question);
+	}
+	for (const reply of ["PID 1234 没有匹配的进程。", "请提供 PID。", "已查询到进程。"]) {
+		await start();
+		assert.equal(await finish(reply), undefined);
+	}
+	for (const previous of [
+		{ role: "system", content: "", toolsRemoved: [tool] },
+		{ role: "toolResult", toolName: "ProcessQuery", isError: true, content: [text("用户未批准此操作。")] },
+		{ role: "toolResult", toolName: "ProcessQuery", isError: false, content: [text('{"matched":0,"processes":[]}')] },
+		{ role: "toolResult", toolName: "bash", isError: true, content: [text("用户未批准此操作。")] },
+	]) {
+		await start(prompt, [previous]);
+		assert.equal(await finish(), undefined);
+	}
+	await start();
+	await root.write({ ProcessQuery: false });
+	assert.equal(await finish(), undefined, "revoked before response");
+	await start();
+	assert.equal(await finish(), undefined, "disabled before prompt");
+	await start(prompt, [], child);
+	assert.equal(await finish(denial, "stop", child), undefined);
+	assert.deepEqual(root.sent, []);
 });

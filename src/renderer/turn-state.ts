@@ -179,7 +179,7 @@ export function checkpointSummary(checkpoint: GitCheckpoint) {
 	const scope = checkpoint.status === "restored" ? "已恢复到检查点"
 		: checkpoint.status === "partially-restored" ? `已恢复 ${files.length - remaining} 个文件，剩余 ${remaining} 个`
 		: `${files.length} 个文件 · 已记录检查点`;
-	return checkpoint.excludedFiles ? `${scope} · ${checkpoint.excludedFiles} 个文件超出快照容量` : scope;
+	return checkpoint.excludedFiles ? `${scope} · ${checkpoint.excludedFiles} 个路径未纳入快照` : scope;
 }
 
 export function submittedPlan(messages: Message[]): { id: string; content: string } | undefined {

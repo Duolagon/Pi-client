@@ -1,3 +1,4 @@
+import { executionNotice } from "./execution-notice.ts";
 import { useExitGuard } from "./useExitGuard.ts";
 import { cancellationTargets, isActiveTask as isActive, taskDescendants } from "../task-scope.ts";
 import { ExternalEffortSelect } from "./ExternalEffortSelect.tsx";
@@ -785,13 +786,15 @@ export function TasksDrawer({
 								})}
 								{visibleMonitors.map((mon) => {
 									const monTiming = computeMonitorTiming(mon, clockNow);
+									const issue = mon.kind === "shell" && mon.status === "exited" ? executionNotice(mon, mon.exitCode) : undefined;
+									const failed = issue?.outcome === "error" || (mon.status === "exited" && mon.exitCode != null && mon.exitCode !== 0);
 									return (
 										<div key={mon.id} className="cc-tool-ctrl-row">
 											<div className="cc-tool-ctrl-info">
 												<div className="cc-tool-ctrl-name">
 													<strong>{mon.kind === "shell" ? "[后台 Bash]" : `[Monitor:${mon.kind}]`} {mon.description}</strong>
-													<span className={`cc-action-badge ${mon.status === "running" ? "ask" : mon.status === "exited" || mon.status === "stopped" ? "allow" : "deny"}`} title={mon.status}>
-														{formatStatusBadge(mon.status)}
+													<span className={`cc-action-badge ${failed ? "deny" : issue || mon.status === "running" ? "ask" : mon.status === "exited" || mon.status === "stopped" ? "allow" : "deny"}`} title={issue?.reason ?? mon.status}>
+														{failed ? "执行失败" : issue ? "结果待核实" : formatStatusBadge(mon.status)}
 													</span>
 													<span className="cc-eta-pill">{monTiming.elapsedLabel}</span>
 													{monTiming.activityLabel && (

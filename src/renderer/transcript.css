@@ -398,3 +398,32 @@
 		flex-basis: 100%;
 	}
 }
+
+.cl-transcript .cc-process-hint {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	gap: 10px;
+	padding: 10px 12px;
+	color: var(--cl-1);
+	background: var(--cl-soft);
+	border-radius: var(--r-md);
+	font-size: 13px;
+	line-height: 1.6;
+	overflow-wrap: anywhere;
+}
+.cl-transcript .cc-process-hint > svg {
+	margin-top: 3px;
+	color: var(--cl-amber);
+}
+.cl-transcript .cc-process-suggestion {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 4px 12px;
+	color: var(--cl-2);
+}
+.cl-transcript .cc-process-suggestion > button {
+	min-height: 32px;
+	margin-left: auto;
+	flex: none;
+}

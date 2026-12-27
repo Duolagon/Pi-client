@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import permissions from "../src/permission-extension.ts";
+import { toolBodyFallback } from "../src/renderer/transcript-presentation.ts";
 import { confirmedTodoHistory, pinnedChecklist } from "../src/renderer/todo-list.ts";
 import type { Message } from "../src/shared.ts";
 import { computeTodoTiming } from "../src/task-eta.ts";
@@ -75,4 +76,13 @@ test("replaying an invalid multi-active receipt or legacy call cannot publish a 
 	assert.deepEqual(view.items.map(item => computeTodoTiming(item, now + 5000, view.live).elapsedMs), [5000, undefined]);
 	messages.push(call("clear", []), receipt("clear", []));
 	assert.deepEqual(confirmedTodoHistory(messages).latest?.todos, []);
+});
+
+test("expanding an unconfirmed checklist must not expose proposed active progress", () => {
+	const proposal = { todos: [{ ...valid[0], activeForm: "正在核对结果" }] };
+	assert.equal(toolBodyFallback("TodoWrite", "queued", proposal), "等待前序操作完成，清单尚未更新。");
+	assert.equal(toolBodyFallback("TodoWrite", "unknown", proposal), "未收到结果");
+	assert.equal(toolBodyFallback("TodoWrite", "running", proposal), undefined);
+	assert.equal(toolBodyFallback("TodoWrite", "done", proposal), "清单尚未确认。");
+	assert.equal(toolBodyFallback("read", "queued", { path: "file.txt" }), JSON.stringify({ path: "file.txt" }, null, 2));
 });

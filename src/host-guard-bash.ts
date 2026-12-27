@@ -1,5 +1,6 @@
 // Guarded foreground bash for the tool-control extension (ESM). Kept apart from host-guard.ts because
 // host-guard.ts is bundled into the CommonJS main process, where @earendil-works/pi-coding-agent cannot load.
+import { ExecutionObserver, type ExecutionAssessment } from "./sandbox-diagnostic.ts";
 import { spawn } from "node:child_process";
 import { constants, existsSync } from "node:fs";
 import { access as fsAccess } from "node:fs/promises";
@@ -12,6 +13,10 @@ function resolveUnixShell(shellPath?: string): string {
 	return defaultUnixBash();
 }
 
+type GuardedOperations = {
+	exec: (...args: Parameters<BashOperations["exec"]>) => Promise<{ exitCode: number | null; execution: ExecutionAssessment }>;
+};
+
 /**
  * Drop-in `BashOperations` for foreground `bash` calls:
  * - runs at low CPU priority (`nice -n 10`) so OS UI and networking stay responsive
@@ -23,9 +28,22 @@ export function createGuardedBashOperations(options?: {
 	shellPath?: string;
 	guard?: HostResourceGuard;
 	niceValue?: number;
-}): BashOperations {
+	onAssessment?: (outcome: ExecutionAssessment) => void;
+}): GuardedOperations {
+	const finish = (observer: ExecutionObserver, command: string, exitCode: number | null) => {
+		const execution = observer.finish(command, exitCode);
+		options?.onAssessment?.(execution);
+		return { exitCode, execution };
+	};
 	if (process.platform === "win32") {
-		return createLocalBashOperations({ shellPath: options?.shellPath });
+		const local = createLocalBashOperations({ shellPath: options?.shellPath });
+		return { async exec(command, cwd, opts) {
+			const observer = new ExecutionObserver();
+			const { exitCode } = await local.exec(command, cwd, {
+				...opts, onData: data => { observer.observe("stdout", data); opts.onData(data); },
+			});
+			return finish(observer, command, exitCode);
+		} };
 	}
 	const guard = options?.guard ?? sharedHostGuard;
 	const niceValue = options?.niceValue ?? DEFAULT_NICE_VALUE;
@@ -76,8 +94,13 @@ export function createGuardedBashOperations(options?: {
 						if (pid) killProcessGroup(pid);
 					}, timeout * 1000);
 				}
-				child.stdout?.on("data", onData);
-				child.stderr?.on("data", onData);
+				const observer = new ExecutionObserver();
+				for (const source of ["stdout", "stderr"] as const) {
+					child[source].on("data", (chunk: Buffer) => {
+						observer.observe(source, chunk);
+						onData(chunk);
+					});
+				}
 
 				if (signal) {
 					if (signal.aborted) onAbort();
@@ -107,7 +130,7 @@ export function createGuardedBashOperations(options?: {
 
 				const signalCode = child.signalCode;
 				const resolvedExitCode = exitCode ?? (signalCode ? 128 + (osConstants.signals[signalCode] ?? 0) : 1);
-				return { exitCode: resolvedExitCode };
+				return finish(observer, command, resolvedExitCode);
 			} finally {
 				if (pid) guard.unregister(pid);
 				if (timeoutHandle) clearTimeout(timeoutHandle);

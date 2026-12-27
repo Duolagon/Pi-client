@@ -1,3 +1,4 @@
+import { ExecutionObserver } from "./sandbox-diagnostic.ts";
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { lookup } from "node:dns/promises";
@@ -20,12 +21,12 @@ const MAX_SHELL_READ_CHARS = 256 * 1024;
 const SHELL_TIMEOUT_MS = MAX_BACKGROUND_SHELL_TIMEOUT_SECONDS * 1000;
 const SHELL_STOP_TIMEOUT_MS = 2000;
 const FILTER_TIMEOUT_MS = 500;
-export type ShellStatus = "running" | "completed" | "killed" | "failed";
+export type ShellStatus = "running" | "completed" | "killed" | "failed" | "uncertain";
 
 /** Claude Code's BashOutput status for a background shell record. */
-export function shellStatus(record: Pick<MonitorRecord, "status" | "exitCode">): ShellStatus {
+export function shellStatus(record: Pick<MonitorRecord, "status" | "exitCode" | "execution">): ShellStatus {
 	if (record.status === "running") return "running";
-	if (record.status === "exited") return record.exitCode === 0 ? "completed" : "failed";
+	if (record.status === "exited") return record.exitCode === 0 ? record.execution?.status ?? "completed" : "failed";
 	if (record.status === "error") return "failed";
 	return "killed";
 }
@@ -34,6 +35,7 @@ export interface ShellReadResult {
 	shell_id: string;
 	status: ShellStatus;
 	exit_code: number | null;
+	execution?: MonitorRecord["execution"];
 	stdout: string;
 	stderr: string;
 	/** Older output was dropped from the ring buffer before this read. */
@@ -429,6 +431,7 @@ export class MonitorService {
 		const next = Math.max(buffer.baseSeq, buffer.cursor);
 		return {
 			shell_id: id, status: shellStatus(live.record), exit_code: live.record.exitCode ?? null,
+			...(live.record.execution ? { execution: live.record.execution } : {}),
 			next_cursor: next, truncated: buffer.cursor < buffer.baseSeq,
 			has_more: next < buffer.baseSeq + buffer.entries.length || Boolean(buffer.partial.stdout || buffer.partial.stderr),
 		};
@@ -488,6 +491,7 @@ export class MonitorService {
 			shell_id: id,
 			status: shellStatus(live.record),
 			exit_code: live.record.status === "running" ? null : (live.record.exitCode ?? null),
+			...(live.record.execution ? { execution: live.record.execution } : {}),
 			stdout: join("stdout"),
 			stderr: join("stderr"),
 			truncated,
@@ -554,6 +558,7 @@ export class MonitorService {
 		env?: NodeJS.ProcessEnv,
 		sandboxProfileFile?: string,
 	): void {
+		const observer = new ExecutionObserver();
 		const wrapped = sandboxProfileFile
 			? `/usr/bin/sandbox-exec -f ${shellQuote(sandboxProfileFile)} /bin/sh -c ${shellQuote(command)}`
 			: command;
@@ -578,6 +583,7 @@ export class MonitorService {
 		}
 		const handleChunk = (source: "stdout" | "stderr", chunk: Buffer) => {
 			if (live.terminated) return;
+			observer.observe(source, chunk);
 			if (live.shell) {
 				const text = chunk.toString("utf8").replace(/\0/g, "");
 				const parts = (live.shell.partial[source] + text).split(/\r?\n/);
@@ -624,6 +630,7 @@ export class MonitorService {
 			}
 			if (live.terminated) return;
 			const reason = signal ? `signal:${signal}` : "exited";
+			live.record.execution = observer.finish(command, code);
 			void this.terminate(live.record.id, "exited", { exitCode: code, reason, notify: true });
 		});
 	}
@@ -888,17 +895,20 @@ export class MonitorService {
 		if (live.shell && (opts.notify || opts.recordShellOutcome) && !live.terminationNotified && !this.closing) {
 			live.terminationNotified = true;
 			const status = shellStatus(live.record);
-			const summary = status === "completed"
+			const summary = status === "uncertain"
+				? "后台命令已退出，结果待核实"
+				: status === "completed"
 				? "后台命令已完成（exitCode=0）"
 				: status === "failed"
 					? `后台命令失败（${opts.error ? escapeMarkup(opts.error) : `exitCode=${opts.exitCode ?? "null"}${opts.reason.startsWith("signal:") ? `，${opts.reason}` : ""}`}）`
 					: opts.reason === "timed_out" ? `后台命令达到 ${live.record.timeoutMs / 1000} 秒时限，已终止` : "后台命令已被停止";
-			const content = `[SYSTEM NOTIFICATION - NOT USER INPUT] ${summary}（${escapeMarkup(live.record.description)}，shell_id=${id}）。如需查看剩余输出，请调用 BashOutput。`;
+			const content = `[SYSTEM NOTIFICATION - NOT USER INPUT] ${summary}（${escapeMarkup(live.record.description)}，shell_id=${id}）。${live.record.execution?.reason ?? ""}如需查看剩余输出，请调用 BashOutput。`;
 			const details: Record<string, unknown> = {
 				shell_id: id,
 				description: live.record.description,
 				status,
 				exit_code: opts.exitCode ?? null,
+				...(live.record.execution ? { execution: live.record.execution } : {}),
 				reason: opts.reason,
 				terminal: true,
 				started_at: live.record.createdAt,
@@ -922,12 +932,13 @@ export class MonitorService {
 			const trailingBlock = remaining.length > 0
 				? `\n<monitor-event monitor_id="${id}" count="${remaining.length}">\n${escapeMarkup(remaining.join("\n").slice(-MAX_BATCH_CHARS))}\n</monitor-event>`
 				: "";
-			const content = `[SYSTEM NOTIFICATION - NOT USER INPUT] ${statusSummary}（${live.record.description}，id=${id}）。如需重新监听请重新启动 Monitor。${trailingBlock}`;
+			const content = `[SYSTEM NOTIFICATION - NOT USER INPUT] ${statusSummary}（${live.record.description}，id=${id}）。${live.record.execution?.reason ?? ""}如需重新监听请重新启动 Monitor。${trailingBlock}`;
 			const details: Record<string, unknown> = {
 				monitor_id: id,
 				description: live.record.description,
 				status,
 				exit_code: opts.exitCode ?? null,
+				...(live.record.execution ? { execution: live.record.execution } : {}),
 				reason: opts.reason,
 				terminal: true,
 				...(remaining.length ? { count: remaining.length, lines: remaining } : {}),

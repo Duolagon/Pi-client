@@ -1,9 +1,10 @@
+import { executionNotice, foregroundNotice, type ExecutionNotice } from "./execution-notice.ts";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { copyText } from "./clipboard.ts";
 import { commandLogNotice } from "../command-log.ts";
 import { sessionDollars } from "../session-usage.ts";
 import {
-	approvalToolId, backgroundRead, isExecutionStep, outputLimitNotice, promptText, stepDuration, summarizeSteps, summarizeTurn, toolOutcome,
+	approvalToolId, backgroundRead, isExecutionStep, outputLimitNotice, promptText, stepDuration, summarizeSteps, summarizeTurn, toolBodyFallback, toolOutcome,
 	type ExecutionStep, type ToolOutcome,
 } from "./transcript-presentation.ts";
 import { answerTime, transcriptRows, type TranscriptRow } from "./transcript-index.ts";
@@ -83,6 +84,7 @@ function countLines(text: string): number {
 
 const copyActions = {
 	prompt: "复制提示词",
+	query: "复制查询提示词",
 	reply: "复制回复 Markdown",
 	code: "复制代码",
 	command: "复制命令",
@@ -598,6 +600,23 @@ export function TranscriptView({
 			{(unit, index, expand) => {
 				if (unit.kind === "user") {
 					const message = unit.message;
+					if (message.role === "custom" && message.customType === "desktop_process_capability") {
+						const suggestion = asRecord(message.details).suggestion;
+						return (
+							<aside className="cc-process-hint" aria-label="本机进程查询提示">
+								<CircleAlert size={15} aria-hidden="true" />
+								<div>
+									{typeof message.content === "string" ? message.content : "模型未尝试本机进程查询。"}
+									{typeof suggestion === "string" && suggestion.length > 0 && suggestion.length <= 256 && (
+										<div className="cc-process-suggestion">
+											<span>{suggestion}</span>
+											<TranscriptCopy kind="query" text={suggestion} />
+										</div>
+									)}
+								</div>
+							</aside>
+						);
+					}
 					if (message.role === "custom" && message.customType === "desktop_task_notification") {
 						return <TaskNotificationCard key={`tasknote-${message.timestamp}-${index}`} details={message.details} onOpenTask={onOpenTask} />;
 					}
@@ -613,6 +632,8 @@ export function TranscriptView({
 					};
 					const cardMeta = message.role === "custom" ? customCardMeta[message.customType] : undefined;
 					if (message.role === "custom" && cardMeta) {
+						const shell = message.customType === "desktop_shell_event"
+							? backgroundRead({ content: [], isError: false, details: message.details }, undefined) : undefined;
 						const text =
 							typeof message.content === "string"
 								? message.content
@@ -622,14 +643,14 @@ export function TranscriptView({
 										.join("\n");
 						return (
 							<AnimatedDetails
-								className="cl-tool done"
+								className={`cl-tool ${shell?.outcome ?? "done"}`}
 								open={expand || undefined}
 								summary={
 									<>
-										<span className="cc-dot ok" />
+										<span className={`cc-dot ${shell?.outcome === "error" ? "err" : shell?.outcome === "unknown" ? "unknown" : "ok"}`} />
 										<span className="cc-tool-head">
 											<span className="cc-tool-verb">{cardMeta.verb}</span>
-											<span className="cl-tool-name cl-tool-name-free">{cardMeta.label}</span>
+											<span className="cl-tool-name cl-tool-name-free">{shell ? `后台命令 · ${shell.label}` : cardMeta.label}</span>
 										</span>
 										<ChevronRight size={13} className="cl-tool-chevron" />
 									</>
@@ -1062,7 +1083,8 @@ function turnItems({
 		const progress = state.tools[block.id];
 		const background = block.name === "BashOutput" && result
 			? backgroundRead(result, asRecord(block.arguments).bash_id) : undefined;
-		const outcome = background?.outcome ?? outcomeFor(block.id, result);
+		const issue = block.name === "bash" && result ? foregroundNotice(asRecord(block.arguments).command, result) : undefined;
+		const outcome = background?.outcome ?? issue?.outcome ?? outcomeFor(block.id, result);
 		const update = block.name === "TodoWrite" ? todoHistory.updates.get(block) : undefined;
 		if (update) {
 			items.push({
@@ -1096,6 +1118,7 @@ function turnItems({
 					progress={progress}
 					waitingForApproval={block.id === waitingToolId}
 					background={background}
+					issue={issue}
 					result={result}
 					matchedTask={matchedTask}
 					taskProgress={matchedTask ? taskProgressMap[matchedTask.id] : undefined}
@@ -1376,7 +1399,7 @@ interface ToolPresentation {
 function toolGlyph(name: string): ReactNode {
 	if (name === "read") return <FileText size={11.5} />;
 	if (name === "edit" || name === "write" || name === "NotebookEdit") return <FilePen size={11.5} />;
-	if (name === "bash" || name === "BashOutput") return <TerminalIcon size={11.5} />;
+	if (name === "bash" || name === "ProcessQuery" || name === "BashOutput") return <TerminalIcon size={11.5} />;
 	if (name === "grep" || name === "find" || name === "ls") return <Search size={11.5} />;
 	if (name === "WebFetch" || name === "WebSearch") return <Globe size={11.5} />;
 	if (name === "TodoWrite" || name.startsWith("Todo")) return <ListChecks size={11.5} />;
@@ -1506,11 +1529,18 @@ function describeTool(name: string, args: unknown, output: string | undefined, s
 		};
 	}
 
+	if (name === "ProcessQuery") {
+		const matched = asRecord(details).matched;
+		const target = typeof a.pid === "number" ? `PID ${a.pid}` : typeof a.name === "string" ? a.name
+			: a.sort === "memory" ? "按内存占用" : a.sort === "pid" ? "按 PID" : "按 CPU 占用";
+		return { verb: "查询本机进程", target, badge: typeof matched === "number" ? `匹配 ${matched} 项` : statusLabel };
+	}
+
 	if (name === "bash") {
 		const cmd = typeof a.command === "string" ? a.command.split("\n")[0].slice(0, 120) : "命令";
 		const firstLine = output?.trim() ? output.trim().split("\n")[0].slice(0, 110) : status === "running" ? "正在执行…" : "无输出";
 		return {
-			verb: "命令",
+			verb: a.outside_sandbox_reason ? "申请沙箱外命令" : "命令",
 			target: cmd,
 			badge: status === "done" ? (asRecord(details).background === true || a.run_in_background === true ? "后台运行" : "完成") : undefined,
 			treeSummary: firstLine,
@@ -1672,8 +1702,9 @@ function InlineBashBlock({
 	const { command, exitCode, cancelled } = message;
 	const logNotice = commandLogNotice(message);
 	const output = stripAnsi(message.output);
-	const preview = logNotice || output.trim().split("\n", 1)[0].slice(0, 110) || "无输出";
-	const status = cancelled || exitCode == null ? "unknown" : exitCode === 0 ? "done" : "error";
+	const issue = cancelled ? undefined : executionNotice(message, exitCode, command, output);
+	const preview = issue?.reason || logNotice || output.trim().split("\n", 1)[0].slice(0, 110) || "无输出";
+	const status = issue?.outcome ?? (cancelled || exitCode == null ? "unknown" : exitCode === 0 ? "done" : "error");
 	return (
 		<div className={`cl-tool ${status} ${isOpen ? "is-open" : ""}`}>
 			<button type="button" className="cc-tool-row" onClick={() => setOpen(!open)} aria-expanded={isOpen}>
@@ -1683,7 +1714,7 @@ function InlineBashBlock({
 					<span className="cl-tool-name" title={command}>{command}</span>
 				</span>
 				<span className={`cc-tool-badge ${status === "error" ? "err" : ""}`}>
-					{cancelled ? "已停止" : exitCode == null ? "未记录退出码" : `退出码 ${exitCode}`}
+					{issue?.label ?? (cancelled ? "已停止" : exitCode == null ? "未记录退出码" : `退出码 ${exitCode}`)}
 				</span>
 				<ChevronRight size={13} className="cl-tool-chevron" />
 			</button>
@@ -1695,6 +1726,7 @@ function InlineBashBlock({
 			)}
 			<SmoothCollapse open={isOpen}>
 				<div className="cl-tool-body">
+					{issue && <p className="cl-truncated">{issue.reason}</p>}
 					<CommandResult command={command} output={output} partial={Boolean(logNotice)} empty="无输出" />
 					{logNotice && <p className="cl-truncated">{logNotice}</p>}
 				</div>
@@ -1757,6 +1789,7 @@ function ToolCard({
 	name,
 	args,
 	background,
+	issue,
 	progress,
 	waitingForApproval,
 	result,
@@ -1774,6 +1807,7 @@ function ToolCard({
 	name: string;
 	args: unknown;
 	background?: ExecutionStep["background"];
+	issue?: ExecutionNotice;
 	progress?: ToolProgress;
 	waitingForApproval?: boolean;
 	result?: Extract<Message, { role: "toolResult" }>;
@@ -1806,6 +1840,10 @@ function ToolCard({
 		target: background?.shellId ?? "",
 		badge: background?.label ?? (status === "queued" ? "待执行" : status === "running" ? "查询中" : status === "error" ? "查询失败" : "状态未知"),
 	} : presentTool(name, args, output, status, result?.details);
+	if (issue) {
+		info.badge = issue.label;
+		info.treeSummary = issue.reason;
+	}
 	const matchedActive = matchedTask ? ["queued", "running", "waiting_for_input"].includes(matchedTask.status) : false;
 	const matchedKind: "pi" | "external" = matchedTask && "executor" in matchedTask ? "external" : "pi";
 	const canBackground =
@@ -1933,6 +1971,7 @@ function ToolCard({
 							/>
 						);
 					})}
+					{issue && !output?.endsWith(issue.reason) && <p className="cl-truncated">{issue.reason}</p>}
 					{(() => {
 						const displayOutput = output
 							? output.replace(
@@ -1947,14 +1986,14 @@ function ToolCard({
 								command={command}
 								output={displayOutput}
 								partial={Boolean(logNotice || archivedOutput || displayOutput !== output || status === "running")}
-								empty={waitingForApproval ? "待确认" : status === "queued" ? "待执行" : status === "running" ? "正在执行…" : status === "unknown" ? "未收到结果" : "无输出"}
+								empty={waitingForApproval ? "待确认" : status === "queued" ? "待执行" : status === "running" ? "正在执行…" : status === "unknown" && !issue ? "未收到结果" : "无输出"}
 							/>
 						) : displayOutput ? (
 							<pre className={name === "bash" ? "cc-bash-out" : ""}>{displayOutput}</pre>
-						) : !images.length && !archivedOutput && missingResult ? (
-							<p className="cc-command-empty">{status === "error" ? "未提供错误详情" : "未收到结果"}</p>
 						) : !images.length && !archivedOutput && status !== "running" ? (
-							<pre className="cl-tool-args">{JSON.stringify(args, null, 2)}</pre>
+							missingResult || name === "TodoWrite"
+								? <p className="cc-command-empty">{toolBodyFallback(name, status, args)}</p>
+								: <pre className="cl-tool-args">{toolBodyFallback(name, status, args)}</pre>
 						) : null;
 					})()}
 					{logNotice && <p className="cl-truncated">{logNotice}</p>}

@@ -24,7 +24,7 @@ import { registerProviderMetrics } from "./provider-metrics.ts";
 import { createTurnRouter } from "./turn-router.ts";
 import { registerSummaryRequests } from "./summary-requests.ts";
 export { sessionCost } from "./model-usage.ts";
-import { evaluatePermission, loadRuntimePermissionPolicy, observedWorkspaceReadPath, preserveLiteralToolPath, redactSearchOutput } from "./permission-policy.ts";
+import { evaluatePermission, isDirectHostCommand, loadRuntimePermissionPolicy, observedWorkspaceReadPath, preserveLiteralToolPath, redactSearchOutput } from "./permission-policy.ts";
 import { piWorkerReadTools, piWorkerWriteTools, type RuntimePermissionPolicy } from "./permission-types.ts";
 import { isStatusOnlyRequest } from "./remote-operation.ts";
 import { formatWebSearchResults, injectDeepSeekBuiltinSearch, isDeepSeekModel, searchWithDeepSeekApi } from "./web-search.ts";
@@ -32,6 +32,7 @@ import { planRelativePath } from "./plan-path.ts";
 import { AgentRegistry } from "./agent-definitions.ts";
 import { HooksService } from "./hooks-service.ts";
 import type { HookEventName } from "./hook-types.ts";
+import { executionConflict } from "./verification-observation.ts";
 import { isVerifyCommand } from "./verification-command.ts";
 import { ESCALATION_MESSAGE_TYPE, FALLBACK_MESSAGE_TYPE, sanitizeFallbackModel } from "./model-routing.ts";
 import { CODING_TIER_SECTION, type CodingTierRuntimeConfig } from "./coding-tier.ts";
@@ -1139,7 +1140,9 @@ export default function permissions(pi: ExtensionAPI) {
 				!verificationShells.delete(details.shell_id)) return;
 			if (("exit_code" in details) && verificationExit(details.exit_code) &&
 				(details.status === "completed" || details.status === "failed")) {
-				recordVerification(details.exit_code !== 0, `后台验证命令退出码 ${details.exit_code}`);
+				// Only a confirmed verification may reset or advance escalation.
+				if (!executionConflict(details, details.exit_code) && (details.status === "failed") === (details.exit_code !== 0))
+					recordVerification(details.exit_code !== 0, `后台验证命令退出码 ${details.exit_code}`);
 			}
 			return true;
 		};
@@ -1193,7 +1196,7 @@ export default function permissions(pi: ExtensionAPI) {
 			if ("background" in result && result.background === true &&
 				"shell_id" in result && typeof result.shell_id === "string") {
 				verificationShells.add(result.shell_id);
-			} else if ("exit_code" in result && verificationExit(result.exit_code)) {
+			} else if ("exit_code" in result && verificationExit(result.exit_code) && !executionConflict(event.details, result.exit_code)) {
 				recordVerification(result.exit_code !== 0, textFromBlocks(event.content).trim().split("\n").slice(-3).join(" / ").slice(0, 260));
 			}
 		});
@@ -1317,6 +1320,8 @@ export default function permissions(pi: ExtensionAPI) {
 				return { block: true, reason: `已达到子 Agent 最大轮次上限 (${maxTurns})，停止执行工具。`, terminate: true };
 			}
 			const policy = await loadRuntimePermissionPolicy();
+			const hostRequest = () => event.toolName === "bash" ? (event.input as Record<string, unknown>).outside_sandbox_reason : undefined;
+			const requestedReason = hostRequest();
 			let decision = await evaluatePermission(policy, event);
 			if (decision.action === "deny") return { block: true, reason: decision.reason };
 			const statusOnlyTurn = () => {
@@ -1385,6 +1390,37 @@ export default function permissions(pi: ExtensionAPI) {
 					}
 				}
 			}
+			// A hook or an allow rule can never grant host execution. Only an explicit
+			// foreground request, followed by a fresh human decision, can omit Seatbelt.
+			const sandboxProfile = process.env.PI_DESKTOP_SANDBOX_PROFILE;
+			const outside = requestedReason !== undefined;
+			let approvedOutside = false;
+			if (hostRequest() !== requestedReason)
+				return { block: true, reason: "Hook 不可更改命令的沙箱授权请求。" };
+			const approvedCommand = event.toolName === "bash" ? event.input.command : undefined;
+			const checkHostRequest = (current: RuntimePermissionPolicy) => {
+				const background = (event.input as Record<string, unknown>).run_in_background;
+				if (worker || testingConnection || isChild || forkChild || !current.sandbox || !sandboxProfile ||
+					process.env.PI_DESKTOP_HOST_APPROVAL !== "1" || event.parentToolCallId || (background !== undefined && background !== false))
+					return "仅已信任项目的主会话可申请前台单次授权，离线模式不允许在沙箱外执行。";
+				if (current.dontAsk) return "dontAsk 模式禁止沙箱外执行。";
+				const settings = pi.getSettings();
+				if (settings.shellCommandPrefix || settings.shellPath)
+					return "自定义 Shell 或命令前缀时不能申请沙箱外执行。";
+				if (event.toolName !== "bash" || event.input.command !== approvedCommand || hostRequest() !== requestedReason)
+					return "命令或权限已变更，请重新发起本次授权。";
+				if (typeof requestedReason !== "string" || !requestedReason.trim() || requestedReason.length > 180 ||
+					typeof approvedCommand !== "string" || approvedCommand.length > 4096 ||
+					/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(requestedReason + approvedCommand) || !isDirectHostCommand(approvedCommand))
+					return "沙箱外执行需要简短原因和一条使用绝对路径的前台命令，不接受包装器、重定向、管道或动态展开。";
+			};
+			if (outside) {
+				const reason = checkHostRequest(policy);
+				if (reason) return { block: true, reason };
+				confirmReason = "此命令可读写项目外的文件并访问网络。模型申请理由为" + requestedReason +
+					(decision.remoteMutation ? "。此命令还会修改远端状态。" : "");
+				effectiveAction = "ask";
+			}
 			// dontAsk never opens an approval dialog, including prompts a hook asked for.
 			if (effectiveAction === "ask" && policy.dontAsk)
 				return { block: true, reason: `dontAsk 模式自动拒绝未预授权的操作：${confirmReason}` };
@@ -1392,11 +1428,11 @@ export default function permissions(pi: ExtensionAPI) {
 			if (localRules) return localRules;
 			if (effectiveAction === "ask" && !worker) {
 				const allowed = await ctx.ui.confirm(
-					`允许执行 ${event.toolName}${decision.remoteMutation ? "（远端写入，仅本次）" : ""}？`,
+					`允许执行 ${event.toolName}${outside ? "（沙箱外，仅本次）" : decision.remoteMutation ? "（远端写入，仅本次）" : ""}？`,
 					`${confirmReason}\n\n${JSON.stringify(event.input, null, 2)}`,
 					{ signal: ctx.signal },
 				);
-				if (ctx.signal?.aborted || !allowed) return { block: true, reason: "用户未批准此操作。" };
+				if (ctx.signal?.aborted || allowed !== true) return { block: true, reason: "用户未批准此操作。" };
 				// An approval dialog can stay open while the host revokes this tool or adds a deny rule.
 				const latestPolicy = await loadRuntimePermissionPolicy();
 				const latest = await evaluatePermission(latestPolicy, event);
@@ -1404,6 +1440,11 @@ export default function permissions(pi: ExtensionAPI) {
 				if (latest.remoteMutation && statusOnlyTurn()) return { block: true, reason: statusBlockReason };
 				const latestRules = await fileWriteRuleFeedback(latestPolicy, event.toolName, latest.targets);
 				if (latestRules) return latestRules;
+				if (outside) {
+					const reason = checkHostRequest(latestPolicy);
+					if (reason) return { block: true, reason };
+					approvedOutside = true;
+				}
 			}
 			if (ctx?.signal?.aborted) return { block: true, reason: "任务已取消。" };
 			// A Codemode script can dispatch billed models.* calls after a long approval.
@@ -1414,8 +1455,7 @@ export default function permissions(pi: ExtensionAPI) {
 			}
 			// Apply after PreToolUse / PermissionRequest have supplied their final inputs.
 			preserveLiteralToolPath(event.toolName, event.input as Record<string, unknown>);
-			const sandboxProfile = process.env.PI_DESKTOP_SANDBOX_PROFILE;
-			if (sandboxProfile && event.toolName === "bash" && typeof (event.input as { command?: unknown })?.command === "string") {
+			if (sandboxProfile && !approvedOutside && event.toolName === "bash" && typeof (event.input as { command?: unknown })?.command === "string") {
 				const bashInput = event.input as { command: string };
 				bashInput.command = `/usr/bin/sandbox-exec -f ${shellQuote(sandboxProfile)} /bin/sh -c ${shellQuote(bashInput.command)}`;
 			}

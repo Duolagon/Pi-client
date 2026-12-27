@@ -19,7 +19,7 @@ export const desktopModelToolNames = [
 	"Agent", "SendMessage", "AgentSend", "AgentExecutors", "TaskOutput", "TaskStop", "TaskList",
 	"WorktreeCreate", "WorktreeList", "WorktreeMerge", "WorktreeRemove",
 	"TodoCreate", "TodoGet", "TodoUpdate", "TodoList",
-	"Monitor", "BashOutput", "KillShell",
+	"Monitor", "ProcessQuery", "BashOutput", "KillShell",
 	"ScheduleWakeup", "CronCreate", "CronList", "CronDelete",
 	"TeamCreate", "TeamDelete",
 	"WorkflowRun", "StructuredOutput", "LSP", "PreviewCheck", "KaggleComputerUse", "ToolSearch",
@@ -33,7 +33,7 @@ export type DesktopModelToolName = (typeof desktopModelToolNames)[number];
 export const deferredSpecialistTools = [
 	"AgentExecutors",
 	"WorktreeCreate", "WorktreeList", "WorktreeMerge", "WorktreeRemove",
-	"Monitor",
+	"Monitor", "ProcessQuery",
 	"ScheduleWakeup", "CronCreate", "CronList", "CronDelete",
 	"PreviewCheck",
 	"KaggleComputerUse",
@@ -269,6 +269,7 @@ export function validateDesktopToolInput(tool: HostToolName, value: unknown): Re
 		TodoUpdate: ["id", "subject", "description", "status", "activeForm", "owner", "addBlocks", "addBlockedBy", "metadata", "estimatedSeconds"],
 		TodoList: ["include_completed"],
 		Monitor: ["description", "command", "url", "timeout_ms", "persistent"],
+		ProcessQuery: ["pid", "name", "sort", "limit"],
 		BashOutput: ["bash_id", "filter", "cursor", "status_only"],
 		KillShell: ["shell_id"],
 		BashBackground: ["command", "description", "timeout"],
@@ -398,6 +399,15 @@ export function validateDesktopToolInput(tool: HostToolName, value: unknown): Re
 			throw new Error("Invalid timeout_ms (expected 1000–86400000 ms)");
 		}
 		optionalBoolean(input.persistent, "persistent");
+	} else if (tool === "ProcessQuery") {
+		if (input.pid !== undefined && (!Number.isSafeInteger(input.pid) || Number(input.pid) < 0 || Number(input.pid) > 2147483647))
+			throw new Error("Invalid process PID");
+		if (input.name !== undefined && (typeof input.name !== "string" || !input.name.trim() || input.name.length > 80 || /[\p{Cc}\p{Cf}]/u.test(input.name)))
+			throw new Error("Invalid process name");
+		if (input.limit !== undefined && (!Number.isSafeInteger(input.limit) || Number(input.limit) < 1 || Number(input.limit) > 100))
+			throw new Error("Invalid process limit (1–100)");
+		if (input.sort !== undefined && !["cpu", "memory", "pid"].includes(input.sort as string))
+			throw new Error("Invalid process sort");
 	} else if (tool === "BashOutput") {
 		text(input.bash_id, "bash_id", 200);
 		optionalBoolean(input.status_only, "status_only");

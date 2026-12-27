@@ -1,3 +1,4 @@
+import { executionNotice, foregroundNotice, type ExecutionNotice } from "./execution-notice.ts";
 import type { Message, MonitorRecord } from "../shared.ts";
 import { isVerifyCommand, shellMayWrite } from "../verification-command.ts";
 import { checkUncertainty, parseTestSummary, shortenedOutput } from "../verification-observation.ts";
@@ -103,6 +104,7 @@ function toolAttemptKey(call: ToolCall): string {
 }
 
 interface BackgroundCheckExit {
+	issue?: ExecutionNotice;
 	status: "exited" | "error" | "stopped" | "timed_out";
 	exitCode?: number;
 	startedAt?: number;
@@ -129,9 +131,11 @@ export function collectVerificationEvidence(messages: readonly Message[], monito
 			const status = details.reason === "timed_out" ? "timed_out"
 				: details.status === "killed" ? "stopped"
 				: details.status === "failed" ? "error"
-				: details.status === "completed" ? "exited" : undefined;
+				: details.status === "completed" || details.status === "uncertain" ? "exited" : undefined;
 			if (status) shellExits.set(details.shell_id, {
 				status,
+				issue: executionNotice(details, details.exit_code) ?? (details.status === "uncertain" ?
+					{ outcome: "unknown", label: "结果待核实", reason: "后台命令未能确认所有步骤的结果。" } : undefined),
 				exitCode: exitCodeOf(details.exit_code),
 				startedAt: typeof details.started_at === "number" ? details.started_at : undefined,
 				finishedAt: typeof details.finished_at === "number" ? details.finished_at : message.timestamp,
@@ -150,6 +154,7 @@ export function collectVerificationEvidence(messages: readonly Message[], monito
 		if (monitor.kind !== "shell" || monitor.status === "running") continue;
 		shellExits.set(monitor.id, {
 			status: monitor.status,
+			issue: executionNotice(monitor, monitor.exitCode) ?? shellExits.get(monitor.id)?.issue,
 			exitCode: exitCodeOf(monitor.exitCode),
 			startedAt: monitor.createdAt,
 			finishedAt: monitor.updatedAt,
@@ -165,6 +170,13 @@ function exitCodeOf(value: unknown): number | undefined {
 function exitStatus(exitCode: number | undefined, failed: boolean): VerificationCheck["status"] {
 	if (failed) return "failed";
 	return exitCode === undefined ? "pending" : exitCode === 0 ? "passed" : "failed";
+}
+
+function applyNotice(check: VerificationCheck, notice?: ExecutionNotice) {
+	if (notice && check.status === "passed") {
+		check.status = notice.outcome === "error" ? "failed" : "uncertain";
+		check.uncertainty = notice.reason;
+	}
 }
 
 function inspectSuccess(check: VerificationCheck, output: string, truncated: boolean): void {
@@ -186,6 +198,14 @@ export function scoreTurn(
 	let editVersion = 0;
 	const toolErrors = new Set<string>();
 	const attempts = new Map<string, string>();
+	const commands = new Map<string, string>();
+	const uncertainSteps = new Map<string, string>();
+	function recordStep(key: string, failed: boolean, notice?: ExecutionNotice) {
+		if (failed || notice?.outcome === "error") toolErrors.add(key);
+		else if (!notice) toolErrors.delete(key);
+		if (notice?.outcome === "unknown") uncertainSteps.set(key, notice.reason);
+		else uncertainSteps.delete(key);
+	}
 	const pipelines = new Set<string>();
 	const outcomes = resultIndex(turnMessages);
 	let modelError = false;
@@ -207,6 +227,7 @@ export function scoreTurn(
 					if (call.type !== "toolCall") continue;
 					attempts.set(call.id, toolAttemptKey(call));
 					const command = bashCommandOf(call);
+					if (command) commands.set(call.id, command);
 					if (command && /\|(?!\|)/.test(command) && command.split(/&&|\|/).some(segment =>
 						isVerifyCommand(segment.replace(/\s+2>&1\s*$/, "").trim()))) pipelines.add(toolAttemptKey(call));
 					if (command && isVerifyCommand(command)) {
@@ -232,10 +253,10 @@ export function scoreTurn(
 			}
 			case "toolResult": {
 				const entry = runningChecks.get(message.toolCallId);
+				const issue = foregroundNotice(commands.get(message.toolCallId), message);
 				if (!entry) {
 					const key = attempts.get(message.toolCallId) ?? message.toolCallId;
-					if (message.isError && !isUserDenial(message)) toolErrors.add(key);
-					else if (!message.isError) toolErrors.delete(key);
+					if (!isUserDenial(message)) recordStep(key, message.isError, issue);
 				}
 				if (writes.has(message.toolCallId)) latestWriteEnd = Math.max(latestWriteEnd, message.timestamp);
 				if (entry) {
@@ -247,6 +268,7 @@ export function scoreTurn(
 					} else {
 						entry.check.exitCode = exitCodeOf(details?.exitCode);
 						entry.check.status = exitStatus(entry.check.exitCode, message.isError);
+						applyNotice(entry.check, issue);
 						inspectSuccess(entry.check, resultText(message), shortenedOutput(details));
 					}
 				}
@@ -257,11 +279,17 @@ export function scoreTurn(
 					editVersion++;
 					latestWriteEnd = Math.max(latestWriteEnd, message.timestamp);
 				}
-				if (!isVerifyCommand(message.command)) break;
+				const issue = message.cancelled ? undefined : executionNotice(message, message.exitCode, message.command, message.output);
+				if (!isVerifyCommand(message.command)) {
+					if (!message.cancelled && message.exitCode != null)
+						recordStep("bash:" + message.command.trim(), message.exitCode !== 0, issue);
+					break;
+				}
 				const id = `shell-${message.timestamp}-${runningChecks.size}`;
 				const exitCode = exitCodeOf(message.exitCode);
 				const status = message.cancelled ? "stopped" : exitStatus(exitCode, false);
 				const check = { id, command: message.command, exitCode, status };
+				applyNotice(check, issue);
 				inspectSuccess(check, message.output ?? "", message.truncated);
 				runningChecks.set(id, { check, version: editVersion, startedAt: message.timestamp });
 				break;
@@ -275,6 +303,7 @@ export function scoreTurn(
 			check.exitCode = shell.exitCode;
 			check.status = shell.status === "timed_out" || shell.status === "stopped" ? shell.status
 				: exitStatus(shell.exitCode, shell.status === "error");
+			applyNotice(check, shell.issue);
 		}
 		const wroteDuringShell = shell && started !== undefined && evidence.writeTimes.some((time) => time > started && time <= shell.finishedAt);
 		if (check.status !== "pending" && (version !== editVersion || (started !== undefined && latestWriteEnd > started) || wroteDuringShell)) {
@@ -310,6 +339,8 @@ export function scoreTurn(
 	if (!signals.edited) return result("none", "", "本轮无代码改动");
 	const uncertain = checks.find(check => check.status === "uncertain");
 	if (uncertain) return result("unverified", "检查结果待核验", uncertain.uncertainty!);
+	const step = uncertainSteps.values().next().value;
+	if (step) return result("unverified", "有步骤待核实", step);
 	if (verifyPassed && !checks.some((check) => check.status === "pending"))
 		return result("verified", `${checks.filter((check) => check.status === "passed").length} 项命令检查通过`, "这些检查在本轮最后一次编辑后完成");
 	if (checks.some((check) => check.status === "stale"))

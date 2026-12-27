@@ -149,7 +149,9 @@ export interface ProjectTrustState {
 	decision?: ProjectTrustDecision;
 }
 export type Message = Extract<RpcResponse, { command: "get_messages"; success: true }>["data"]["messages"][number];
-export type BashResult = Extract<RpcResponse, { command: "bash"; success: true }>["data"];
+export type BashResult = Extract<RpcResponse, { command: "bash"; success: true }>["data"] & {
+	execution?: import("./sandbox-diagnostic.ts").ExecutionAssessment;
+};
 export type ThinkingLevel = RpcSessionState["thinkingLevel"];
 export type SlashCommand = Extract<RpcResponse, { command: "get_commands"; success: true }>["data"]["commands"][number];
 export type Provider = "anthropic" | "openai" | "google" | "openrouter" | "deepseek";

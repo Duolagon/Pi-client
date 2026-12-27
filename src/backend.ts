@@ -205,6 +205,7 @@ import { TodoService } from "./todo-service.ts";
 import type { TodoCreateInput, TodoEvent, TodoGetInput, TodoListInput, TodoRecord, TodoUpdateInput } from "./todo-types.ts";
 import { MonitorService, shellStatus } from "./monitor-service.ts";
 import type { MonitorEvent, MonitorRecord, MonitorStartInput } from "./monitor-types.ts";
+import { assessExecution } from "./sandbox-diagnostic.ts";
 import { CronService, parseLoopCommandArgs } from "./cron-service.ts";
 import { cronToolNames, type CronCreateInput, type CronEvent, type CronJobRecord, type ScheduleWakeupInput } from "./cron-types.ts";
 import { TeamsService } from "./teams-service.ts";
@@ -230,6 +231,7 @@ import { AcpAdapter, acpProfileFor, KimiAdapter } from "./external-kimi.ts";
 import { AntigravityAdapter } from "./external-antigravity.ts";
 import type { ExternalAdapter, ExternalApprovalResponse, ExternalCandidate, ExternalChangeSummary, ExternalComparison, ExternalEvent, ExternalTaskResult, ExternalExecutorInput, ExternalProvider, ExternalTask, ExternalTaskSendInput, ExternalTaskStartInput } from "./external-types.ts";
 import { externalModelOptions } from "./external-model-options.ts";
+import { queryProcesses } from "./process-query.ts";
 import type { DeliverCustomType, DesktopToolInvocation, KaggleComputerUseAction, NotificationDelivery, NotificationDisposition, NotificationUsage, ToolHostContext } from "./tool-control-types.ts";
 import { formatTaskNotification, notificationStatus, TASK_NOTIFICATION_TYPE, type TaskNotificationDetails } from "./delegation-format.ts";
 import { TaskWaiters } from "./task-waiters.ts";
@@ -3570,6 +3572,10 @@ export class DesktopService {
 	private async modelTool(request: DesktopToolInvocation, context: ToolHostContext): Promise<unknown> {
 		if (this.closed) throw new Error("桌面服务已关闭。");
 		const input = { ...request.input };
+		if (request.tool === "ProcessQuery") {
+			if (this.isDelegatedChild(context.conversationId)) throw new Error("进程查询仅供主会话使用。");
+			return queryProcesses(input, context.signal);
+		}
 		if (request.tool === "PreviewCheck") {
 			return this.handlePreviewCheckTool(input, context);
 		}
@@ -4841,7 +4847,8 @@ export class DesktopService {
 								command: `/usr/bin/sandbox-exec -f '${runtime.sandboxProfileFile.replaceAll("'", "'\\''")}' /bin/sh -c '${command.command.replaceAll("'", "'\\''")}'`,
 							}
 						: command;
-				return await agent.request<BashResult>(sandboxCmd);
+				const result = await agent.request<BashResult>(sandboxCmd);
+				return { ...result, execution: assessExecution(command.command, result.output, result.exitCode ?? null) };
 			} finally {
 				runtime.bashBusy = false;
 				runtime.settling = this.finishRuntime(runtime, {});
@@ -9680,6 +9687,8 @@ export class DesktopService {
 			env.PI_DESKTOP_HOOK_HOME = homedir();
 			env.PI_DESKTOP_TRUST_PROJECT = this.trustProjectFor(conversation.project);
 			env.PI_DESKTOP_HOOK_PROJECT_TRUSTED = this.isProjectTrusted(conversation.project) ? "1" : "0";
+			env.PI_DESKTOP_HOST_APPROVAL = !delegated && runtime.sandboxProfileFile && !this.store.settings.sandboxOffline &&
+				this.isProjectTrusted(conversation.project) ? "1" : "0";
 			env.PI_DESKTOP_AGENT_HOOK_TYPE = delegated?.subagentType;
 			env.PI_DESKTOP_AGENT_HOOK_PROJECT = delegated?.project;
 			env.PI_DESKTOP_AGENT_HOOK_PROJECT_TRUSTED = delegated ? this.isProjectTrusted(delegated.project) ? "1" : "0" : undefined;

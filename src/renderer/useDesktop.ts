@@ -1,3 +1,4 @@
+import { executionNotice } from "./execution-notice.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Command, DesktopAPI, DesktopEvent, DesktopPromptResult, Snapshot, RpcExtensionUIRequest, BashResult, SessionActivity } from "../shared.ts";
 import { emptyDraft, mergeDrafts, type ComposerAttachment, type ComposerDraft, type Prompt } from "../composer-draft.ts";
@@ -610,6 +611,8 @@ export function useDesktop(api: DesktopAPI) {
 		appendTerminal(id, `\n$ ${value}\n`, true);
 		try {
 			const result = (await api.command({ type: "bash", command: value }, id)) as BashResult;
+			const issue = result.cancelled ? undefined : executionNotice(result, result.exitCode, value, result.output);
+			if (issue) appendTerminal(id, `\n[${issue.reason}]\n`, true);
 			const logNotice = commandLogNotice(result);
 			if (logNotice) appendTerminal(id, `\n[${logNotice}]\n`, true);
 			appendTerminal(id, `\n[退出码 ${result.exitCode ?? "—"}${result.cancelled ? "，已取消" : ""}]\n`, true);

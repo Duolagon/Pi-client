@@ -1,3 +1,4 @@
+import { executionNotice } from "./execution-notice.ts";
 import { goalEnvelope, isGoalAchieved } from "../goal-mode.ts";
 import { isDesktopWorkspaceContext, visiblePromptText } from "../file-references.ts";
 import type { Message } from "../shared.ts";
@@ -15,6 +16,15 @@ export function promptText(message: {
 }
 
 export type ToolOutcome = ToolProgress["status"] | "unknown" | "queued";
+
+/** Arguments are proposals, never a receipt for a pending checklist. */
+export function toolBodyFallback(name: string, status: ToolOutcome, args: unknown) {
+	if (status === "running") return;
+	if (status === "error") return "未提供错误详情";
+	if (status === "unknown") return "未收到结果";
+	if (name === "TodoWrite") return status === "queued" ? "等待前序操作完成，清单尚未更新。" : "清单尚未确认。";
+	return JSON.stringify(args, null, 2);
+}
 
 /** Confirm RPCs identify the tool by name, not the individual call. Only
  * the current preparation can be waiting on an approval in a Pi batch. */
@@ -41,7 +51,7 @@ export function toolOutcome(
 /** A successful BashOutput lookup can report a *failed* shell. Only describe the
  * observation at lookup time, never infer live activity from an old receipt. */
 export function backgroundRead(
-	result: Pick<Extract<Message, { role: "toolResult" }>, "details" | "content" | "isError">,
+	result: Pick<Extract<Message, { role: "toolResult" }>, "content" | "isError"> & { details?: unknown },
 	expectedId: unknown,
 ): { outcome: ToolOutcome; label: string; shellId?: string; observedRunning?: true } {
 	if (result.isError) return { outcome: "error", label: "查询失败" };
@@ -58,6 +68,12 @@ export function backgroundRead(
 	if (typeof shellId !== "string" || !shellId || (expectedId !== undefined && expectedId !== shellId)) return unknown;
 	const exit = "exit_code" in receipt ? receipt.exit_code : undefined;
 	if (status === "killed") return { shellId, outcome: "unknown", label: "已停止" };
+	if (status === "uncertain" || status === "completed" || status === "failed") {
+		const issue = executionNotice(receipt, exit);
+		if (issue && !(status === "failed" && issue.outcome !== "error"))
+			return { shellId, outcome: issue.outcome, label: issue.label };
+		if (status === "uncertain") return { shellId, outcome: "unknown", label: "结果待核实" };
+	}
 	if (status === "failed" || (status === "completed" && Number.isSafeInteger(exit) && exit !== 0)) {
 		return { shellId, outcome: "error", label: Number.isSafeInteger(exit) ? `失败 · 退出码 ${exit}` : "失败" };
 	}
@@ -69,6 +85,7 @@ export function backgroundRead(
 /** Only these calls join a group. Keep tasks, workflows and approvals with custom controls separate. */
 const actions = {
 	bash: ["bash", "运行命令"],
+	ProcessQuery: ["process", "查询本机进程"],
 	BashOutput: ["background", "查询后台命令"],
 	read: ["read", "读取文件"],
 	grep: ["search", "搜索内容"],
@@ -131,7 +148,7 @@ function backgroundSummary(steps: readonly ExecutionStep[], failed: boolean, inc
 /** Derive the group from receipts, without a clock or a timer. Parallel calls overlap, so
  * measure from the first start to the last result, including waits between calls. */
 export function summarizeSteps(steps: readonly ExecutionStep[]) {
-	const counts = { bash: 0, background: 0, read: 0, search: 0, edit: 0, web: 0 };
+	const counts = { bash: 0, process: 0, background: 0, read: 0, search: 0, edit: 0, web: 0 };
 	let active = -1;
 	let failed = false;
 	let incomplete = false;
@@ -157,6 +174,7 @@ export function summarizeSteps(steps: readonly ExecutionStep[]) {
 	}
 	const parts: string[] = [];
 	if (counts.bash) parts.push(`运行 ${counts.bash} 条命令`);
+	if (counts.process) parts.push(`查询本机进程 ${counts.process} 次`);
 	if (counts.background) parts.push(`查询后台命令 ${counts.background} 次`);
 	if (counts.read) parts.push(`读取 ${counts.read} 个文件`);
 	if (counts.search) parts.push(`搜索 ${counts.search} 次`);

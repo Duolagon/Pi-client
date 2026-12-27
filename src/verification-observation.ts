@@ -1,3 +1,4 @@
+import type { ExecutionAssessment } from "./sandbox-diagnostic.ts";
 import { packageObservation } from "./verification-command.ts";
 
 /** Pure checks shared by the host, Grail and the transcript. A shell exit code
@@ -20,6 +21,30 @@ export function parseTscErrors(output: string): number {
 	const reported = [...text.matchAll(/^[ \t]*Found (\d+) errors?\b/gm)]
 		.reduce((max, match) => Math.max(max, Number(match[1])), 0);
 	return Math.max(reported, (text.match(/(?:^|:\s*| - )error TS\d+:/gm) ?? []).length);
+}
+
+/** Evidence can also come from a reloaded session written by another build. */
+export function validatedExecution(details: unknown, exitCode: number): ExecutionAssessment | undefined {
+	if (!details || typeof details !== "object" || !("execution" in details)) return;
+	const value = details.execution;
+	if (!value || typeof value !== "object" || !Number.isInteger(exitCode) ||
+		!("exitCode" in value) || value.exitCode !== exitCode || !("status" in value) ||
+		(value.status !== "failed" && value.status !== "completed" && value.status !== "uncertain") ||
+		(exitCode !== 0 && value.status !== "failed") ||
+		("reason" in value && (typeof value.reason !== "string" || value.reason.length > 1024)) ||
+		("processDenied" in value && (value.processDenied !== true || value.status !== "failed"))) return;
+	return value as ExecutionAssessment;
+}
+
+/** Legacy receipts have only an exit code. Once an assessment is present,
+ * do not promote conflicting or corrupt evidence to a verified success. */
+export function executionConflict(details: unknown, exitCode: number): string | undefined {
+	if (!details || typeof details !== "object" || !("execution" in details)) return;
+	const execution = validatedExecution(details, exitCode);
+	if (!execution) return "执行记录不一致，无法确认检查结果。";
+	if (exitCode !== 0 && execution.status === "failed") return;
+	if (exitCode === 0 && execution.status === "completed") return;
+	return "退出码不能确认所有步骤已成功，请核对命令输出。";
 }
 
 export function shortenedOutput(details: unknown): boolean {

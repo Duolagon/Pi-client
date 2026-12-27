@@ -15,7 +15,7 @@ export interface SubagentApprovalSource {
 	rootConversationId: string;
 }
 
-const approvalTitle = /^允许执行\s+([^\s？?（]+)(（远端写入，仅本次）)?[？?]?$/;
+const approvalTitle = /^允许执行\s+([^\s？?（]+)(（(?:远端写入|沙箱外)，仅本次）)?[？?]?$/;
 
 /** Presentation only. An approval can be pending even while its decision card is hidden. */
 export function pendingApprovalTool(request?: RpcExtensionUIRequest) {
@@ -103,7 +103,7 @@ export function PermissionDialog({
 	);
 	const toolMatch = approvalTitle.exec(title);
 	const inferredTool = toolMatch?.[1];
-	const singleRemoteUse = Boolean(toolMatch?.[2]);
+	const singleUse = Boolean(toolMatch?.[2]);
 
 	const parsedConfirm = useMemo(() => {
 		if (request.method !== "confirm") return null;
@@ -137,7 +137,7 @@ export function PermissionDialog({
 	// Narrow the remembered rule like Claude Code: a command prefix for bash and
 	// a host for WebFetch, never the whole tool when a narrower selector exists.
 	const allowSelector = useMemo((): { label: string; extra: Record<string, unknown> } | null | undefined => {
-		if (!inferredTool || singleRemoteUse) return null;
+		if (!inferredTool || singleUse) return null;
 		const input = parsedConfirm?.input;
 		if (inferredTool === "bash") {
 			const command = typeof input?.command === "string" ? input.command.trim() : "";
@@ -162,7 +162,7 @@ export function PermissionDialog({
 			}
 		}
 		return { label: inferredTool, extra: {} };
-	}, [inferredTool, parsedConfirm, singleRemoteUse]);
+	}, [inferredTool, parsedConfirm, singleUse]);
 
 	const alwaysAllow = async () => {
 		if (!inferredTool || !allowSelector) return;
@@ -202,7 +202,7 @@ export function PermissionDialog({
 		? `子 Agent ‹${subagentSource.name || subagentSource.description}› (${subagentSource.subagentType || "general-purpose"})`
 		: undefined;
 	const queueTag = queuePosition && queuePosition.total > 1 ? ` [${queuePosition.index + 1}/${queuePosition.total}]` : "";
-	const actionTitle = singleRemoteUse ? title : inferredTool === "write" ? "允许写入文件？" : inferredTool === "edit" ? "允许编辑文件？"
+	const actionTitle = singleUse ? title : inferredTool === "write" ? "允许写入文件？" : inferredTool === "edit" ? "允许编辑文件？"
 		: inferredTool === "bash" ? "允许运行命令？" : title;
 	const modalTitle = subagentLabel ? `${subagentLabel} 请求：${actionTitle}${queueTag}` : `${actionTitle}${queueTag}`;
 	const ruleScope = subagentSource ? "当前主会话的所有子 Agent（不含主会话）"
@@ -290,7 +290,7 @@ export function PermissionDialog({
 								onClick={() => void answer({ type: "extension_ui_response", id: request.id, confirmed: true })}
 								className="primary-button"
 							>
-								{singleRemoteUse ? "仅本次执行" : "仅本次允许"}
+								{singleUse ? "仅本次执行" : "仅本次允许"}
 							</button>
 						</div>
 						{showRule && allowSelector && (

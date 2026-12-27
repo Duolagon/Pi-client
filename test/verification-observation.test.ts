@@ -202,3 +202,25 @@ test("Grail keeps a complete direct summary after long output but rejects the sa
 		assert.equal(objective.status, script.includes("|") ? "unavailable" : "pass");
 	}
 });
+
+test("raw zero and passing-looking output cannot override contradictory execution evidence", () => {
+	for (const execution of [
+		{ status: "failed", exitCode: 0 },
+		{ status: "uncertain", exitCode: 0 },
+		{ status: "completed", exitCode: 1 },
+		{ status: "unknown", exitCode: 0 },
+		{ status: "completed", exitCode: 0, reason: {} },
+		{ status: "completed", exitCode: 0, processDenied: true },
+		null,
+	]) {
+		const { run } = observe("node --test", "ℹ tests 1\nℹ pass 1\nℹ fail 0", { execution });
+		assert.equal(run.exitCode, 0);
+		assert.ok(run.uncertainty, JSON.stringify(execution));
+		assert.equal(run.tests, undefined);
+	}
+	for (const receipt of [{}, { execution: { status: "completed", exitCode: 0 } }]) {
+		const { run } = observe("node --test", "ℹ tests 1\nℹ pass 1\nℹ fail 0", receipt);
+		assert.equal(run.tests?.passed, 1);
+		assert.equal(run.uncertainty, undefined);
+	}
+});

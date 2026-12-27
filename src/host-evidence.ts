@@ -8,7 +8,7 @@ import { passClaimSentences, nonAssertiveCheck, reportSentences, type PassAssert
 export { passClaimKind, passClaimSentences, nonAssertiveCheck } from "./check-assertions.ts";
 import { isVerifyCommand, packageObservation, shellMayWrite } from "./verification-command.ts";
 export { shellMayWrite };
-import { checkUncertainty, parseTestSummary, shortenedOutput, underlyingCheck } from "./verification-observation.ts";
+import { checkUncertainty, executionConflict, parseTestSummary, shortenedOutput, underlyingCheck } from "./verification-observation.ts";
 
 export type CheckKind = "test" | "check" | "lint";
 type Outcome = "passed" | "failed" | "skipped" | "todo" | "cancelled";
@@ -160,7 +160,7 @@ export function collectHostEvidence(messages: readonly EvidenceMessage[]): HostE
 		if (kind && !background && Number.isInteger(details?.exitCode)) {
 			const tests = kind === "test" ? testSummary(output) : undefined;
 			const exitCode = details!.exitCode as number;
-			const uncertainty = checkUncertainty({ command, output, exitCode, tests, truncated });
+			const uncertainty = executionConflict(details, exitCode) ?? checkUncertainty({ command, output, exitCode, tests, truncated });
 			runs.push({ id, command, kind, exitCode, scope: runScope(runner, output), finishedAt: message.timestamp, batch: at,
 				...(uncertainty ? { uncertainty } : tests ? { tests } : {}) });
 		}
