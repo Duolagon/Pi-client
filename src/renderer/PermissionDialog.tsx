@@ -50,12 +50,14 @@ export function PermissionDialog({
 	const [questionAnswers, setQuestionAnswers] = useState<Record<string, string[]>>({});
 	const [questionCustom, setQuestionCustom] = useState<Record<string, string>>({});
 	const [showRule, setShowRule] = useState(false);
+	const [showDetails, setShowDetails] = useState(false);
 	const [pending, setPending] = useState(false);
 	useEffect(() => {
 		setValue(request.method === "editor" ? (request.prefill ?? "") : "");
 		setQuestionAnswers({});
 		setQuestionCustom({});
 		setShowRule(false);
+		setShowDetails(false);
 		setPending(false);
 	}, [request.id]);
 	const answer = async (response: Response) => {
@@ -106,7 +108,8 @@ export function PermissionDialog({
 	const parsedConfirm = useMemo(() => {
 		if (request.method !== "confirm") return null;
 		const msg = request.message ?? "";
-		const splitAt = msg.indexOf("\n\n");
+		// A hook may supply a multi-paragraph reason. The tool input is the final JSON block.
+		const splitAt = msg.lastIndexOf("\n\n");
 		if (splitAt === -1) return null;
 		const reason = msg.slice(0, splitAt);
 		try {
@@ -210,10 +213,11 @@ export function PermissionDialog({
 	const detailReason = inline && reason === "此工具操作需要确认。" ? "" : reason;
 	const confirmedPath = parsedConfirm?.input.path;
 	const filePath = typeof confirmedPath === "string" ? confirmedPath : undefined;
+	const childDecision = inline && subagentSource && request.method === "confirm";
 	const fileReason = parsedConfirm && <p className="cc-perm-reason">
 		{detailReason && <span>{detailReason}{!inline && " · "}</span>}
 		{inline && subagentSource && filePath
-			? <code title={filePath}><bdi dir="ltr">{filePath}</bdi></code>
+			? <code title={filePath} tabIndex={0}><bdi dir="ltr">{filePath}</bdi></code>
 			: <code>{String(parsedConfirm.input.path ?? "")}</code>}
 	</p>;
 	const controls = (
@@ -454,9 +458,30 @@ export function PermissionDialog({
 					<span className="cc-inline-approval-icon" aria-hidden="true">
 						<HeaderIcon size={15} />
 					</span>
-					<h3>{modalTitle}</h3>
+					<h3>{childDecision ? actionTitle + queueTag : modalTitle}</h3>
+					{childDecision && (
+						<>
+							<span className="cc-approval-source" title={subagentLabel}>{subagentLabel}</span>
+							<button type="button" className="cc-mini-btn" aria-haspopup="dialog" onClick={() => setShowDetails(true)}>
+								审批详情
+							</button>
+						</>
+					)}
 				</div>
 				{controls}
+				{childDecision && showDetails && (
+					<Modal title="审批详情" close={() => setShowDetails(false)}>
+						<dl className="cc-approval-details" tabIndex={0} data-autofocus>
+							<dt>操作</dt><dd>{actionTitle}{queueTag}</dd>
+							<dt>子任务</dt><dd>{subagentLabel}</dd>
+							{subagentSource.name && subagentSource.description !== subagentSource.name && (
+								<dd>{subagentSource.description}</dd>
+							)}
+							{filePath && <><dt>目标文件</dt><dd><code>{filePath}</code></dd></>}
+							{reason && <><dt>确认原因</dt><dd>{reason}</dd></>}
+						</dl>
+					</Modal>
+				)}
 			</section>
 		);
 	}

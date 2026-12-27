@@ -49,6 +49,36 @@
 .cc-approval-rule p {
 	margin: 6px 0;
 }
+.cc-inline-approval-head .cc-approval-source {
+	min-width: 0;
+	flex: 1;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	color: var(--cl-3);
+	font-size: var(--fs-sm);
+}
+.cc-inline-approval-head .cc-mini-btn {
+	flex: none;
+}
+.cc-approval-details {
+	margin: 0;
+	padding: 16px 20px;
+	line-height: 1.55;
+	overflow: auto;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+.cc-approval-details dt {
+	color: var(--cl-3);
+	font-size: var(--fs-sm);
+}
+.cc-approval-details dt:not(:first-child) {
+	margin-top: 12px;
+}
+.cc-approval-details dd {
+	margin: 3px 0 0;
+}
 .cc-inline-approval > h3 {
 	margin: 0 0 8px;
 	font-size: 14px;
@@ -382,6 +412,13 @@
 	flex: none;
 	max-height: 40px;
 	overflow: auto;
+}
+/* The details dialog exposes the full reason independently of preview height. */
+.cc-subagent-view .cc-perm-reason:has(code) > span {
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 /* Start the scrollport at the filename. The inner bdi keeps path order. */
 .cc-subagent-view .cc-perm-reason code {
