@@ -835,7 +835,7 @@ export function WorkspacePanel({
 					{turnReview && !checkpointId && <p className="subtle-note workspace-review-hint">当前轮次没有可关联的检查点。可查看整个工作区的未提交改动。</p>}
 					{turnReview && checkpointId && !activeCheckpoint && !listError && <p className="subtle-note workspace-review-hint" role="status">正在读取本轮检查点…</p>}
 					{turnReview && !!activeCheckpoint?.excludedFiles && <p className="subtle-note workspace-review-hint">
-						{activeCheckpoint.excludedFiles} 个文件超出快照容量，无法在本轮对比。
+						{activeCheckpoint.excludedFiles} 个路径未纳入快照，无法在本轮对比或恢复。
 					</p>}
 					{!turnReview && (
 						<p className="subtle-note workspace-review-hint">

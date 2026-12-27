@@ -29,6 +29,7 @@ export interface GitCheckpoint {
 	beforeHead?: string;
 	afterHead?: string;
 	changes: GitSnapshotChange[];
+	/** Opaque paths (including nested repositories) and files over the byte budget. */
 	excludedFiles?: number;
 	restoredPaths: string[];
 }

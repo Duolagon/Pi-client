@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, type BigIntStats } from "node:fs";
 import {
 	chmod,
 	lstat,
@@ -34,6 +34,8 @@ const exec = promisify(execFile);
 export const MAX_CHECKPOINT_FILE_BYTES = 64 * 1024 * 1024;
 const maxSnapshotBytes = 512 * 1024 * 1024;
 const maxEntries = 50000;
+/** Scan-local proof of a negative .git lookup, never reused by transfer/restore. */
+type PlainDirectories = Map<string, BigIntStats>;
 /** Rolling history per project, in addition to retained external task endpoints; older ones are pruned at seal time. */
 const maxManifestsPerProject = 30;
 /** A blob must be unreferenced and at least this old before garbage collection. */
@@ -94,6 +96,7 @@ export class GitSnapshots {
 
 	/** Capture all tracked and nonignored untracked paths before a task starts. */
 	async begin(project: string, conversationId: string, label = "任务前快照", discardPath?: string, taskTurn?: number): Promise<GitCheckpoint> {
+		if (discardPath !== undefined) checkPath(discardPath);
 		const root = await this.projectRoot(project);
 		return this.serialize(root, async () => {
 			const createdAt = Date.now();
@@ -101,7 +104,7 @@ export class GitSnapshots {
 			const before = discardPath === undefined
 				? await this.capture(root)
 				: await this.capturePaths(root, new Set([discardPath, ...parents(discardPath)]));
-			if (discardPath !== undefined && ["excluded", "directory"].includes(before[discardPath].kind))
+			if (discardPath !== undefined && (!before[discardPath] || ["excluded", "directory"].includes(before[discardPath].kind)))
 				throw new Error("无法为这个文件保存撤销检查点。请先备份修改。");
 			const checkpoint: GitCheckpoint = {
 				id: randomUUID(),
@@ -314,13 +317,14 @@ export class GitSnapshots {
 			const manifest = await this.load(root, id, conversationId);
 			const paths = await this.snapshotPaths(root, Object.keys(manifest.before), signal);
 			const excluded = excludedPaths(manifest.before);
+			const plainDirectories: PlainDirectories = new Map();
 			for (const path of paths) {
 				signal?.throwIfAborted();
 				const previous = manifest.before[path] ?? missing;
 				if (previous.kind === "excluded" || parents(path).some((parent) => excluded.has(parent))) continue;
-				const current = await this.inspect(root, path, false, MAX_CHECKPOINT_FILE_BYTES, signal);
-				// Exclusion here means a previously missing or captured file now exceeds
-				// the per-file limit. The review can explain why it cannot judge this edit.
+				if (path.includes("\\")) return true;
+				const current = await this.inspect(root, path, false, MAX_CHECKPOINT_FILE_BYTES, signal, plainDirectories);
+				// A newly excluded path means the review cannot judge the entire edit.
 				if (current.kind === "excluded") return true;
 				if (hasFileSide(previous.kind, current.kind) && !equal(previous, current)) return true;
 			}
@@ -382,7 +386,7 @@ export class GitSnapshots {
 					await mkdir(join(siblings.dataDir, "blobs"), { recursive: true, mode: 0o700 });
 					const entries = await siblings.capturePaths(repository, sourcePaths, signal);
 					if (Object.values(entries).some((entry) => entry.kind === "excluded"))
-						return { reason: "有依赖的工作区文件超出快照容量，无法完整执行客观检查。" };
+						return { reason: "部分工作区路径未纳入快照，无法完整执行客观检查。" };
 					await siblings.materializeEntries(repository, target, entries, signal);
 					frozen = entries;
 				} finally {
@@ -418,7 +422,7 @@ export class GitSnapshots {
 		return this.serialize(root, async () => {
 			const { after, checkpoint } = await this.load(root, id, conversationId);
 			if (!after) throw new Error("该回复没有已封存的代码快照。");
-			if (checkpoint.excludedFiles) throw new Error("代码快照有文件超出容量，无法完整核验。");
+			if (checkpoint.excludedFiles) throw new Error("部分路径未纳入代码快照，无法完整核验。");
 			await this.materializeEntries(root, target, after, signal);
 			return sourceFingerprint(after);
 		});
@@ -428,6 +432,7 @@ export class GitSnapshots {
 		if (inside(root, resolve(target))) throw new Error("快照副本必须位于项目目录之外。");
 		for (const [path, entry] of Object.entries(entries).sort(([a], [b]) => a.localeCompare(b))) {
 			signal?.throwIfAborted();
+			if (entry.kind === "excluded") continue;
 			const destination = join(target, path);
 			if (entry.kind === "directory") await mkdir(destination, { recursive: true, mode: 0o700 });
 			else if (entry.kind === "file") {
@@ -687,9 +692,12 @@ export class GitSnapshots {
 			signal,
 		});
 		const paths = new Set(include);
-		for (const path of stdout.split("\0")) {
-			if (!path || path.split("/").some((part) => part.toLowerCase() === ".git")) continue;
-			checkPath(path);
+		for (const record of stdout.split("\0")) {
+			if (!record || record.split("/").some((part) => part.toLowerCase() === ".git")) continue;
+			// ls-files reports an untracked worktree or embedded repository as "dir/".
+			// Strip only this Git record marker, never normalize paths submitted for restore.
+			const path = record.endsWith("/") ? record.slice(0, -1) : record;
+			checkInventoryName(path);
 			paths.add(path);
 			for (const parent of parents(path)) paths.add(parent);
 		}
@@ -700,21 +708,39 @@ export class GitSnapshots {
 	private async capturePaths(project: string, paths: Set<string>, signal?: AbortSignal, persist = true): Promise<Record<string, Entry>> {
 		if (paths.size > maxEntries) throw new Error("快照路径超过 50000 项，请先配置 Git 忽略规则。");
 		const result: Record<string, Entry> = Object.create(null);
+		const plainDirectories: PlainDirectories = new Map();
 		let size = 0;
 		for (const path of [...paths].sort()) {
 			signal?.throwIfAborted();
-			const entry = await this.inspect(project, path, persist, maxSnapshotBytes - size, signal);
+			// A previously recorded child (or an index entry) can still be listed inside
+			// a newly created repository. Its contents belong to the other checkout.
+			if (parents(path).some(parent => result[parent]?.kind === "excluded")) continue;
+			const entry = path.includes("\\") ? excluded
+				: await this.inspect(project, path, persist, maxSnapshotBytes - size, signal, plainDirectories);
 			if (entry.kind === "file" || entry.kind === "symlink") size += entry.size;
 			result[path] = entry;
 		}
 		return result;
 	}
 
-	private async inspect(project: string, path: string, persist = false, remainingBytes = MAX_CHECKPOINT_FILE_BYTES, signal?: AbortSignal): Promise<Entry> {
+	private async inspect(
+		project: string, path: string, persist = false, remainingBytes = MAX_CHECKPOINT_FILE_BYTES,
+		signal?: AbortSignal, plainDirectories?: PlainDirectories,
+	): Promise<Entry> {
 		checkPath(path);
 		for (const parent of parents(path)) {
 			try {
-				if (!(await lstat(join(project, parent))).isDirectory()) return missing;
+				const folder = join(project, parent);
+				// Check each ancestor again even on cache hits: a sibling may have
+				// replaced the directory with a symlink or initialized a repository.
+				const stat = await lstat(folder, { bigint: true });
+				if (!stat.isDirectory()) return missing;
+				const seen = plainDirectories?.get(folder);
+				if (seen && seen.dev === stat.dev && seen.ino === stat.ino &&
+					seen.ctimeNs === stat.ctimeNs && seen.mtimeNs === stat.mtimeNs &&
+					seen.size === stat.size && seen.nlink === stat.nlink) continue;
+				if (await hasGitMetadata(folder)) return excluded;
+				plainDirectories?.set(folder, stat);
 			} catch (error) {
 				if (code(error) === "ENOENT" || code(error) === "ENOTDIR") return missing;
 				throw error;
@@ -729,7 +755,7 @@ export class GitSnapshots {
 			throw error;
 		}
 		const mode = info.mode & 0o777;
-		if (info.isDirectory()) return { kind: "directory", mode };
+		if (info.isDirectory()) return await hasGitMetadata(target) ? excluded : { kind: "directory", mode };
 		let bytes: Buffer;
 		let kind: "file" | "symlink";
 		if (info.isSymbolicLink()) {
@@ -773,8 +799,12 @@ export class GitSnapshots {
 		const result: string[] = [];
 		for (const entry of await readdir(join(project, path), { withFileTypes: true })) {
 			const child = `${path}/${entry.name}`;
-			checkPath(child);
 			result.push(child);
+			// A new, non-restorable child causes preflight to reject removing its
+			// parent. Never enumerate a nested checkout or an unsupported name.
+			if (entry.name.includes("\\") || entry.name.toLowerCase() === ".git" ||
+				(entry.isDirectory() && await hasGitMetadata(join(project, child)))) return result;
+			checkPath(child);
 			if (entry.isDirectory()) result.push(...(await this.descendants(project, child)));
 			if (result.length > maxEntries) throw new Error("目录包含过多路径，无法安全恢复。");
 		}
@@ -786,6 +816,7 @@ export class GitSnapshots {
 			try {
 				const info = await lstat(join(project, parent));
 				if (!info.isDirectory()) throw new Error(`父路径不是安全目录：${parent}`);
+				if (await hasGitMetadata(join(project, parent))) throw new Error(`无法恢复嵌套仓库中的文件：${parent}`);
 			} catch (error) {
 				if (code(error) !== "ENOENT" || !baseline) throw error;
 				const entry = baseline[parent];
@@ -974,10 +1005,14 @@ function excludedPaths(...states: Record<string, Entry>[]): Set<string> {
 }
 
 function changes(before: Record<string, Entry>, after: Record<string, Entry>, excluded: Set<string>): GitSnapshotChange[] {
+	// Removing a newly added parent would also remove an excluded subtree.
+	// Keep that directory in place while allowing its ordinary siblings to restore.
+	const protectedParents = new Set([...excluded].flatMap(parents));
 	return [...new Set([...Object.keys(before), ...Object.keys(after)])].sort().flatMap((path) => {
 		const previous = before[path] ?? missing;
 		const next = after[path] ?? missing;
-		if (previous.kind === "excluded" || next.kind === "excluded" || parents(path).some((parent) => excluded.has(parent))) return [];
+		if (previous.kind === "excluded" || next.kind === "excluded" || protectedParents.has(path) ||
+			parents(path).some((parent) => excluded.has(parent))) return [];
 		if (equal(previous, next)) return [];
 		return [
 			{
@@ -1009,6 +1044,23 @@ function equal(a: Entry, b: Entry): boolean {
 	if (a.kind === "directory" || b.kind === "directory") return true;
 	return a.hash === b.hash && a.size === b.size;
 }
+/** A linked worktree uses a file, a normal checkout a directory. Never follow a metadata link. */
+async function hasGitMetadata(directory: string): Promise<boolean> {
+	try {
+		await lstat(join(directory, ".git"));
+		return true;
+	} catch (error) {
+		if (code(error) === "ENOENT") return false;
+		throw error;
+	}
+}
+
+/** POSIX permits literal backslashes. Preserve such names only as inert exclusion
+ * records so they can never become filesystem, diff, or restore targets. */
+function checkInventoryName(path: string): void {
+	checkPath(path.replaceAll("\\", "_"));
+}
+
 function checkPath(path: string): void {
 	if (
 		!path ||
@@ -1064,7 +1116,8 @@ function validateManifest(input: unknown, project: string, id: string): Manifest
 			throw new Error("快照内容无效。");
 		const entries: Record<string, Entry> = Object.create(null);
 		for (const [path, entry] of Object.entries(map)) {
-			checkPath(path);
+			if (entry?.kind === "excluded") checkInventoryName(path);
+			else checkPath(path);
 			if (!entry || typeof entry !== "object" || !["missing", "file", "symlink", "directory", "excluded"].includes(entry.kind))
 				throw new Error("快照文件元数据无效。");
 			if (entry.kind !== "missing" && entry.kind !== "excluded" && (!Number.isInteger(entry.mode) || entry.mode < 0 || entry.mode > 0o777))

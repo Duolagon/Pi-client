@@ -185,11 +185,11 @@ export function CheckpointsDialog({
 									<strong>{activeCp.label || "检查点"}</strong>
 									<span className="cc-rewind-sub"> · {activeCp.changes.length} 个文件</span>
 									{Boolean(activeCp.excludedFiles) && (
-										<p className="subtle-note">有 {activeCp.excludedFiles} 个文件超出快照容量，无法通过此检查点恢复。</p>
+										<p className="subtle-note">有 {activeCp.excludedFiles} 个路径未纳入快照。恢复时会保留嵌套仓库、特殊路径和超出容量的文件。</p>
 									)}
 								</div>
 								<button type="button" className="secondary-button" disabled={!canRestore} onClick={() => requestRestore()}>
-									<RotateCcw size={13} /> 全部恢复到此检查点
+									<RotateCcw size={13} /> {activeCp.excludedFiles ? "恢复已记录的改动" : "全部恢复到此检查点"}
 								</button>
 							</div>
 						)}
