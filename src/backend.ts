@@ -216,7 +216,7 @@ import { createKaggleRemoteJobQuery } from "./kaggle-remote-jobs.ts";
 import { validateJsonSchema } from "./workflow-schema.ts";
 import type { WorkflowApprovalDecision, WorkflowEvent, WorkflowRecord, WorkflowRunInput } from "./workflow-types.ts";
 import { buildContextReport, deleteProjectMemoryRule, writeProjectMemoryFile, type ContextBreakdown, type ContextMemorySource } from "./context-inspector.ts";
-import { buildSeatbeltProfile, probeSeatbeltSupport, resolveGitWorktreeWritablePaths, sandboxTempDirs } from "./sandbox.ts";
+import { buildSeatbeltProfile, isProtectedFileToolPath, probeSeatbeltSupport, resolveGitWorktreeWritablePaths, sandboxTempDirs } from "./sandbox.ts";
 import { scrubAgentEnv } from "./env-secrets.ts";
 import { readClaudeProjectPermissionsDetailed, writeClaudeProjectPermissions } from "./claude-settings-sync.ts";
 import { createForkedSessionSnapshot, findSessionFileById } from "./session-fork.ts";
@@ -228,7 +228,7 @@ import { CodexAdapter } from "./external-codex.ts";
 import { ClaudeAdapter } from "./external-claude.ts";
 import { AcpAdapter, acpProfileFor, KimiAdapter } from "./external-kimi.ts";
 import { AntigravityAdapter } from "./external-antigravity.ts";
-import type { ExternalAdapter, ExternalApprovalResponse, ExternalCandidate, ExternalComparison, ExternalEvent, ExternalExecutorInput, ExternalProvider, ExternalTask, ExternalTaskSendInput, ExternalTaskStartInput } from "./external-types.ts";
+import type { ExternalAdapter, ExternalApprovalResponse, ExternalCandidate, ExternalChangeSummary, ExternalComparison, ExternalEvent, ExternalTaskResult, ExternalExecutorInput, ExternalProvider, ExternalTask, ExternalTaskSendInput, ExternalTaskStartInput } from "./external-types.ts";
 import { externalModelOptions } from "./external-model-options.ts";
 import type { DeliverCustomType, DesktopToolInvocation, KaggleComputerUseAction, NotificationDelivery, NotificationDisposition, NotificationUsage, ToolHostContext } from "./tool-control-types.ts";
 import { formatTaskNotification, notificationStatus, TASK_NOTIFICATION_TYPE, type TaskNotificationDetails } from "./delegation-format.ts";
@@ -978,10 +978,11 @@ export class DesktopService {
 					// The checkpoint covers untracked files too, so new files appear in the summary.
 					// A summary failure must not turn a finished task into a failed one.
 				return this.git.diff(task.workingDirectory, checkpoint.id, undefined, task.id, MAX_SUMMARY_FILES)
-					.then(summarizeCheckpoint).catch(() => undefined);
+					.then(diff => this.modelChanges(task.parentConversationId, task.workingDirectory, summarizeCheckpoint(diff))).catch(() => undefined);
 				};
 			},
-			cumulativeDiff: async (task, id) => summarizeCheckpoint(await this.git.diffTaskChanges(task.workingDirectory, id, task.id, undefined, MAX_SUMMARY_FILES)),
+			cumulativeDiff: async (task, id) => this.modelChanges(task.parentConversationId, task.workingDirectory,
+				summarizeCheckpoint(await this.git.diffTaskChanges(task.workingDirectory, id, task.id, undefined, MAX_SUMMARY_FILES))),
 			reviewer: owner => this.multiSettingsFor(owner)?.reviewer,
 			executorModel: (executor, owner) => this.multiSettingsFor(owner)?.executors?.[executor],
 			usesMultiSettings: (owner) => this.effectiveTier(owner) === "multi",
@@ -3775,7 +3776,7 @@ export class DesktopService {
 			const task = await this.reviewExternal({ taskId: input.review_of, executor: input.executor as ExternalProvider | undefined,
 				model: input.model as string | undefined, effort: input.effort as string | undefined },
 				context.conversationId, context.toolCallId, background);
-			return this.external.awaitModelResult(task.id, context.conversationId, background, context.signal);
+			return this.modelReceipt(this.external.awaitModelResult(task.id, context.conversationId, background, context.signal));
 		}
 		if (request.tool === "Agent" && this.effectiveTier(context.conversationId) === "multi") {
 			const settings = this.multiSettingsFor(context.conversationId);
@@ -3820,7 +3821,7 @@ export class DesktopService {
 				worktree_id: input.worktree_id as string | undefined, run_in_background: background,
 				output_schema: input.output_schema as ExternalTaskStartInput["output_schema"] }, context.conversationId, context.toolCallId);
 			goal?.bind(task.id, task.turn);
-			const result = await this.external.awaitModelResult(task.id, context.conversationId, background, context.signal);
+			const result = await this.modelReceipt(this.external.awaitModelResult(task.id, context.conversationId, background, context.signal));
 			return warnings.length ? { ...result, warnings } : result;
 		}
 		if (request.tool === "SendMessage" || request.tool === "AgentSend") {
@@ -3834,7 +3835,7 @@ export class DesktopService {
 				const goal = this.delegatingGoal(context.conversationId);
 				const sent = await this.external.send({ taskId: to, message: input.message as string, runInBackground: background }, context.conversationId);
 				if (sent.sendDisposition !== "steered") goal?.bind(to, sent.turn + (sent.sendDisposition === "queued" ? 1 : 0));
-				const result = await this.external.awaitModelResult(to, context.conversationId, background || Boolean(sent.sendDisposition), context.signal);
+				const result = await this.modelReceipt(this.external.awaitModelResult(to, context.conversationId, background || Boolean(sent.sendDisposition), context.signal));
 				return sent.sendDisposition ? { ...result, delivery: sent.sendDisposition } : result;
 			}
 			if (
@@ -3918,7 +3919,7 @@ export class DesktopService {
 			};
 		}
 		if (request.tool === "TaskOutput" && this.external.has(input.task_id as string))
-			return this.external.result(input.task_id as string, { block: input.block as boolean | undefined, timeout: input.timeout as number | undefined }, context.conversationId, context.signal);
+			return this.modelReceipt(this.external.result(input.task_id as string, { block: input.block as boolean | undefined, timeout: input.timeout as number | undefined }, context.conversationId, context.signal));
 		if (request.tool === "TaskStop") {
 			const targetId = input.task_id as string;
 			if (this.workflows.get(targetId)) {
@@ -3931,7 +3932,7 @@ export class DesktopService {
 			}
 			if (this.external.has(targetId)) {
 				await this.external.cancel(targetId, context.conversationId, "model_stop");
-				return this.external.result(targetId, {}, context.conversationId);
+				return this.modelReceipt(this.external.result(targetId, {}, context.conversationId));
 			}
 			return this.delegation.handle(context, request.tool, input);
 		}
@@ -4338,6 +4339,52 @@ export class DesktopService {
 	respondExternal(id: string, requestId: string, response: ExternalApprovalResponse) { return this.external.respond(id, requestId, response); }
 	replayExternal(id: string, afterSequence?: number) { return this.external.replay(id, afterSequence); }
 
+	// Historical model receipts can be delivered after the original engine has
+	// settled. File protection must not depend on loading unrelated tool rules.
+	private localSandbox(id: string): boolean {
+		return Boolean(this.store.settings.sandbox || this.store.taskPolicies?.[id]?.sandbox ||
+			this.runtimes.get(id)?.sandboxProfileFile);
+	}
+
+	private sandboxForReceipt(owner: string): boolean {
+		const visited = new Set<string>();
+		let id: string | undefined = owner;
+		while (id) {
+			if (visited.has(id) || this.localSandbox(id)) return true;
+			visited.add(id);
+			id = this.store.tasks.find(task => task.conversationId === id)?.parentConversationId;
+		}
+		return false;
+	}
+
+	// Check snapshot-relative names, even for deleted files and historical
+	// checkpoints. The worktree may have changed since the diff was captured.
+	private protectedDiff(owner: string, project: string, files: readonly { path: string }[]): boolean {
+		if (!this.sandboxForReceipt(owner)) return false;
+		const home = this.options.env?.HOME ?? homedir();
+		return files.some(file => isProtectedFileToolPath(resolve(project, file.path), home));
+	}
+
+	// A stored patch is one opaque string, including all files. Do not try to
+	// split it by headers or mutate the local checkpoint used for inspection.
+	private modelChanges(owner: string, project: string, summary: ExternalChangeSummary): ExternalChangeSummary {
+		if (!this.protectedDiff(owner, project, summary.files)) return summary;
+		const { patch: _patch, fingerprint: _fingerprint, ...stats } = summary;
+		return stats;
+	}
+
+	// Apply current policy again on delivery: existing tasks may have finished
+	// before the sandbox was enabled, including queued, cumulative results.
+	private async modelReceipt(pending: Promise<ExternalTaskResult>): Promise<ExternalTaskResult> {
+		const result = await pending;
+		const { parent_conversation_id: owner, working_directory: project } = result;
+		return {
+			...result,
+			...(result.changes && { changes: this.modelChanges(owner, project, result.changes) }),
+			...(result.cumulative_changes && { cumulative_changes: this.modelChanges(owner, project, result.cumulative_changes) }),
+		};
+	}
+
 	async reviewExternal(input: { taskId: string; executor?: ExternalProvider; model?: string; effort?: string }, owner?: string, toolCallId?: string, background = false): Promise<ExternalTask> {
 		await this.operation;
 		const task = this.external.snapshot(input.taskId);
@@ -4361,6 +4408,8 @@ export class DesktopService {
 			: executors.find(item => item.id !== task.executor && item.id !== "pi-model") ?? executors.find(item => item.id === task.executor && item.id !== "pi-model");
 		if (!executor) throw new Error("没有可用的独立只读执行器，请启用支持只读模式的执行器。");
 		const diff = await this.git.diffTaskChanges(task.workingDirectory, checkpoint, task.id, undefined, MAX_SUMMARY_FILES);
+		if (this.protectedDiff(task.parentConversationId, task.workingDirectory, diff.files))
+			throw new Error("改动含沙箱保护的敏感凭据文件，未发送差异进行独立审查。");
 		let patch = "";
 		for (const file of diff.files) {
 			if (file.binary || file.truncated || Buffer.byteLength(patch) + Buffer.byteLength(file.diff) > 256 * 1024)
@@ -6486,9 +6535,11 @@ export class DesktopService {
 			selected: workspace, objective: trusted ? objectiveRoot : undefined,
 		}, signal);
 		signal.throwIfAborted();
+		if (this.protectedDiff(conversation.id, conversation.project, diff.files))
+			return unjudgeable("改动含沙箱保护的敏感凭据文件，未发送差异进行鉴定。");
 		if (diff.evidence) evidence = { source: diff.evidence };
 		files = diff.files.map((file) => ({ path: file.path, status: file.status }));
-		if (diff.excludedFiles) return unjudgeable("有文件超出 Git 快照容量，无法完整鉴定改动。");
+		if (diff.excludedFiles) return unjudgeable("部分路径未纳入 Git 快照，无法完整鉴定改动。");
 		if (!diff.files.length) return unjudgeable("这个愿望没有代码改动。");
 		const truncatedFile = diff.files.find((file) => file.truncated);
 		if (truncatedFile) return unjudgeable(`文件差异超出单文件鉴定容量，无法完整鉴定：${truncatedFile.path}。`);
@@ -7012,6 +7063,13 @@ export class DesktopService {
 		if (!activeModel?.provider || !activeModel?.id) {
 			return fallback("no_model");
 		}
+		// The unabridged --raw -z --no-renames index includes both sides of
+		// renames, even if the protected path would fall outside the preview.
+		const assertExportable = () => {
+			if (this.protectedDiff(conv.id, cwd, staged.files))
+				throw new Error("暂存区含沙箱保护的敏感凭据文件，未发送差异。请手动填写提交说明或取消暂存相关文件。");
+		};
+		assertExportable();
 		let statText: string;
 		let cachedDiff: string;
 		const diffArgs = [
@@ -7028,6 +7086,7 @@ export class DesktopService {
 			return fallback("large_diff");
 		}
 		await this.assertStagedGitVersion(cwd, staged.version);
+		assertExportable();
 		const prompt = [
 			"你是资深工程师。请严格根据下方 `git diff --cached`（仅已暂存变更），拟定一条精炼准确的中文 Conventional Commit 提交说明（单行，不超过 60 字，使用 feat/fix/refactor/perf/docs/test/chore 前缀）。",
 			"只输出这一行提交说明本身，禁止包含引号、Markdown 代码块或多行解释。",
@@ -7273,7 +7332,7 @@ export class DesktopService {
 			: undefined;
 		const additionalDirs = Array.from(new Set([...(parent?.additionalDirs ?? []), ...(conversation.additionalDirs ?? [])]));
 		const projectPath = this.trustProjectFor(conversation.project);
-		const sandbox = Boolean(this.store.settings.sandbox || inherited?.sandbox || parent?.sandbox || this.runtimes.get(conversationId)?.sandboxProfileFile);
+		const sandbox = this.localSandbox(conversationId) || Boolean(parent?.sandbox);
 		const blockLocalCompute = parent?.blockLocalCompute ||
 			this.store.projects.some((item) => item.path === projectPath && item.blockLocalCompute);
 		return {
@@ -7969,14 +8028,15 @@ export class DesktopService {
 			status: notificationStatus(task),
 			description: task.title,
 			subagentType: task.subagentType,
-			executor: task.executor, requirements, cumulativeChanges, pendingMessages: task.pendingMessages,
+			executor: task.executor, requirements, pendingMessages: task.pendingMessages,
+			cumulativeChanges: cumulativeChanges && this.modelChanges(task.parentConversationId, task.workingDirectory, cumulativeChanges),
 			turn: task.turn,
 			result: task.output,
 			truncated: task.truncated,
 			error: task.error,
 			stopReason,
 			durationMs: task.updatedAt - task.createdAt,
-			...(task.changes ? { changes: task.changes } : {}),
+			...(task.changes ? { changes: this.modelChanges(task.parentConversationId, task.workingDirectory, task.changes) } : {}),
 			...(task.worktreeId ? { worktreePath: task.workingDirectory } : {}),
 			structuredOutput: task.structuredOutput,
 		});

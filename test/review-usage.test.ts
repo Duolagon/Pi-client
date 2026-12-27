@@ -72,7 +72,9 @@ for (const stop of ["cancel", "timeout"] as const) {
 		}, stop === "timeout" ? 0.5 : 30);
 		const published = terminal(service);
 		await service.startGrail("c");
-		await reached.promise;
+		await Promise.race([reached.promise, published.then(event => {
+			throw new Error("Grail stopped before reaching the second step: " + event.type);
+		})]);
 		if (stop === "cancel") assert.equal(await service.cancelGrail("c"), true);
 		const event = await published;
 		assert.equal(event.type, "grail_failed");
@@ -118,7 +120,7 @@ test("Grail evicts report text while preserving costs, legacy entries and new us
 	assert.equal(state.spentUsd, report.totals.cost);
 });
 
-test("cancelling while publishing saves only the charge, then a new judgement settles independently", async t => {
+test("cancelling while publishing saves only the charge, then a new judgement settles independently", { timeout: 10000 }, async t => {
 	const dir = await tempDir(t);
 	const service = host(dir, async budget => {
 		addReviewUsage(budget, usage, 0.001);
@@ -135,8 +137,11 @@ test("cancelling while publishing saves only the charge, then a new judgement se
 		}
 		await atomic(path, data, publish);
 	};
+	const premature = terminal(service);
 	await service.startGrail("c");
-	await entered.promise;
+	await Promise.race([entered.promise, premature.then(event => {
+		throw new Error("Grail stopped before atomic publish: " + event.type);
+	})]);
 	const cancelled = service.cancelGrail("c");
 	release.resolve();
 	assert.equal(await cancelled, true);
@@ -207,4 +212,24 @@ test("concurrent Werewolf settlements survive report rotation and a free skipped
 	assert.equal(report.totals.messages, 32);
 	assert.equal(report.totals.tokens, 512);
 	assert.ok(Math.abs(report.reviewCosts!.werewolf - 0.033) < 1e-10);
+});
+
+test("review boundaries honor inherited and still-active sandbox profiles without loading a tool registry", async t => {
+	const dir = await tempDir(t);
+	const service = host(dir) as unknown as {
+		store: { tasks: { conversationId: string; parentConversationId: string }[]; taskPolicies: Record<string, { sandbox: boolean }> };
+		runtimes: Map<string, { sandboxProfileFile: string }>;
+		protectedDiff(owner: string, project: string, files: { path: string }[]): boolean;
+	};
+	const protectedFile = () => service.protectedDiff("child", dir, [{ path: "lib/.env.production" }]);
+	service.store.tasks.push({ conversationId: "child", parentConversationId: "c" });
+	assert.equal(protectedFile(), false);
+	service.store.taskPolicies = { c: { sandbox: true } };
+	assert.equal(protectedFile(), true);
+	service.store.taskPolicies = {};
+	service.runtimes.set("c", { sandboxProfileFile: "temporary-profile" });
+	assert.equal(protectedFile(), true);
+	assert.equal(service.protectedDiff("child", dir, [{ path: ".env.example" }]), false);
+	service.runtimes.clear();
+	assert.equal(protectedFile(), false);
 });

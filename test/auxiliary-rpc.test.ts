@@ -105,7 +105,7 @@ async function setup(t: TestContext, promptTokens = 11, options: {
 	assert.ok(active);
 	await service.setWerewolfEnabled(active.id, false);
 	return {
-		service, requests, id: active.id, checks: () => checks, pending: pending.promise, close, dataDir: fixture.dataDir,
+		service, requests, git, project: fixture.project, id: active.id, checks: () => checks, pending: pending.promise, close, dataDir: fixture.dataDir,
 		async restart() {
 			await close();
 			closing = undefined;
@@ -473,4 +473,28 @@ test("a growing tool loop stops before the next estimated charge and never bills
 	assert.match(result.active?.goal?.stopReason ?? "", /预计/);
 	assert.ok(result.stats!.cost < 0.01);
 	assert.equal(result.active?.goal?.spentUsd, result.stats!.cost);
+});
+
+test("sandbox blocks staged credential drafts before clipping or rename detection", { skip: process.platform !== "darwin", timeout: 30000 }, async t => {
+	const { service, requests, id, git, project } = await setup(t);
+	await service.saveSettings({ permission: "ask", theme: "light", sandbox: true });
+	const blocked = async () => {
+		await assert.rejects(service.draftCommitMessage(id), /敏感凭据/);
+		assert.equal(requests.length, 0);
+	};
+	await writeFile(resolve(project, ".env.local"), "SYNTHETIC_CREDENTIAL\n");
+	await git("add", "-f", "--", ".env.local");
+	await blocked();
+	await git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture");
+	await git("mv", ".env.local", "renamed.txt");
+	await blocked();
+	await git("mv", "renamed.txt", ".env.local");
+	await writeFile(resolve(project, ".env.example"), "template\n".repeat(2500));
+	await writeFile(resolve(project, ".env.production"), "SECOND_SYNTHETIC_CREDENTIAL\n");
+	await git("add", "-f", "--", ".env.example", ".env.production");
+	await blocked();
+	await git("reset", "-q", "HEAD", "--", ".env.production");
+	await service.draftCommitMessage(id);
+	assert.equal(requests.length, 1);
+	assert.doesNotMatch(JSON.stringify(requests), /SYNTHETIC_CREDENTIAL/);
 });

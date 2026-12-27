@@ -56,6 +56,8 @@ function adapters() {
 						assert.equal(options.policy.mode, "read");
 						return { status: "completed", text: "READ_ONLY_OK", sessionId: nativeId };
 					}
+					// Simulate an out-of-band edit between checkpoint capture and settlement.
+					if (prompt === "CREDENTIAL_FIXTURE") await writeFile(join(options.cwd, ".env.local"), "SYNTHETIC_DO_NOT_EXPORT");
 					if (prompt === "BLOCK") return new Promise((resolve) => {
 						stopped = () => resolve({ status: "cancelled", text: "external cancelled", sessionId: nativeId });
 						signal?.addEventListener("abort", stopped, { once: true });
@@ -492,5 +494,38 @@ test("applying a saved profile validates native resources before replacing setti
 		const override = await service.startExternal({ executor: "codex", model: "fixture-large", description: "Override", prompt: "Override" });
 		assert.equal(override.model, "fixture-large");
 		assert.equal(override.effort, undefined);
+	} finally { await service.close(); await data.fixture.cleanup(); }
+});
+
+test("sandbox protects stored and fresh credential patches at review, tool and notification boundaries", { skip: process.platform !== "darwin", timeout: 45000 }, async () => {
+	const data = await setup();
+	const { service, parentId, native } = data;
+	try {
+		await service.saveSettings({ permission: "auto", theme: "light", sandbox: false });
+		const writer = await service.startExternal({ executor: "codex", description: "before sandbox", prompt: "CREDENTIAL_FIXTURE" });
+		const old = await until(() => service.externalSnapshot(writer.id), item => item.status === "completed", "legacy patch");
+		assert.match(old.changes!.patch!, /SYNTHETIC_DO_NOT_EXPORT/);
+		await service.saveSettings({ permission: "auto", theme: "light", sandbox: true });
+		const host = service as unknown as {
+			modelTool(request: unknown, context: unknown): Promise<unknown>;
+			externalOutboxItem(notification: unknown): unknown;
+		};
+		await assert.rejects(service.reviewExternal({ taskId: writer.id, executor: "claude" }), /敏感凭据/);
+		const output = await host.modelTool({ tool: "TaskOutput", input: { task_id: writer.id } }, { conversationId: parentId });
+		const notice = host.externalOutboxItem({ task: old, cumulativeChanges: old.changes });
+		for (const receipt of [output, notice]) {
+			assert.doesNotMatch(JSON.stringify(receipt), /SYNTHETIC_DO_NOT_EXPORT/);
+			assert.match(JSON.stringify(receipt), /external-result.txt/);
+		}
+		assert.ok(!native.prompts.some(row => row.prompt.includes("SYNTHETIC_DO_NOT_EXPORT")));
+		await writeFile(join(old.workingDirectory, ".env.local"), "OTHER_SYNTHETIC_VALUE");
+		await service.sendExternal({ taskId: writer.id, message: "CREDENTIAL_FIXTURE" });
+		const next = await until(() => service.externalSnapshot(writer.id), item => item.turn === 2 && item.status === "completed", "new patch");
+		assert.equal(next.changes?.patch, undefined);
+		const receipt = await host.modelTool({ tool: "TaskOutput", input: { task_id: writer.id } }, { conversationId: parentId });
+		assert.doesNotMatch(JSON.stringify(receipt), /SYNTHETIC_DO_NOT_EXPORT|OTHER_SYNTHETIC_VALUE/);
+		// Explicit local inspection and restore metadata still refer to the original checkpoint.
+		const local = await service.externalDiff(writer.id, next.changes!.checkpointId!);
+		assert.ok(local.files.some(file => file.path === ".env.local"));
 	} finally { await service.close(); await data.fixture.cleanup(); }
 });

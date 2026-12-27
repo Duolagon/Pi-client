@@ -12,6 +12,17 @@ const SENSITIVE_HOME_SUBPATHS = [".ssh", ".aws", ".gnupg", ".kube", ".docker", "
 const SENSITIVE_HOME_LITERALS = [".netrc", ".npmrc", ".pypirc"] as const;
 const ENV_TEMPLATES = new Set([".env.example", ".env.sample", ".env.template"]);
 
+// Seatbelt's regex engine lacks JS lookaheads and case folding. Compile the
+// same exact template names into an exclusion scoped to the dotenv rule,
+// never a global allow that could reopen ~/.ssh or other denied subpaths.
+function dotenvNamePattern(name: string): string {
+	return name.replaceAll(".", "[.]").replace(/[a-z]/g, (letter) => `[${letter}${letter.toUpperCase()}]`);
+}
+
+const protectedDotenv = `(require-all
+    (regex #"/${dotenvNamePattern(".env")}([.][^/]*)?$")
+    (require-not (regex #"/(${[...ENV_TEMPLATES].map(dotenvNamePattern).join("|")})$")))`;
+
 /** Check protected names used by the native file tools, alongside the command sandbox. */
 export function isProtectedFileToolPath(path: string, homeDir: string): boolean {
 	const fileName = basename(path).toLowerCase();
@@ -140,11 +151,11 @@ export function buildSeatbeltProfile(
 	if (homeDir) {
 		for (const rel of SENSITIVE_HOME_SUBPATHS) {
 			const full = join(homeDir, rel);
-			if (!isWithinOrSame(project, full)) deniedReads.push(`(subpath "${escapeSeatbeltString(full)}")`);
+			deniedReads.push(`(subpath "${escapeSeatbeltString(full)}")`);
 		}
 		for (const rel of SENSITIVE_HOME_LITERALS) {
 			const full = join(homeDir, rel);
-			if (!isWithinOrSame(project, full)) deniedReads.push(`(literal "${escapeSeatbeltString(full)}")`);
+			deniedReads.push(`(literal "${escapeSeatbeltString(full)}")`);
 		}
 	}
 	for (const path of deniedReadSubpaths)
@@ -153,12 +164,15 @@ export function buildSeatbeltProfile(
 		"(version 1)",
 		"(allow default)",
 		"(deny file-write*)",
-		...(deniedReads.length ? [`(deny file-read*\n    ${deniedReads.join("\n    ")})`] : []),
 		...(offline ? ["(deny network*)"] : []),
 		`(allow file-write*`,
 		`    (literal "/dev/null")`,
 		`    (literal "/dev/tty")`,
 		`    (regex #"^/dev/fd/")`,
 		`    ${roots})`,
+		// More specific denials must follow the workspace and temporary write
+		// grants. Keep stat available for dotenv files so git status still works.
+		...(deniedReads.length ? [`(deny file-read* file-write*\n    ${deniedReads.join("\n    ")})`] : []),
+		`(deny file-read-data file-write* ${protectedDotenv})`,
 	].join("\n");
 }

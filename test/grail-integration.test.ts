@@ -322,3 +322,22 @@ test("Grail refuses unpriced models before dispatch and rejects priced usage wit
 		await fixture.cleanup();
 	}
 });
+
+test("sandbox declines a Grail review before any model sees a protected diff", { skip: process.platform !== "darwin", timeout: 45000 }, async () => {
+	const { fixture, service, grail, session, log } = await setup();
+	try {
+		const snapshot = await service.initialize();
+		const id = snapshot.active!.id;
+		await service.saveSettings({ permission: "auto", theme: "light", sandbox: true, grailEnabled: true });
+		await service.command({ type: "prompt", message: "read-write-bash 实现 add" }, id);
+		await waitFor(() => session.find(event => event.event.type === "agent_settled"), "agent settled");
+		await waitFor(() => (service as unknown as { runtimes: Map<string, { checkpointId?: string }> }).runtimes.get(id)?.checkpointId === undefined || undefined, "checkpoint finished");
+		await writeFile(join(fixture.project, "src/.Env.local"), "SYNTHETIC_DO_NOT_EXPORT");
+		const run = await service.startGrail(id);
+		const done = await waitFor(() => grail.find((event): event is Extract<GrailEvent, { type: "grail_verdict" }> => event.type === "grail_verdict" && event.verdict.id === run.id), "verdict");
+		assert.equal(done.verdict.grade, "unjudgeable");
+		assert.match(done.verdict.reasons.join(" "), /敏感凭据/);
+		assert.equal(done.verdict.costUsd, 0);
+		assert.doesNotMatch(JSON.stringify(done.verdict) + await readFile(log, "utf8").catch(() => ""), /SYNTHETIC_DO_NOT_EXPORT/);
+	} finally { await service.close(); await fixture.cleanup(); }
+});
