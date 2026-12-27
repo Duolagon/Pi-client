@@ -126,3 +126,18 @@ test("two conversations can create their first todo concurrently in an empty dat
 		await rm(dir, { recursive: true, force: true });
 	}
 });
+
+test("only explicit in_progress writes confirm a shared task can resume after a pause", async t => {
+	const dir = await mkdtemp(join(tmpdir(), "pi-todo-resume-"));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	const service = new TodoService({ dataDir: () => dir });
+	const { id } = await service.create("root", { subject: "check", description: "test" });
+	const first = await service.update("root", { id, status: "in_progress" });
+	assert.equal(first.lastInProgressAt, first.startedAt);
+	const edited = await service.update("root", { id, description: "different", owner: "other" });
+	assert.equal(edited.lastInProgressAt, first.lastInProgressAt);
+	const resumed = await service.update("root", { id, status: "in_progress" });
+	assert.ok(resumed.lastInProgressAt && resumed.lastInProgressAt >= first.startedAt!);
+	const reloaded = new TodoService({ dataDir: () => dir });
+	assert.equal((await reloaded.get("root", { id }))?.lastInProgressAt, resumed.lastInProgressAt);
+});

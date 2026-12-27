@@ -13,6 +13,8 @@ export interface TodoRecord {
 	metadata?: Record<string, unknown>;
 	estimatedSeconds?: number;
 	startedAt?: number;
+	/** Only an explicit in_progress update can resume an earlier turn's timer. */
+	lastInProgressAt?: number;
 	completedAt?: number;
 	createdAt: number;
 	updatedAt: number;

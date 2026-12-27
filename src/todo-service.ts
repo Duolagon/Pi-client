@@ -131,6 +131,8 @@ function parseBoard(raw: unknown): StoredTodoBoard {
 				? { estimatedSeconds: Math.min(604_800, Math.round(item.estimatedSeconds)) }
 				: {}),
 			...(typeof item.startedAt === "number" && Number.isFinite(item.startedAt) && item.startedAt > 0 ? { startedAt: item.startedAt } : {}),
+			...(typeof item.lastInProgressAt === "number" && Number.isFinite(item.lastInProgressAt) && item.lastInProgressAt > 0
+				? { lastInProgressAt: item.lastInProgressAt } : {}),
 			...(typeof item.completedAt === "number" && Number.isFinite(item.completedAt) && item.completedAt > 0 ? { completedAt: item.completedAt } : {}),
 			createdAt: typeof item.createdAt === "number" && Number.isFinite(item.createdAt) ? item.createdAt : 0,
 			updatedAt: typeof item.updatedAt === "number" && Number.isFinite(item.updatedAt) ? item.updatedAt : 0,
@@ -371,13 +373,18 @@ export class TodoService {
 				}
 			} else {
 				if (status !== undefined) {
-					record.status = status;
-					if (status === "in_progress" && !record.startedAt) record.startedAt = now;
-					if (status === "completed") {
-						if (record.startedAt) record.completedAt = now;
-					} else if (status === "pending") {
+					if (status === "in_progress") {
+						if (record.status !== "in_progress" || !record.startedAt) record.startedAt = now;
+						record.lastInProgressAt = now;
+						delete record.completedAt;
+					} else if (status === "completed") {
+						if (record.startedAt && !record.completedAt) record.completedAt = now;
+					} else {
+						delete record.startedAt;
+						delete record.lastInProgressAt;
 						delete record.completedAt;
 					}
+					record.status = status;
 				}
 				for (const targetId of addBlocks) {
 					const target = byId.get(targetId);

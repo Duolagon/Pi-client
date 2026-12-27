@@ -70,16 +70,22 @@ export function todoDelta(previous: readonly TodoLike[] | undefined, next: reado
 	return `${parts.join("，")} · ${progress}`;
 }
 
+type Proposal = Extract<Extract<Message, { role: "assistant" }>["content"][number], { type: "toolCall" }>;
+
 export interface TodoHistory {
-	updates: Map<string, { todos: TodoItem[]; delta: string }>;
-	latest?: { todos: TodoItem[]; timestamp: number; messageIndex: number; callId: string };
+	// Tool IDs are only meaningful while matching an outstanding call. The row
+	// must keep its own receipt even when another turn reuses that ID.
+	updates: Map<Proposal, { todos: TodoItem[]; delta: string }>;
+	receipts: Map<Proposal, Extract<Message, { role: "toolResult" }>>;
+	latest?: { todos: TodoItem[]; timestamp: number; messageIndex: number; signature: string };
 }
 
 /** One source for the transcript, pinned checklist and composer. A proposal, even one
  * already in the live tool queue, cannot change the checklist until its receipt arrives. */
 export function confirmedTodoHistory(messages: readonly Message[]): TodoHistory {
-	const history: TodoHistory = { updates: new Map() };
-	const pending = new Map<string, unknown>();
+	const history: TodoHistory = { updates: new Map(), receipts: new Map() };
+	const pending = new Map<string, Proposal>();
+	const occurrences = new Map<string, number>();
 	let turnStart = 0;
 	for (const [messageIndex, msg] of messages.entries()) {
 		if (msg.role === "user" || (msg.role === "assistant" && msg.stopReason !== "toolUse")) {
@@ -88,16 +94,18 @@ export function confirmedTodoHistory(messages: readonly Message[]): TodoHistory 
 		}
 		if (msg.role === "assistant") {
 			for (const block of msg.content) {
-				if (block.type === "toolCall" && block.name === "TodoWrite") pending.set(block.id, block.arguments);
+				if (block.type === "toolCall" && block.name === "TodoWrite") pending.set(block.id, block);
 			}
 			continue;
 		}
-		if (msg.role !== "toolResult" || msg.toolName !== "TodoWrite" || !pending.has(msg.toolCallId)) continue;
-		const args = pending.get(msg.toolCallId);
+		if (msg.role !== "toolResult" || msg.toolName !== "TodoWrite") continue;
+		const proposal = pending.get(msg.toolCallId);
+		if (!proposal) continue;
 		pending.delete(msg.toolCallId);
+		history.receipts.set(proposal, msg);
 		if (msg.isError !== false) continue;
 		// Older sessions may omit details. If present, the actual result supersedes requested args.
-		const items = parseTodoWrite(msg.details && typeof msg.details === "object" && "todos" in msg.details ? msg.details : args);
+		const items = parseTodoWrite(msg.details && typeof msg.details === "object" && "todos" in msg.details ? msg.details : proposal.arguments);
 		if (!items) continue;
 		const timestamp = Number.isFinite(msg.timestamp) && msg.timestamp > 0 ? msg.timestamp : 0;
 		const previous = history.latest?.todos;
@@ -114,8 +122,13 @@ export function confirmedTodoHistory(messages: readonly Message[]): TodoHistory 
 			}
 			return { ...item, startedAt: prior?.startedAt, completedAt: prior?.completedAt ?? (timestamp || undefined) };
 		});
-		history.updates.set(msg.toolCallId, { todos, delta: todoDelta(previous, todos) });
-		history.latest = { todos, timestamp, messageIndex, callId: msg.toolCallId };
+		history.updates.set(proposal, { todos, delta: todoDelta(previous, todos) });
+		// Replay can contain reused call IDs and even missing timestamps. Count
+		// only valid confirmations, without storing the draft or a message index.
+		const key = `${timestamp}:${msg.toolCallId}`;
+		const occurrence = (occurrences.get(key) ?? 0) + 1;
+		occurrences.set(key, occurrence);
+		history.latest = { todos, timestamp, messageIndex, signature: `write:${occurrence}:${key}` };
 	}
 	return history;
 }
@@ -143,12 +156,13 @@ export async function completeSharedChecklist(api: Pick<DesktopTodosAPI, "update
 
 function sharedItem(item: TodoRecord, turnStart: number): TodoItem {
 	const suffix = (item.owner ? ` (@${item.owner})` : "") + (item.blockedBy.length ? ` [阻塞于 #${item.blockedBy.join(", #")}]` : "");
-	// The board timestamp can advance because a different row changed. A row's
-	// own latest update is the earliest reliable evidence it resumed this turn.
-	const paused = item.status === "in_progress" && item.updatedAt < turnStart;
+	// Older boards lack an explicit confirmation. Never infer activity from
+	// updatedAt, which can be changed by ownership or description edits.
+	const confirmedAt = item.lastInProgressAt ?? item.startedAt;
+	const paused = item.status === "in_progress" && (confirmedAt ?? 0) < turnStart;
 	let startedAt = item.startedAt;
 	if (startedAt && startedAt < turnStart) {
-		if (item.status === "in_progress") startedAt = paused ? undefined : item.updatedAt;
+		if (item.status === "in_progress") startedAt = paused ? undefined : confirmedAt;
 		if (item.completedAt && item.completedAt >= turnStart) startedAt = undefined;
 	}
 	return {
@@ -172,8 +186,7 @@ export function pinnedChecklist(
 	const turnStart = useShared ? messages.findLast(msg => msg.role === "user")?.timestamp ?? 0 : 0;
 	const items = useShared ? shared.filter(item => item.status !== "deleted").map(item => sharedItem(item, turnStart)) : latest?.todos ?? [];
 	const lastUpdateTs = useShared ? latestSharedTs : latest?.timestamp ?? 0;
-	// A receipt survives replay, unlike the message index. Do not persist task text or task IDs.
-	const sig = useShared ? `shared:${latestSharedTs}` : `write:${lastUpdateTs}:${latest?.callId}`;
+	const sig = useShared ? `shared:${latestSharedTs}` : latest?.signature ?? "";
 	let userTurnsAfter = 0;
 	let turnEnded = false;
 	if (items.length) {

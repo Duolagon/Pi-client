@@ -73,7 +73,7 @@ test("invalid, partial and duplicate rows cannot replace a list or masquerade as
 		proposal("ok", [good]), receipt("ok"), proposal("invalid", [null]), receipt("invalid"),
 		proposal("invalid-body", []), receipt("invalid-body", now + 1000, false, { todos: [null] }),
 	]);
-	assert.deepEqual([...history.updates.keys()], ["ok"]);
+	assert.deepEqual([...history.updates.keys()].map(call => call.id), ["ok"]);
 	assert.equal(history.latest?.todos[0].id, "a");
 });
 
@@ -106,10 +106,10 @@ test("receipt controls content, timing and deltas across failed proposals, clear
 	const first = confirmedTodoHistory(messages);
 	assert.equal(first.latest?.todos[0].status, "in_progress");
 	assert.equal(first.latest?.todos[0].startedAt, now);
-	assert.deepEqual([...first.updates.keys()], ["first"]);
+	assert.deepEqual([...first.updates.keys()].map(call => call.id), ["first"]);
 	messages.push(proposal("second", [item("a", "completed"), item("b", "in_progress")]), receipt("second", now + 2000));
 	const second = confirmedTodoHistory(messages);
-	assert.equal(second.updates.get("second")?.delta, "完成「做 a」，开始「做 b」，新增 1 项 · 1/2");
+	assert.equal([...second.updates.values()].at(-1)?.delta, "完成「做 a」，开始「做 b」，新增 1 项 · 1/2");
 	assert.equal(second.latest?.todos[0].startedAt, now);
 	assert.equal(second.latest?.todos[0].completedAt, now + 2000);
 	messages.push(proposal("clear", []), receipt("clear", now + 3000));
@@ -180,6 +180,7 @@ test("local hiding survives replay, is scoped to the conversation and expires on
 	assert.equal(replay([...waiting, receipt("b", now, true)]).items.length, 0);
 	assert.equal(replay([...waiting, receipt("b", now, false, { todos: [null] })]).items.length, 0);
 	assert.equal(replay([...waiting, receipt("b", now)]).items.length, 1, "same timestamp, distinct successful receipt");
+	assert.equal(replay([...old, proposal("a", items), receipt("a", now)]).items.length, 1, "same timestamp and reused ID");
 	assert.equal([...data.values()].join("").includes("做 a"), false);
 });
 
@@ -227,6 +228,38 @@ test("a new shared task cannot reactivate an older sibling or inflate elapsed ti
 	const eta = computeChecklistEta(pin.items, clock, pin.live);
 	assert.equal(eta.activeElapsedMs, 1000);
 	assert.equal(eta.anyOverdue, false);
-	const resumed = pinnedChecklist([user], undefined, [{ ...old, updatedAt: now + 55_000 }], true, undefined, clock);
+	const resumed = pinnedChecklist([user], undefined, [{ ...old, lastInProgressAt: now + 55_000, updatedAt: now + 56_000 }], true, undefined, clock);
 	assert.equal(computeTodoTiming(resumed.items[0], clock, resumed.live).elapsedMs, 5000);
+});
+
+test("reused tool call IDs keep each proposal paired with its own confirmation and error", () => {
+	const first = proposal("same", [item("a", "in_progress")]);
+	const second = proposal("same", [item("b", "in_progress")]);
+	const a = first.content[0];
+	const b = second.content[0];
+	assert.ok(a.type === "toolCall" && b.type === "toolCall");
+	const waiting = [first, receipt("same"), user, second];
+	for (const messages of [waiting, [...waiting, receipt("same", now + 6_000, true)]]) {
+		const history = confirmedTodoHistory(messages);
+		assert.equal(history.updates.get(a)?.todos[0].id, "a");
+		assert.equal(history.updates.has(b), false);
+		assert.equal(history.receipts.get(b)?.isError, messages === waiting ? undefined : true);
+	}
+	const confirmed = confirmedTodoHistory([...waiting, receipt("same", now + 6_000)]);
+	assert.equal(confirmed.updates.size, 2);
+	assert.equal(confirmed.updates.get(a)?.todos[0].id, "a");
+	assert.equal(confirmed.updates.get(b)?.todos[0].id, "b");
+	assert.equal(confirmed.latest?.todos[0].id, "b");
+});
+
+test("changing owner or description cannot resume a paused shared task", () => {
+	const old = {
+		id: "1", subject: "检查", description: "新描述", owner: "new-owner", blockedBy: [], blocks: [],
+		status: "in_progress" as const, createdAt: now, updatedAt: now + 59_000, startedAt: now,
+	};
+	for (const task of [old, { ...old, lastInProgressAt: now }]) {
+		const pin = pinnedChecklist([user], undefined, [task], true, undefined, now + 60_000);
+		assert.equal(pin.live, false);
+		assert.equal(computeTodoTiming(pin.items[0], now + 60_000, pin.live).label, "已暂停");
+	}
 });

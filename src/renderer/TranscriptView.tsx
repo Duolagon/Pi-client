@@ -566,7 +566,7 @@ export function TranscriptView({
 	const toolResultsById = useMemo(() => {
 		const map = new Map<string, Extract<Message, { role: "toolResult" }>>();
 		for (const msg of state.messages) {
-			if (msg.role === "toolResult") map.set(msg.toolCallId, msg);
+			if (msg.role === "toolResult" && msg.toolName !== "TodoWrite") map.set(msg.toolCallId, msg);
 		}
 		return map;
 	}, [state.messages]);
@@ -1058,17 +1058,17 @@ function turnItems({
 			return;
 		}
 		if (block.type !== "toolCall") return;
-		const result = toolResultsById.get(block.id);
+		const result = block.name === "TodoWrite" ? todoHistory.receipts.get(block) : toolResultsById.get(block.id);
 		const progress = state.tools[block.id];
 		const background = block.name === "BashOutput" && result
 			? backgroundRead(result, asRecord(block.arguments).bash_id) : undefined;
 		const outcome = background?.outcome ?? outcomeFor(block.id, result);
-		const update = block.name === "TodoWrite" ? todoHistory.updates.get(block.id) : undefined;
+		const update = block.name === "TodoWrite" ? todoHistory.updates.get(block) : undefined;
 		if (update) {
 			items.push({
-				key: block.id,
+				key,
 				block,
-				node: <TodoUpdateRow key={block.id} todos={update.todos} delta={update.delta} forceOpen={expandAll} />,
+				node: <TodoUpdateRow key={key} todos={update.todos} delta={update.delta} forceOpen={expandAll} />,
 			});
 			return;
 		}
