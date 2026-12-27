@@ -2104,16 +2104,6 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								<span>搜索会话</span>
 								<kbd aria-hidden="true">⌘K</kbd>
 							</button>
-							<button
-								type="button"
-								className="cl-side-action"
-								aria-label="打开项目"
-								disabled={changing}
-								onClick={openWorkspace}
-							>
-								<FolderOpen size={14} />
-								<span>打开目录</span>
-							</button>
 						</div>
 					</div>
 					<div
@@ -2125,11 +2115,11 @@ function Desktop({ api }: { api: DesktopAPI }) {
 						{(snapshot.projects.length > 0 || snapshot.conversations.length > 0) && (
 							<ConversationHistory
 								history={sidebarGroups}
+								openDirectory={openWorkspace}
 								projects={snapshot.projects}
 								currentPath={project?.path}
 								openProject={path => {
 									if (project?.path === path) {
-										if (snapshot.projects.length > 1) setHistoryScope("project");
 										composerInputRef.current?.focus();
 									} else selectWorkspace(path);
 								}}
@@ -2158,7 +2148,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								}}
 							/>
 						)}
-						{!snapshot.projects.length && <p className="cl-side-empty">打开项目后即可新建会话。</p>}
+						{!snapshot.projects.length && <p className="cl-side-empty"><button type="button" className="secondary-button" disabled={changing} onClick={openWorkspace}><FolderOpen size={15} />打开项目</button></p>}
 					</div>
 					<div className="cl-side-foot">
 						<div className="cl-side-foot-status">

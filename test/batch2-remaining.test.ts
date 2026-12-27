@@ -463,14 +463,14 @@ test("sidebar groups inactive empty projects without removing archives or changi
 	}));
 	const history = groupSidebarConversations(items);
 	const { tree, otherProjects } = organizeProjectHistory(history.groups, paths, paths[2]);
-	assert.deepEqual(tree.map(p => p.path), [paths[2], paths[0], paths[1], paths[3]]);
+	assert.deepEqual(tree.map(p => p.path), paths.slice(0, 4));
 	assert.deepEqual(otherProjects, paths.slice(4));
 	assert.equal(history.archived.length, 11);
 	items[1].updatedAt += 600;
 	assert.deepEqual(organizeProjectHistory(groupSidebarConversations(items).groups, paths, paths[2]).tree.map(p => p.path),
 		tree.map(p => p.path));
 	const archived = organizeProjectHistory(history.groups, paths, paths[4]);
-	assert.deepEqual(archived.tree[0], { path: paths[4], sections: [] });
+	assert.deepEqual(archived.tree[4], { path: paths[4], sections: [] });
 	assert.deepEqual(archived.otherProjects, paths.slice(5));
 	assert.deepEqual(organizeProjectHistory([], [paths[4]], paths[4]), {
 		tree: [{ path: paths[4], sections: [] }], otherProjects: [],

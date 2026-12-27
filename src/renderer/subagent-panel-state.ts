@@ -370,8 +370,7 @@ export function organizeProjectHistory(groups: SidebarConversationGroups["groups
 	const tree: ReturnType<typeof projectHistory> = [];
 	const otherProjects: string[] = [];
 	for (const project of projectHistory(groups, paths)) {
-		if (project.path === currentPath) tree.unshift(project);
-		else if (project.sections.length) tree.push(project);
+		if (project.path === currentPath || project.sections.length) tree.push(project);
 		else otherProjects.push(project.path);
 	}
 	return { tree, otherProjects };

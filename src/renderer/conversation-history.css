@@ -67,7 +67,6 @@
 }
 .cl-side-history .cl-conv-copy { grid-template-columns: minmax(0, 1fr); }
 .cl-side-history .cl-conv-line, .cl-side-history .cl-conv-sub { justify-content: space-between; gap: 8px; }
-.cl-conv time { flex: none; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--cl-3); }
 .cl-side-history .cl-conv-status { font-size: 12px; line-height: 16px; }
 .cl-conv[role="checkbox"][aria-checked="false"] .cl-conv-title { color: var(--cl-text); font-weight: 500; }
 .cl-conv[role="checkbox"]:disabled { opacity: .72; }
@@ -85,16 +84,115 @@
 	color: var(--cl-side);
 	border-color: transparent;
 }
+/* Project names and their children share a single grid, including the inline
+   time/action slot. Changing state never moves the end of the title. */
+.history-sr {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+.history-tools .history-bar > button { color: var(--cl-3); display: flex; justify-content: center; min-width: 30px; min-height: 30px; padding: 5px; }
+.history-tools .history-bar .history-delete { color: var(--cl-red); }
+.history-tools .history-bar > .pi-tree-fold { margin-inline-end: auto; padding-inline-start: 4px; gap: 6px; }
+.history-options {
+	position: absolute;
+	inset: calc(100% - 4px) 0 auto auto;
+	width: min(100%, 190px);
+	display: grid;
+	gap: 3px;
+	padding: 6px;
+	margin: 2px 1px 5px;
+	background: var(--cl-surface);
+	border: 1px solid var(--cl-line);
+	border-radius: 10px;
+	box-shadow: var(--elev-1);
+}
+.history-options > button {
+	display: flex; gap: 9px; align-items: center;
+	padding: 6px 9px; border-radius: 6px; min-height: 32px; font-size: 13px;
+}
+.history-options > button:hover, .history-scope button:hover { background: var(--cl-hover); }
+.history-scope button { flex: 1; font-size: 12px; }
+.pi-project, .history-pinned { margin-bottom: 12px; min-width: 0; }
+.pi-project .cl-group { margin: 0; padding: 0; }
+.pi-project-heading { display: flex; align-items: center; }
+.pi-tree-fold {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: none;
+	color: var(--cl-3);
+	min-height: 30px;
+	width: 22px;
+	border-radius: 6px;
+}
+.history-bar .pi-tree-fold { width: auto; }
+.pi-tree-fold svg { transition: transform var(--dur-fast) var(--ease); }
+.pi-tree-fold[aria-expanded="true"] svg { transform: rotate(90deg); }
+.pi-tree-fold:hover { background: var(--cl-hover); }
+.pi-project-heading .cl-workspace-row {
+	flex: 1;
+	min-width: 0;
+	min-height: 32px;
+	padding-inline: 2px 6px;
+	gap: 7px;
+	color: var(--cl-text);
+	font-size: 13px;
+	font-weight: 600;
+}
+.pi-project-heading .cl-workspace-row[data-drop] {
+	background: var(--cl-active);
+	box-shadow: inset 0 0 0 1px var(--cl-clay);
+}
+.pi-project-heading .cl-workspace-row.active { color: var(--cl-text); background: transparent; }
+.pi-project-heading .cl-workspace-row.active::after { content: none; }
+.pi-project-heading .cl-workspace-row:hover { background: var(--cl-hover); }
+.cl-side .pi-project-heading .cl-workspace-row > svg { color: var(--cl-3); }
+.cl-side .pi-project-heading .cl-workspace-row.active > svg { color: var(--cl-clay); }
+.pi-project .cl-group-label, .pi-project .cl-side-empty { padding-inline-start: 48px; font-size: 12px; }
+.cl-side-history .cl-conv-row { margin-block: 1px; gap: 0; border-radius: 7px; }
+.cl-side-history .cl-conv-row .cl-conv { min-height: 32px; padding-block: 5px; padding-inline-end: 4px; }
+.cl-side-history .pi-project .cl-conv:not(.cl-conv-child, [role="checkbox"]) { padding-inline-start: 59px; }
+.cl-side-history .pi-project .cl-conv[role="checkbox"] { padding-inline-start: 36px; }
+.cl-side-history .pi-project .cl-conv-children { margin-inline-start: 46px; padding-inline-start: 1px; }
+.cl-side-history .cl-conv-row .cl-conv-title { font-size: 13px; color: var(--cl-2); font-weight: var(--weight-body); }
+.cl-side-history .cl-conv-row.selected { background: var(--cl-active); }
+.cl-side-history .cl-conv-row.selected .cl-conv-title { color: var(--cl-text); font-weight: var(--weight-label); }
+.cl-side-history .cl-conv-line { gap: 4px; }
+.cl-side-history .cl-conv-status.history-indicator { display: flex; align-items: center; padding: 0; color: var(--cl-clay); }
+.history-indicator i { width: 6px; height: 6px; background: currentColor; border-radius: 50%; }
+@media (prefers-reduced-motion: no-preference) {
+	.history-indicator > svg { animation: pi-sidebar-spinner 1.2s linear infinite; }
+}
+@keyframes pi-sidebar-spinner { to { transform: rotate(1turn); } }
+.cl-side-history .cl-conv-actions { padding-inline-end: 6px; gap: 0; }
+.history-tail { display: grid; align-items: center; justify-items: end; width: 46px; }
+.history-tail > * { grid-area: 1/1; }
+.history-tail time { color: var(--cl-3); font-size: 11.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.history-tail .cl-conv-more { width: 32px; }
 @media (hover: hover) {
-	/* Swap the timestamp for actions without reserving a blank column on every row. */
-	.cl-conv-row:not(:has(.cl-conv-fold, .cl-conv-status)) .cl-conv-actions {
-		position: absolute;
-		inset: 0 0 0 auto;
-		pointer-events: none;
-	}
-	.cl-conv-row:not(:has(.cl-conv-fold, .cl-conv-status)):is(:hover, :focus-within, :has([aria-expanded="true"])) .cl-conv-actions { pointer-events: auto; }
-	.cl-conv-row:has(.cl-conv-sub):not(:has(.cl-conv-fold, .cl-conv-status)) .cl-conv-actions { align-items: end; }
-	.cl-conv-row:has(.cl-conv-more):is(.selected, :hover, :focus-within, :has(.cl-conv-more[aria-expanded="true"])) time { visibility: hidden; }
+	.cl-conv-row:not(:hover, :focus-within) .history-tail .cl-conv-more:not([aria-expanded="true"]) { opacity: 0; pointer-events: none; }
+	.cl-conv-row:is(:hover, :focus-within, :has(.cl-conv-more[aria-expanded="true"])) .history-tail:has(button) time { visibility: hidden; }
+}
+@media (hover: none) {
+	.history-tail:has(button) time { display: none; }
+}
+@container navigation (max-width: 270px) {
+	.pi-project-heading .cl-workspace-row { gap: 5px; padding-inline-start: 0; }
+	.cl-side-history .pi-project .cl-conv:not(.cl-conv-child, [role="checkbox"]) { padding-inline-start: 53px; }
+	.cl-side-history .pi-project .cl-conv[role="checkbox"] { padding-inline-start: 30px; }
+	.cl-side-history .pi-project .cl-conv-children { margin-inline-start: 30px; }
+	.cl-side-history .cl-conv-actions button { padding-inline: 2px; }
+}
+@container navigation (max-width: 231px) {
+	.pi-project-heading .cl-workspace-row > svg { display: none; }
+	.cl-side-history .pi-project .cl-conv:not(.cl-conv-child, [role="checkbox"]) { padding-inline-start: 32px; }
+	.cl-side-history .pi-project .cl-conv[role="checkbox"] { padding-inline-start: 9px; }
+	.cl-side-history .pi-project .cl-conv-children { margin-inline-start: 16px; }
+	.cl-side-history .pi-project .cl-conv-row:has(.cl-conv-fold) .cl-conv { padding-inline-start: 25px; }
 }
 .history-preview {
 	max-height: min(38vh, 320px);
