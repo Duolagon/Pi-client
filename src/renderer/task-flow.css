@@ -286,9 +286,18 @@
 .cl-body:not(.pi-side-terminal) .cl-conversation:has(.cc-active-request, .cc-subagent-view > .cc-inline-approval) + .cc-terminal-track {
 	flex-shrink: 1;
 	min-height: 0;
+	container-type: size;
 }
 .cl-body:not(.pi-side-terminal) .cl-conversation:has(.cc-active-request, .cc-subagent-view > .cc-inline-approval) + .cc-terminal-track > .terminal-panel {
 	height: 100%;
+}
+@container terminal-area (max-height: 150px) {
+	.terminal-panel > .terminal-output {
+		padding: 0;
+	}
+	.terminal-panel > .terminal-output > :is(pre, form) {
+		padding-block: 2px;
+	}
 }
 /* The parent decision and its jump button live inside the transcript.
    Scroll auxiliary panels individually so composer popovers can escape. */
@@ -349,8 +358,13 @@
 }
 .cc-subagent-view .cc-inline-approval-head {
 	flex: none;
-	max-height: 3em;
+	align-items: safe center;
+	line-height: 19px;
+	max-height: 3lh;
 	overflow: auto;
+}
+.cc-subagent-view .cc-inline-approval-head h3 {
+	line-height: inherit;
 }
 .cc-subagent-view .permission-dialog,
 .cc-subagent-view .cc-perm-preview {
@@ -424,14 +438,24 @@
 	}
 }
 @container conversation (max-height: 380px) {
-	.cc-subagent-view > .cc-inline-approval + .cl-scroll {
-		min-height: 26px;
+	.cc-subagent-view:has(> .cc-inline-approval) :is(.cc-subagent-view-head, .cc-subagent-composer-wrap, .cc-subagent-capsule) {
+		padding-block: 3px;
 	}
 	.cc-subagent-view .cc-inline-approval-head {
-		max-height: 38px;
+		line-height: 17px;
 	}
 	.cc-subagent-view > .cc-inline-approval {
 		margin-top: 4px;
+		padding-block: 5px;
+	}
+	.cc-subagent-view .cc-perm-scroll .cc-code-lines {
+		padding-block: 2px;
+	}
+	.cc-subagent-view > .cc-inline-approval + .cl-scroll {
+		min-height: 38px;
+	}
+	.cc-subagent-view > .cc-inline-approval + .cl-scroll .cl-transcript {
+		padding-bottom: 0;
 	}
 }
 .cc-conversation-status {
