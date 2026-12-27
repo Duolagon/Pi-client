@@ -1,3 +1,4 @@
+import { PERMISSION_LABEL } from "./model-labels.ts";
 import { useExitGuard } from "./useExitGuard.ts";
 import { useEffect, useRef, useState } from "react";
 import { BookMarked, Cpu, Download, Play, Plus, ShieldCheck, Trash2, Upload, Webhook, Wrench } from "lucide-react";
@@ -129,20 +130,24 @@ export function ControlsDialog({
 	};
 	const [execPaths, setExecPaths] = useState<Record<string, string>>({});
 
+	const requestId = useRef(0);
 	const load = async (silent = false) => {
+		const id = ++requestId.current;
 		const generation = skillGeneration.current;
 		if (!silent) setLoading(true);
 		try {
-			const [toolList, permSettings, execList, hookList, skillList, removedList] = await Promise.all([
+			const [toolList, , execList, hookList, skillList, removedList] = await Promise.all([
 				window.pi.tools.list(conversationId),
-				window.pi.permissions.list(conversationId),
+				window.pi.permissions.list(conversationId).then(settings => {
+					if (id === requestId.current) setPerms(settings);
+				}),
 				window.pi.externalAgents.executors(),
 				window.pi.hooks.list(project).catch(() => []),
 				window.pi.skills.list(project).catch(() => []),
 				window.pi.skills.removed(project).catch(() => []),
 			]);
+			if (id !== requestId.current) return;
 			setTools(toolList);
-			setPerms(permSettings);
 			setExecutors(execList);
 			setHooks(hookList);
 			if (generation === skillGeneration.current) {
@@ -150,20 +155,22 @@ export function ControlsDialog({
 				setRemoved(removedList);
 			}
 		} catch (error) {
-			fail(error);
+			if (id === requestId.current) fail(error);
 		} finally {
-			if (!silent) setLoading(false);
+			if (id === requestId.current) setLoading(false);
 		}
 	};
 
 	useEffect(() => {
 		let mounted = true;
+		setPerms(null);
 		void load(false);
 		const unsub = window.pi.tools.onEvent(() => {
 			if (mounted) void load(true);
 		});
 		return () => {
 			mounted = false;
+			requestId.current++;
 			unsub();
 		};
 	}, [conversationId, project]);
@@ -412,10 +419,10 @@ export function ControlsDialog({
 							<Wrench size={14} /> 工具与 MCP ({tools.length})
 						</button>
 						<button type="button" role="tab" aria-selected={tab === "permissions"} onClick={() => setTab("permissions")}>
-							<ShieldCheck size={14} /> 权限规则 ({perms?.rules.length ?? 0})
+							<ShieldCheck size={14} /> 权限规则 {!!perms?.rules.length && <>({perms.rules.length})</>}
 						</button>
 						<button type="button" role="tab" aria-selected={tab === "hooks"} onClick={() => setTab("hooks")}>
-							<Webhook size={14} /> Hooks ({hooks.length})
+							<Webhook size={14} /> Hooks {!!hooks.length && <>({hooks.length})</>}
 						</button>
 						<button type="button" role="tab" aria-selected={tab === "skills"} onClick={() => setTab("skills")}>
 							<BookMarked size={14} /> Skills ({skills.length})
@@ -513,6 +520,16 @@ export function ControlsDialog({
 					</div>
 				)}
 
+				{tab === "permissions" && !perms && (
+					<div className="cc-controls-body">
+						{loading ? <p role="status" className="subtle-note">正在读取权限规则…</p> : (
+							<div className="pi-task-empty" role="alert">
+								<strong>无法读取权限规则</strong>
+								<button type="button" className="secondary-button" onClick={() => void load()}>重试</button>
+							</div>
+						)}
+					</div>
+				)}
 				{tab === "permissions" && perms && (
 					<div className="cc-controls-body">
 						{project && conversationId && (
@@ -524,7 +541,7 @@ export function ControlsDialog({
 							</label>
 						)}
 						<form className="cc-rule-form" inert={savingRule} onSubmit={(e) => void addRule(e)}>
-							<SelectPopover
+							<div className="pi-rule-action">规则动作<SelectPopover
 								ariaLabel="规则动作"
 								direction="down"
 								value={ruleAction}
@@ -534,10 +551,10 @@ export function ControlsDialog({
 									{ value: "deny", label: "禁止 (deny)" },
 								]}
 								onChange={(val) => setRuleAction(val as PermissionAction)}
-							/>
-							<input aria-label="工具匹配" placeholder="工具 (如 bash, read, mcp__*)" value={ruleTool} onChange={(e) => setRuleTool(e.target.value)} />
-							<input aria-label="路径匹配" placeholder="路径 glob (可选，如 **/.env)" value={rulePath} onChange={(e) => setRulePath(e.target.value)} />
-							<input aria-label="命令匹配" placeholder="命令（可选，如 npm test）" value={ruleCmd} onChange={(e) => setRuleCmd(e.target.value)} />
+							/></div>
+							<label>工具匹配<input aria-label="工具匹配" placeholder="如 bash、read 或 mcp__*" value={ruleTool} onChange={(e) => setRuleTool(e.target.value)} /></label>
+							<label>路径匹配<input aria-label="路径匹配" placeholder="可选，如 **/.env" value={rulePath} onChange={(e) => setRulePath(e.target.value)} /></label>
+							<label>命令匹配<input aria-label="命令匹配" placeholder="可选，如 npm test" value={ruleCmd} onChange={(e) => setRuleCmd(e.target.value)} /></label>
 							<button type="submit" disabled={!ruleTool.trim() || savingRule || invalidScope} className="primary-button">
 								<Plus size={14} /> 添加
 							</button>
@@ -582,7 +599,7 @@ export function ControlsDialog({
 									)}
 								</div>
 							))}
-							{!perms.rules.length && <p className="subtle-note">暂无自定义权限规则，当前按默认模式（{perms.effective.mode}）执行。</p>}
+							{!perms.rules.length && <p className="subtle-note">暂无自定义权限规则。当前模式为「{PERMISSION_LABEL[perms.effective.mode]}」。</p>}
 						</div>
 					</div>
 				)}
@@ -617,14 +634,14 @@ export function ControlsDialog({
 								]}
 								onChange={(val) => setHookScope(val as "project" | "user")}
 							/>
-							<input aria-label="Hook 匹配器" placeholder="Matcher 正则 (可选，如 Bash|Write)" value={hookMatcher} onChange={(e) => setHookMatcher(e.target.value)} />
+							<input aria-label="Hook 匹配器" placeholder="匹配正则（可选，如 Bash|Write）" value={hookMatcher} onChange={(e) => setHookMatcher(e.target.value)} />
 							{hookType === "http" ? (
 								<>
 									<input aria-label="Hook URL" type="url" placeholder="https://example.com/hook" value={hookUrl} onChange={(e) => setHookUrl(e.target.value)} />
 									<input aria-label="允许的环境变量" placeholder="允许 Header 变量 (逗号分隔，可选)" value={hookEnvVars} onChange={(e) => setHookEnvVars(e.target.value)} />
 								</>
 							) : (
-								<input aria-label="Hook 命令" placeholder="Shell 命令（stdin 接收 Claude Hook JSON）" value={hookCommand} onChange={(e) => setHookCommand(e.target.value)} />
+								<input aria-label="Hook 命令" placeholder="Shell 命令（通过标准输入接收事件 JSON）" value={hookCommand} onChange={(e) => setHookCommand(e.target.value)} />
 							)}
 							<button type="submit" className="primary-button">
 								<Plus size={14} /> 添加 Hook
@@ -642,7 +659,7 @@ export function ControlsDialog({
 						{hooksDisabled && (
 							<p className="subtle-note cc-settings-current">已在设置中停用全部 Hooks，下面的 Hook 暂不运行。</p>
 						)}
-						<p className="subtle-note">兼容 ~/.claude/settings*.json 与受信任项目的 .claude/settings*.json、.pi/hooks.json；支持 command 与 http handler。</p>
+						<p className="subtle-note">从用户和受信任项目的 Claude 设置及项目 .pi/hooks.json 读取。测试会实际运行匹配的命令或请求。</p>
 						<div className="cc-list-scroll">
 							{hooks.map((item) => (
 								<div key={item.id} className="cc-rule-row">
@@ -669,7 +686,7 @@ export function ControlsDialog({
 									)}
 								</div>
 							))}
-							{!hooks.length && <p className="subtle-note">尚未配置声明式 Hooks。</p>}
+							{!loading && !hooks.length && <p className="subtle-note">尚未配置声明式 Hooks。</p>}
 						</div>
 					</div>
 				)}

@@ -63,9 +63,11 @@ export function RemoteJobsPanel({ conversationId, jobs, fail }: {
 		}
 	};
 
+	const empty = !jobs.length && !adding && !preflight;
 	return (
 		<div className="cc-controls-body">
-			<div className="cc-remote-jobs-heading">
+			<div className={empty ? "pi-task-empty" : "cc-remote-jobs-heading"}>
+				{empty && <strong>此会话暂无远端任务。</strong>}
 				<p className="subtle-note">跟踪已启动的 Kaggle Notebook 版本或比赛提交。Pi 会在后台查询进度。</p>
 				<div className="cc-tool-ctrl-actions">
 					<label className="cc-mini-btn cc-preflight-upload">
@@ -76,7 +78,7 @@ export function RemoteJobsPanel({ conversationId, jobs, fail }: {
 							if (file) void runPreflight(file);
 						}} />
 					</label>
-					{!adding && <button type="button" className="cc-mini-btn" onClick={() => setAdding(true)}><Plus size={13} /> 添加跟踪</button>}
+					{!adding && <button type="button" className={empty ? "primary-button" : "cc-mini-btn"} onClick={() => setAdding(true)}><Plus size={13} /> 添加跟踪</button>}
 				</div>
 			</div>
 			{preflight && (
@@ -169,7 +171,7 @@ export function RemoteJobsPanel({ conversationId, jobs, fail }: {
 						</div>
 					);
 				})}
-				{jobs.length === 0 && !adding && <p className="subtle-note">此会话暂无远端任务。</p>}
+				{jobs.length === 0 && !adding && preflight && <p className="subtle-note">此会话暂无远端任务。</p>}
 			</div>
 		</div>
 	);

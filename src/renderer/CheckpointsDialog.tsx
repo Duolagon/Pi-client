@@ -139,7 +139,7 @@ export function CheckpointsDialog({
 	return (
 		<Modal title="检查点与代码回滚 (/rewind)" close={() => { if (!restoring) close(); }} wide>
 			<div className="simple-dialog">
-				<div className="cc-rewind-layout">
+				<div className={checkpoints?.length ? "cc-rewind-layout" : "cc-rewind-layout is-empty"}>
 					<div className="cc-rewind-list" aria-label="检查点列表">
 						{!checkpoints && !listError && (
 							<div className="cc-skeleton-stack" role="status">

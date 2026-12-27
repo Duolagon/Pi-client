@@ -1,5 +1,6 @@
+import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
-import { subscriptionWindow, type SubscriptionStatus } from "../chatgpt-types.ts";
+import { subscriptionWindow, subscriptionWindowOptions, withWindowPreference, type SubscriptionModel, type SubscriptionStatus } from "../chatgpt-types.ts";
 import { SelectPopover } from "./SelectPopover.tsx";
 
 const notices = {
@@ -20,12 +21,15 @@ function windowName(minutes?: number) {
 	return minutes + " 分钟";
 }
 
-export function ChatGPTConnection({ connected, current, blocked, save }: {
+export function ChatGPTConnection({ connected, current, savedModels, actions, blocked, save }: {
 	connected: boolean;
 	current?: string;
 	blocked?: string;
-	save: (id: string | null) => void;
+	savedModels?: SubscriptionModel[];
+	actions: HTMLDivElement | null;
+	save: (id: string | null, window?: number | null) => void;
 }) {
+	const [choice, setChoice] = useState<number>();
 	const [status, setStatus] = useState<SubscriptionStatus>();
 	const [model, setModel] = useState(current ?? "");
 	const [loading, setLoading] = useState<"login" | "check">();
@@ -36,6 +40,7 @@ export function ChatGPTConnection({ connected, current, blocked, save }: {
 		const next = await window.pi.chatgptStatus(login, force).catch((): SubscriptionStatus => ({ state: "unavailable", models: [] }));
 		if (request !== sequence.current) return;
 		setStatus(next);
+		setChoice(undefined);
 		setModel(previous => next.models.some(m => m.id === previous) ? previous : next.preferred ?? "");
 		setLoading(undefined);
 	}
@@ -44,11 +49,15 @@ export function ChatGPTConnection({ connected, current, blocked, save }: {
 		return () => { sequence.current++; };
 	}, []);
 	const ready = status?.state === "ready";
-	const selected = status?.models.find(m => m.id === model);
+	const offer = status?.models.find(m => m.id === model);
+	const saved = savedModels?.find(m => m.id === model)?.windowOverride;
+	const selected = offer && withWindowPreference(offer, choice ?? saved);
+	const windows = offer ? subscriptionWindowOptions(offer) : [];
+	const nominal = selected?.windowOverride ?? selected?.contextWindow;
 	return <div className="cc-subscription">
 		<div className="live-settings-intro">
-			<h3>用 ChatGPT 订阅对话</h3>
-			<p className="subtle-note">通过本机 Codex CLI 使用文本和 Pi 工具。请求失败时不会自动切换到计费 API。</p>
+			{!ready && <h3>用 ChatGPT 订阅对话</h3>}
+			<p className="subtle-note">通过本机 Codex 使用文本和 Pi 工具。失败时不会自动切换到付费 API。</p>
 		</div>
 		<div className="cc-sub-account">
 			<div className="cc-sub-row">
@@ -71,24 +80,34 @@ export function ChatGPTConnection({ connected, current, blocked, save }: {
 		{ready && <div className="field-label">订阅模型
 			<SelectPopover field direction="down" ariaLabel="订阅模型" value={model} disabled={!!loading}
 				options={status.models.map(m => ({ value: m.id, label: m.id, hint: m.id === current ? "当前默认" : undefined }))}
-				onChange={setModel} />
+				onChange={id => { setModel(id); setChoice(undefined); }} />
+			{windows.length > 1 && <div className="pi-window-controls">
+				<div className="cc-sub-row">
+					<span>上下文窗口</span>
+					<strong aria-live="polite">可用上下文 {subscriptionWindow(selected).toLocaleString("en-US")} Token</strong>
+				</div>
+				<div className="pi-window-options" role="group" aria-label="上下文窗口">
+					{windows.map(n => <button key={n} type="button" aria-pressed={n === nominal}
+						disabled={!!loading || !!blocked} onClick={() => setChoice(n)}>
+						{n / 1000}K{n === offer?.contextWindow ? " · 默认" : ""}
+					</button>)}
+				</div>
+			</div>}
 			<div className="pi-window-summary" aria-live="polite">
-				<strong>可用上下文 {subscriptionWindow(selected).toLocaleString("en-US")} Token</strong>
+				{windows.length <= 1 && <strong>可用上下文 {subscriptionWindow(selected).toLocaleString("en-US")} Token</strong>}
 				{selected?.contextWindow
-					? <span>{selected.contextSource === "cache" ? "Codex 本机目录" : "模型目录"} · 默认 {selected.contextWindow.toLocaleString("en-US")}
+					? <span>{selected.contextSource === "cache" ? "Codex 本机目录" : "模型目录"} · 窗口 {nominal?.toLocaleString("en-US")}
 						{selected.effectiveContextWindowPercent ? " · 可用 " + selected.effectiveContextWindowPercent + "%" : ""}
-						{selected.maxContextWindow && selected.maxContextWindow > selected.contextWindow
-							? " · 可选上限 " + selected.maxContextWindow.toLocaleString("en-US") + "（未启用）" : ""}</span>
+						{selected.windowOverride && selected.windowOverride > selected.contextWindow ? " · 长上下文可能消耗更多额度" : ""}</span>
 					: <span>未获取模型容量，暂用保守估值。可刷新状态后重新应用。</span>}
 			</div>
-			<p className="subtle-note">将用于当前普通会话和新会话。独立配置的子 Agent、评审和 Multi 仍按各自的模型计费。</p>
+			<p className="subtle-note">应用后将切换当前会话和新会话的模型。</p>
 		</div>}
 		{status?.blocked && <p className="live-error" role="alert">当前账号暂时无法使用普通订阅额度。</p>}
 		{blocked && <p className="subtle-note" role="status">{blocked}</p>}
-		<div className="cc-sub-row">
-			{connected && <button type="button" className="secondary-button" disabled={!!blocked} onClick={() => save(null)}>断开订阅</button>}
-			{ready && <button type="button" className="primary-button" disabled={!!loading || !!blocked || !model || status.blocked}
-				onClick={() => save(model)}>{connected ? "设为默认并使用" : "连接并使用"}</button>}
-		</div>
+		{connected && <div><button type="button" className="cc-mini-btn" disabled={!!blocked} onClick={() => save(null)}>断开订阅</button></div>}
+		{actions && ready && createPortal(
+			<button type="button" data-save-subscription className="primary-button" disabled={!!loading || !!blocked || !model || status.blocked}
+				onClick={() => save(model, selected?.windowOverride ?? null)}>{connected ? "设为默认并使用" : "连接并使用"}</button>, actions)}
 	</div>;
 }

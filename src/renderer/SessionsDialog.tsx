@@ -362,10 +362,10 @@ export function SessionsDialog({
 					会话分支树
 				</button>
 				<button type="button" role="tab" aria-selected={tab === "cli"} onClick={() => setTab("cli")}>
-					Pi CLI 历史 ({cliSessions.length})
+					Pi CLI 历史 {!!cliSessions.length && <>({cliSessions.length})</>}
 				</button>
 				<button type="button" role="tab" aria-selected={tab === "subagents"} onClick={() => setTab("subagents")}>
-					<Bot size={13} /> 子 Agent ({allSubagents.length})
+					<Bot size={13} /> 子 Agent {!!allSubagents.length && <>({allSubagents.length})</>}
 				</button>
 			</SlidingTabList>
 
@@ -394,7 +394,7 @@ export function SessionsDialog({
 						) : renderedTree.length > 0 ? (
 							renderedTree
 						) : (
-							<p className="subtle-note">当前会话暂无对话节点。</p>
+							<div className="pi-task-empty"><strong>当前会话暂无对话节点。</strong><span>发送第一条消息后，可以从历史节点创建分支。</span></div>
 						)}
 					</div>
 				</div>
@@ -418,7 +418,7 @@ export function SessionsDialog({
 								</button>
 							</div>
 						))}
-						{!cliSessions.length && <p className="subtle-note">未发现可导入的 Pi CLI 历史会话。</p>}
+						{!cliSessions.length && <div className="pi-task-empty"><strong>未发现可导入的 Pi CLI 历史会话。</strong><span>在 Pi CLI 中保存的会话可以从这里导入。</span></div>}
 					</div>
 				</div>
 			)}
@@ -477,7 +477,7 @@ export function SessionsDialog({
 								)}
 							</div>
 						))}
-						{!allSubagents.length && <p className="subtle-note">暂无子 Agent 会话。</p>}
+						{!allSubagents.length && <div className="pi-task-empty"><strong>暂无子 Agent 会话。</strong><span>委派任务后，可以在这里查看子 Agent 的执行记录。</span></div>}
 					</div>
 				</div>
 			)}

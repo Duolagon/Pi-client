@@ -250,13 +250,19 @@
 .pi-tier.custom .cc-select-trigger { color: var(--cl-clay); }
 .cl-composer-box .cl-skills:empty { display: none; }
 .cl-composer-box .cl-skills .cl-skills-list { left: 0; right: auto; }
-.cl-composer .cc-telemetry-hud { max-height: min(470px, var(--pi-hud-space, 45vh)); }
+.cl-skills-list .cc-skills-items button { flex: none; }
+.cl-skills-list .cc-skill-name { white-space: normal; overflow-wrap: anywhere; line-height: 1.45; }
+.cl-skills-list .cc-skill-desc { line-height: 1.5; }
+.cl-composer .cc-telemetry-actions > button { white-space: nowrap; padding-inline: 5px; gap: 4px; font-size: 12px; min-height: 32px; }
+.cl-composer .cc-telemetry-actions { padding-top: 10px; }
+.cl-composer .cc-telemetry-hud { width: min(348px, calc(100vw - 36px)); max-height: min(470px, var(--pi-hud-space, 45vh)); }
 .cc-dock-right .cc-status-line { max-width: 190px; }
 .cc-dock-right .cc-status-hud-trigger { margin: 0; }
 @container composer (max-width: 590px) {
 	.cc-dock-right .cc-status-line { max-width: 82px; }
 	.cc-dock-right .cc-status-item { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 	.cc-dock-right .cc-status-ctx { flex: none; }
+	.cc-dock-right .pi-window-used { display: none; }
 	.cc-dock-right .cc-status-hud-trigger { font-size: 11px; padding-inline: 2px; }
 }
 .cl-composer .cc-status-hud-trigger { min-width: 30px; justify-content: center; }
@@ -338,12 +344,7 @@ dialog.modal::backdrop { background-color: #10132238; backdrop-filter: blur(3px)
 
 /* Shared hierarchy for secondary editors and evidence. Keep the identity
    illustration in the optional theme. Verdict and source stay in all themes. */
-.modal .cc-agent-item .cc-agent-item-main strong {
-	display: block;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
+.modal .cc-agent-item .cc-agent-item-main strong { display: block; white-space: normal; overflow-wrap: anywhere; line-height: 1.4; }
 .modal .cc-agent-item .cc-agent-item-main small { font-size: 12px; line-height: 1.5; }
 .modal :is(.cc-editor-fields, .cc-settings-fields) .field-label > small { line-height: 1.6; }
 .modal .cc-settings-nav .cc-hub-jump-btn { padding-inline-start: 14px; }
@@ -395,6 +396,31 @@ dialog.modal::backdrop { background-color: #10132238; backdrop-filter: blur(3px)
 .pi-settings-results { min-width: 0; padding: 28px; overflow: auto; display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
 .pi-settings-results p,.pi-window-summary span,.pi-review-source { color: var(--cl-2); font-size: 12px; line-height: 1.65; }
 .pi-window-summary { display: grid; gap: 4px; background: var(--cl-soft); padding: 12px; border-radius: 10px; font-size: 13px; }
+.pi-context-panel .cc-context-head, .pi-context-meta { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-variant-numeric: tabular-nums; }
+.pi-context-panel .cc-context-meter-wrap { padding: 15px; gap: 11px; }
+.pi-context-meta, .pi-context-details { font-size: 12px; color: var(--cl-2); line-height: 1.6; }
+.pi-context-details summary { cursor: pointer; color: var(--cl-1); }
+.pi-context-details div { padding: 5px 0 0 14px; }
+.pi-context-panel .cc-context-controls { padding-top: 12px; border-top: 1px solid var(--cl-line-soft); gap: 8px 24px; }
+.pi-context-panel .cc-context-controls label { padding: 0; }
+.pi-context-panel .cc-compact-row > :is(input,button) { min-height: 36px; font-size: 13px; padding: 7px 12px; }
+.pi-context-panel .cc-context-tips { line-height: 1.65; }
+.cc-subscription .live-settings-intro p { margin: 2px 0 0; }
+.cc-settings-main .cc-subscription { gap: 10px; }
+.pi-window-controls { display: grid; gap: 7px; margin-top: 8px; }
+.pi-window-controls strong { font-size: 13px; color: var(--cl-1); }
+@media (max-height: 710px) {
+	.cc-settings-main .cc-sub-account { padding: 9px 12px; gap: 6px; }
+	.cc-settings-main .pi-window-summary { padding: 6px 10px; }
+	.cc-settings-main .pi-window-controls { margin-top: 3px; }
+}
+.pi-window-options { display: flex; gap: 3px; background: var(--cl-soft); border-radius: 10px; padding: 3px; }
+.pi-window-options button { flex: 1; padding: 6px 2px; min-height: 32px; color: var(--cl-2); font-size: 12px; border-radius: 8px; font-variant-numeric: tabular-nums; }
+.pi-window-options button:hover:not(:disabled):not([aria-pressed="true"]) { background: var(--cl-hover); }
+.pi-window-options button[aria-pressed="true"] { background: var(--cl-1); color: var(--cl-bg); font-weight: 600; }
+.pi-window-options button:focus-visible { outline: 2px solid var(--cl-clay); outline-offset: 1px; }
+.pi-window-options button:disabled { opacity: .6; }
+.cc-status-ctx .pi-window-badge { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .pi-review-source { display: block; overflow-wrap: anywhere; font-family: var(--mono); max-height: 4.95em; overflow: auto; }
 .modal .cc-list-scroll > :is(.cc-tool-ctrl-row,.cc-rule-row) { flex-shrink: 0; }
 .modal .cc-tool-ctrl-row:has(.pi-tool-description[open]) { align-items: flex-start; }
@@ -403,11 +429,27 @@ dialog.modal::backdrop { background-color: #10132238; backdrop-filter: blur(3px)
 .pi-tool-description summary { cursor: pointer; width: fit-content; max-width: 100%; padding: 3px 0; }
 .pi-tool-description summary:hover { color: var(--cl-clay); }
 .pi-tool-description p { white-space: pre-wrap; overflow-wrap: anywhere; padding: 9px; background: var(--cl-soft); border-radius: 8px; line-height: 1.65; }
-.modal .cc-rule-form { display: grid; grid-template-columns: minmax(135px,1fr) 1fr 1.25fr 1.25fr auto; align-items: center; gap: 7px; }
+.modal .cc-rule-form {
+	display: grid;
+	grid-template-columns: 136px repeat(3,minmax(0,1fr)) auto;
+	align-items: end;
+	gap: 10px;
+	flex: none;
+}
+.modal .cc-rule-form :is(label,.pi-rule-action) { display: grid; gap: 6px; color: var(--cl-2); font-size: 12px; min-width: 0; }
+.modal .cc-rule-form :is(input,.cc-select-popover,.cc-select-trigger) { width: 100%; min-width: 0; }
+.modal .cc-hook-form { gap: 9px; }
+.modal .cc-hook-form input { height: 34px; font-size: 13px; padding: 0 10px; flex-basis: 240px; }
+.modal .cc-rewind-layout.is-empty { grid-template-columns: minmax(0,1fr); min-height: 240px; }
+.modal .cc-rewind-layout.is-empty .cc-rewind-list { border: 0; padding: 0; }
+.modal .cc-rewind-layout.is-empty :is(.cc-rewind-list:empty,.cc-rewind-detail:empty) { display: none; }
+.modal .cc-status-card .pi-status-path { white-space: normal; overflow-wrap: anywhere; line-height: 1.5; }
+
 .modal .pi-task-empty { display: flex; flex-direction: column; align-items: center; gap: 9px; margin: 22px auto; text-align: center; padding: 12px; color: var(--cl-2); line-height: 1.6; font-size: 13px; }
 .pi-task-empty strong { color: var(--cl-1); font-size: 15px; font-weight: 600; }
 .pi-task-empty button { margin-top: 5px; }
 @media(max-width: 880px) {
-	.modal .cc-rule-form { grid-template-columns: 1fr 1fr auto; }
-	.modal .cc-rule-form input:first-of-type { grid-column: span 2; }
+	.modal .cc-rule-form { grid-template-columns: 136px minmax(0,1fr) minmax(0,1fr) auto; }
+	.modal .cc-rule-form label:first-of-type { grid-column: span 3; }
+	.modal .cc-rule-form label:nth-of-type(2) { grid-column: span 2; }
 }

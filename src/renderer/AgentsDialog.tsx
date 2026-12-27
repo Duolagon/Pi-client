@@ -12,6 +12,13 @@ import type {
 	ThinkingLevel,
 } from "../shared.ts";
 
+const builtinSummaries: Record<string, string> = {
+	"general-purpose": "通用任务执行",
+	Explore: "只读检索代码",
+	Plan: "只读规划方案",
+	Review: "只读审查变更",
+};
+
 const thinkingOptions: { value: ThinkingLevel | ""; label: string }[] = [
 	{ value: "", label: "继承父会话" },
 	{ value: "off", label: "关闭 (off)" },
@@ -258,7 +265,7 @@ export function AgentsDialog({
 							<Bot size={14} style={agent.color ? { color: agent.color } : undefined} />
 							<span className="cc-agent-item-main">
 								<strong>{agent.name}</strong>
-								<small>{agent.description}</small>
+								<small>{agent.scope === "builtin" ? builtinSummaries[agent.name] ?? agent.description : agent.description}</small>
 							</span>
 							<span className={`cc-agent-tag ${agent.scope}`}>{agent.scope === "builtin" ? "内置" : agent.readOnly ? "只读" : "可写"}</span>
 						</button>

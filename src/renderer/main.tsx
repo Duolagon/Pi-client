@@ -1462,9 +1462,19 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	}, [api]);
 	const keydownHandlerRef = useRef<(event: KeyboardEvent) => void>(() => {});
 	keydownHandlerRef.current = (event: KeyboardEvent) => {
+		const target = event.target as HTMLElement | null;
+		if (event.key === "Escape" && pane === "changes" && viewportWidth <= 860 && !event.defaultPrevented &&
+			!event.isComposing && !event.repeat && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey &&
+			(target === document.body || target?.closest?.(".workspace-review")) &&
+			!target?.closest?.("input, textarea, select, [contenteditable], [role=combobox]") &&
+			!document.querySelector("dialog[open], [role=dialog], [role=alertdialog], [role=menu], [role=listbox]")) {
+			event.preventDefault();
+			setPane(null);
+			requestAnimationFrame(() => composerInputRef.current?.focus({ preventScroll: true }));
+			return;
+		}
 		if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
 		const lower = event.key.toLowerCase();
-		const target = event.target as HTMLElement | null;
 		const inTerminal = Boolean(target?.closest?.(".cc-interactive-terminal"));
 		const modalOpen = Boolean(document.querySelector("dialog.modal[open]"));
 		const isMac = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);

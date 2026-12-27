@@ -1,3 +1,4 @@
+import { PERMISSION_LABEL, THINKING_HINT } from "./model-labels.ts";
 import { SubscriptionStrip, type AccountView } from "./SubscriptionUsage.tsx";
 import { CHATGPT_PROVIDER } from "../chatgpt-types.ts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -25,14 +26,6 @@ const REFERENCE_STATUS_LABEL: Record<FileReferenceAvailability, string> = {
 	untrusted: "项目尚未授权载入",
 	unavailable: "无法自动载入",
 };
-const PERMISSION_LABEL: Record<PermissionMode, string> = {
-	ask: "手动确认",
-	acceptEdits: "接受编辑",
-	plan: "计划模式",
-	auto: "全部放行",
-	dontAsk: "不询问（未放行即拒绝）",
-	read: "只读模式",
-};
 const PERMISSION_SHORT_LABEL: Record<PermissionMode, string> = {
 	ask: "手动确认",
 	acceptEdits: "接受编辑",
@@ -40,14 +33,6 @@ const PERMISSION_SHORT_LABEL: Record<PermissionMode, string> = {
 	auto: "全部放行",
 	dontAsk: "不询问",
 	read: "只读",
-};
-const THINKING_HINT: Record<string, string> = {
-	off: "关闭",
-	minimal: "极简",
-	low: "低",
-	medium: "中",
-	high: "高",
-	xhigh: "极高",
 };
 export type BuiltinSlashAction =
 	| "compact"
@@ -1207,9 +1192,7 @@ export function LiveComposer({
 									disabled={changing || running || !snapshot.thinkingLevels.length}
 									options={snapshot.thinkingLevels.map((level) => ({
 										value: level,
-										label: level,
-										shortLabel: THINKING_HINT[level] ?? level,
-										hint: THINKING_HINT[level],
+										label: THINKING_HINT[level] ?? level,
 									}))}
 									onChange={(val) => void command({ type: "set_thinking_level", level: val as ThinkingLevel })}
 								/>
@@ -1300,7 +1283,7 @@ export function LiveComposer({
 													className={idx === activeSkill ? "active" : undefined}
 													onMouseEnter={() => setSkillsIndex(idx)}
 													onClick={() => pickSkill(item.name)}
-													title={item.description}
+													title={"/" + item.name + (item.description ? "\n" + item.description : "")}
 												>
 													<span className="cc-skill-name">/{item.name}</span>
 													<span className="cc-skill-desc">{item.description || item.source}</span>

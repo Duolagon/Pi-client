@@ -415,7 +415,7 @@ export function SettingsDialog({
 		setMakeDefault(draft?.makeDefault ?? false);
 		clearResult();
 	};
-	const [multiActions, setMultiActions] = useState<HTMLDivElement | null>(null);
+	const [footerActions, setFooterActions] = useState<HTMLDivElement | null>(null);
 	const [multiDirty, setMultiDirty] = useState(false);
 	const otherDrafts = presets.filter((item) => connectionDrafts.current.has(item.provider));
 	const activeSection = connectionOnly ? "connection" : section;
@@ -438,7 +438,8 @@ export function SettingsDialog({
 		const target = pane?.querySelector<HTMLElement>(`[aria-label="${focusRequest.label}"]:enabled`)
 			?? pane?.querySelector<HTMLElement>("input:enabled, button:enabled, textarea:enabled");
 		target?.focus({ preventScroll: true });
-		target?.scrollIntoView({ block: "center" });
+		if (pane) pane.scrollTop = 0;
+		target?.scrollIntoView({ block: "nearest" });
 		setFocusRequest(undefined);
 	}, [focusRequest, pending]);
 	const reportField = (target: Section, label: string, message: string) => {
@@ -511,7 +512,7 @@ export function SettingsDialog({
 		setApi(preset.api);
 		clearResult();
 	};
-	const saveSubscription = async (chatgptModel: string | null) => {
+	const saveSubscription = async (chatgptModel: string | null, chatgptWindow?: number | null) => {
 		if (pending || busy) return;
 		if (!chatgptModel && !await confirm({
 			title: "断开 ChatGPT 订阅？",
@@ -521,7 +522,7 @@ export function SettingsDialog({
 		clearResult();
 		setSaving(true);
 		try {
-			const next = await window.pi.saveSettings({ permission: settings.permission, theme: settings.theme, chatgptModel });
+			const next = await window.pi.saveSettings({ permission: settings.permission, theme: settings.theme, chatgptModel, chatgptWindow });
 			apply(next);
 			if (next.engineError) {
 				setError(next.engineError);
@@ -706,7 +707,7 @@ export function SettingsDialog({
 	};
 	const [extensionsExpanded, setExtensionsExpanded] = useState(false);
 	const navItems = [
-		{ id: "connection" as const, label: "连接与模型", keywords: "chatgpt gpt 订阅 codex 订阅额度 剩余额度 周额度 订阅用量", icon: Plug },
+		{ id: "connection" as const, label: "连接与模型", keywords: "chatgpt gpt 订阅 codex 订阅额度 剩余额度 周额度 订阅用量 上下文窗口 872k 500k 272k", icon: Plug },
 		{ id: "appearance" as const, label: "权限与外观", keywords: "", icon: ShieldCheck },
 		{ id: "budget" as const, label: "预算与通知", keywords: "", icon: Bell },
 		{ id: "network" as const, label: "网络与证书", keywords: "", icon: Globe },
@@ -737,7 +738,7 @@ export function SettingsDialog({
 		? (navQuery ? hubItems.filter((item) => `${item.label} ${item.keywords}`.toLowerCase().includes(navQuery)) : hubItems)
 		: [];
 	const preview = navQuery && !visibleNavItems.length;
-	const subscriptionQuery = (query: string) => /gpt|订阅|codex|chat|额度|用量/.test(query);
+	const subscriptionQuery = (query: string) => /gpt|订阅|codex|chat|额度|用量|上下文|872k|500k|272k/.test(query);
 	const clearSearch = () => {
 		setNavFilter("");
 		searchRef.current?.focus();
@@ -779,7 +780,8 @@ export function SettingsDialog({
 						event.preventDefault();
 						event.stopPropagation();
 						if (preview) return;
-						if (activeSection === "multi") multiActions?.querySelector<HTMLButtonElement>("[data-save-profile]")?.click();
+						if (activeSection === "multi") footerActions?.querySelector<HTMLButtonElement>("[data-save-profile]")?.click();
+						else if (showChatGPT) footerActions?.querySelector<HTMLButtonElement>("[data-save-subscription]")?.click();
 						else if (!saveBlocked) event.currentTarget.requestSubmit();
 					}
 				}}
@@ -925,7 +927,7 @@ export function SettingsDialog({
 				</section>}
 				<div className="cc-settings-main" hidden={!!preview}>
 				{(activeSection === "multi" || multiDirty) && <div className="cc-settings-pane" hidden={activeSection !== "multi"}>
-					<MultiProfileEditor settings={settings} apply={apply} actions={activeSection === "multi" ? multiActions : null} onDirty={setMultiDirty} />
+					<MultiProfileEditor settings={settings} apply={apply} actions={activeSection === "multi" ? footerActions : null} onDirty={setMultiDirty} />
 				</div>}
 				<div key={activeSection} className="cc-settings-pane cc-settings-fields" hidden={activeSection === "multi"}
 					onTransitionEnd={(event) => {
@@ -944,6 +946,8 @@ export function SettingsDialog({
 				</div>
 				{showChatGPT ? <ChatGPTConnection
 					connected={!!settings.chatgpt?.enabled}
+					savedModels={settings.chatgpt?.models}
+					actions={footerActions}
 					current={settings.defaultModel?.provider === CHATGPT_PROVIDER ? settings.defaultModel.id : undefined}
 					blocked={pending ? "正在保存…" : busy ? "请等当前任务结束后再切换连接。" :
 						hasUnsavedSettings ? "请先保存或放弃其他设置更改，再切换订阅连接。" : undefined}
@@ -1823,7 +1827,7 @@ export function SettingsDialog({
 						</div>
 					)}
 					<p className="subtle-note live-settings-security">
-						{showChatGPT ? "登录凭据由 Codex 管理。刷新状态不会发送对话。"
+						{showChatGPT ? "窗口只对 Pi 生效，不更改 Codex 设置。"
 							: activeSection === "multi"
 							? "仅保存不会切换方案。保存并应用会让后续任务使用新方案。"
 							: activeSection === "connection"
@@ -1855,7 +1859,7 @@ export function SettingsDialog({
 						<button type="button" disabled={pending} className="secondary-button" onClick={() => void requestClose()}>
 							取消
 						</button>
-						<div ref={setMultiActions} className="cc-profile-actions" />
+						<div ref={setFooterActions} className="cc-profile-actions" />
 						{activeSection !== "multi" && !showChatGPT && (
 							<button
 								type="submit"

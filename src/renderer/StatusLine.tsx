@@ -1,5 +1,5 @@
 import { findModel, subscriptionSummary } from "../model-budget.ts";
-import { CHATGPT_PROVIDER, unknownSubscriptionWindow } from "../chatgpt-types.ts";
+import { activeSubscriptionWindow, CHATGPT_PROVIDER, unknownSubscriptionWindow } from "../chatgpt-types.ts";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Archive, BarChart3, Layers } from "lucide-react";
 import type { Provider, ProviderBalanceResult, Snapshot } from "../shared.ts";
@@ -203,6 +203,10 @@ export function StatusLine({
 	const value = model?.provider === CHATGPT_PROVIDER ? current?.equivalent : current?.cost;
 	const equivalent = sub && (sub.unpriced === sub.tokens ? "暂无报价" : sessionDollars(sub.equivalent) + (sub.unpriced ? "（部分）" : ""));
 	const contextWindow = contextUsage?.contextWindow ?? model?.contextWindow;
+	const nominal = model?.provider === CHATGPT_PROVIDER
+		? activeSubscriptionWindow(snapshot.settings.chatgpt?.models.find(m => m.id === model.id), contextWindow) : undefined;
+	const capacity = nominal ? nominal / 1000 + "K" : undefined;
+	const capacityTitle = capacity ? capacity + " 窗口 · 可用 " + contextWindow?.toLocaleString("en-US") + " Token · " : "";
 	const estimatedWindow = model?.provider === CHATGPT_PROVIDER && contextWindow === unknownSubscriptionWindow &&
 		!snapshot.settings.chatgpt?.models.find(m => m.id === model.id)?.contextWindow;
 	const provider = desktopProvider(model?.provider);
@@ -211,7 +215,7 @@ export function StatusLine({
 	const balance = balanceLabel(useProviderBalance(provider, balanceEnabled, running));
 	const modelName = model ? model.name || model.id : undefined;
 	const visibleModelName = hideModel ? undefined : modelName;
-	const showUsage = Boolean(contextPending || contextPct !== undefined || tokens.total > 0 || recordedCost > 0 ||
+	const showUsage = Boolean(capacity || contextPending || contextPct !== undefined || tokens.total > 0 || recordedCost > 0 ||
 		snapshot.reservedCostUsd || snapshot.recentRequests?.length);
 	const interactive = Boolean(onOpenContext || onOpenStats || stats || showUsage || balance);
 	const idle = hideModel && !showUsage && Boolean(snapshot.active && interactive);
@@ -222,9 +226,9 @@ export function StatusLine({
 			<button
 				type="button"
 				className="cc-status-hud-trigger"
-				aria-label={contextPct !== undefined ? "上下文 " + Math.round(contextPct) + "%，查看用量与费用" : undefined}
+				aria-label={capacity || contextPct !== undefined ? capacityTitle + (contextPct !== undefined ? "上下文 " + Math.round(contextPct) + "%，" : "") + "查看用量与费用" : undefined}
 				aria-expanded={interactive ? hudOpen : undefined}
-				title={(contextPct === undefined ? "" : "上下文 " + Math.round(contextPct) + "% · ") + "点击查看上下文与费用明细"}
+				title={capacityTitle + (contextPct === undefined ? "" : "上下文 " + Math.round(contextPct) + "% · ") + "点击查看上下文与费用明细"}
 				onClick={() => {
 					if (interactive) setHudOpen((v) => !v);
 				}}
@@ -235,14 +239,20 @@ export function StatusLine({
 					</span>
 				)}
 				{idle && !balance && <span className="cc-status-item">用量详情</span>}
-				{contextPct !== undefined && (
+				{capacity ? (
+					<span className="cc-status-item cc-status-ctx">
+						{contextPct !== undefined && <ContextRing pct={contextPct} />}
+						<span className="pi-window-badge">{capacity}</span>
+						{contextPct !== undefined && contextPct >= 65 && <span className="pi-window-used">{Math.round(contextPct)}%</span>}
+					</span>
+				) : contextPct !== undefined && (
 					<span className="cc-status-item cc-status-ctx">
 						<ContextRing pct={contextPct} />
 						<span className={contextPct < 65 ? "visually-hidden" : undefined}>上下文 {Math.round(contextPct)}%</span>
 					</span>
 				)}
-				{contextPending && <span className="cc-status-item cc-status-ctx">上下文待更新</span>}
-				{showUsage && !contextPending && contextPct === undefined && tokens && tokens.total > 0 && (
+				{!capacity && contextPending && <span className="cc-status-item cc-status-ctx">上下文待更新</span>}
+				{!capacity && showUsage && !contextPending && contextPct === undefined && tokens && tokens.total > 0 && (
 					<span className="cc-status-item">
 						累计 {tokens.total < 1000 ? tokens.total : Math.round(tokens.total / 1000) + "k"} tok
 					</span>
@@ -268,15 +278,15 @@ export function StatusLine({
 				{(hudRef) => (
 					<div ref={hudRef} className="cc-telemetry-hud" role="region" aria-label="会话遥测明细">
 						<div className="cc-telemetry-head">
-							<strong>会话用量与遥测</strong>
+							<strong>会话用量</strong>
 							{modelName && <span className="cc-source-tag">{modelName}</span>}
 						</div>
 						<div className="cc-telemetry-meter">
 							<div className="cc-telemetry-meter-row">
-								<span>上下文窗口{estimatedWindow ? "（估算）" : ""}</span>
+								<span>上下文窗口{capacity ? " · " + capacity : ""}{estimatedWindow ? "（估算）" : ""}</span>
 								<strong>
-									{contextPct !== undefined ? `${contextPct.toFixed(1)}%` : contextPending ? "待更新" : "暂无用量"}
-									{contextWindow ? ` · ${Math.round(contextWindow / 1000)}k` : ""}
+									{contextPct !== undefined ? `${(contextPct > 0 && contextPct < 0.1 ? "<0.1" : contextPct.toFixed(1))}%` : contextPending ? "待更新" : "暂无用量"}
+									{contextWindow && capacity ? " · 可用 " + contextWindow.toLocaleString("en-US") : contextWindow ? ` · ${Math.round(contextWindow / 1000)}k` : ""}
 								</strong>
 							</div>
 							{contextPct !== undefined && (

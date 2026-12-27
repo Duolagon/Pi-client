@@ -1,5 +1,6 @@
+import { PERMISSION_LABEL, THINKING_HINT } from "./model-labels.ts";
 import { useExitGuard } from "./useExitGuard.ts";
-import { CHATGPT_PROVIDER, unknownSubscriptionWindow } from "../chatgpt-types.ts";
+import { activeSubscriptionWindow, CHATGPT_PROVIDER, unknownSubscriptionWindow } from "../chatgpt-types.ts";
 import { useReducer, useEffect, useRef, useState } from "react";
 import { Archive, BookOpen, Info, Layers, Plus, Save, Sparkles, Trash2 } from "lucide-react";
 import { Modal } from "../prototype/ui.tsx";
@@ -210,12 +211,13 @@ export function MemoryStatusDialog({
 	const subscription = model?.provider === CHATGPT_PROVIDER;
 	const advertised = subscription ? (snapshot.subscriptionAccount?.models.find(m => m.id === model.id)
 		?? snapshot.settings.chatgpt?.models.find(m => m.id === model.id)) : undefined;
+	const nominal = subscription ? activeSubscriptionWindow(snapshot.settings.chatgpt?.models.find(m => m.id === model.id), totalWindow) : undefined;
 	const fallback = subscription && totalWindow === unknownSubscriptionWindow && !advertised?.contextWindow;
 	const autoCompactionEnabled = report?.autoCompactionEnabled ?? snapshot.state?.autoCompactionEnabled ?? null;
 	const compactionThreshold = report?.compactionThreshold ?? null;
 	const waitingForUsage = totalTokens === null && (ctxUsage?.tokens === null || snapshot.messages.some((message) => message.role === "compactionSummary"));
 	const usageLabel = contextPercent !== null && totalTokens !== null && totalWindow !== null
-		? `上下文占用 ${Math.round(contextPercent)}%（${totalTokens.toLocaleString()} / ${totalWindow.toLocaleString()} tokens）`
+		? `上下文占用 ${contextPercent > 0 && contextPercent < 1 ? "<1" : Math.round(contextPercent)}%（${totalTokens.toLocaleString()} / ${totalWindow.toLocaleString()} tokens）`
 		: waitingForUsage ? "上下文占用待更新" : "暂无上下文用量";
 
 	return (
@@ -362,7 +364,7 @@ export function MemoryStatusDialog({
 				)}
 
 				{tab === "context" && (
-					<div className="cc-controls-body">
+					<div className="cc-controls-body pi-context-panel">
 						<div className="cc-context-meter-wrap">
 							<div className="cc-context-head">
 								<strong>{usageLabel}</strong>
@@ -376,19 +378,18 @@ export function MemoryStatusDialog({
 									<div className="cc-ctx-seg conv" style={{ width: `${Math.min(100, Math.max(0, contextPercent ?? 0))}%` }} />
 								</div>
 							)}
-							{subscription && <small className="subtle-note">
-								{fallback ? "未获取模型容量，当前窗口为保守估值。" : "使用当前订阅模型的可用窗口。"}
-								Codex 单次传输另限 1,048,576 个字符，超限时会先缩短工具输出，再精简早期记录。
-							</small>}
-							<div className="cc-context-legend">
-								{report && <span>下次请求开销估算 · 指令与规则约 {estimatedInstructions.toLocaleString()} Token · 工具与 MCP 约 {estimatedTools.toLocaleString()} Token（{report.activeToolsCount ?? activeToolsCount} 个工具）</span>}
-								{deferredToolNames.length > 0 && <span title={deferredToolNames.join("、")}>延迟加载 {deferredToolNames.length} 个工具</span>}
-								<span title="缓存读取量占输入、缓存读取和缓存写入总量的比例">
-									会话累计缓存命中率 {report?.cacheHitPercent === undefined ? "暂无数据" : report.cacheHitPercent.toFixed(1) + "%"}
-								</span>
-							</div>
+							{subscription && <div className="pi-context-meta">
+								{fallback ? "未获取模型容量，使用保守估值。" : nominal ? "订阅窗口 " + nominal / 1000 + "K" : "订阅模型"}
+								{report?.cacheHitPercent !== undefined && <span>缓存命中率 {report.cacheHitPercent.toFixed(1)}%</span>}
+							</div>}
 						</div>
-
+						{report && <details className="pi-context-details">
+							<summary>下次请求开销估算{subscription ? "与传输限制" : ""}</summary>
+							<div>指令与规则约 {estimatedInstructions.toLocaleString()} Token · 工具与 MCP 约 {estimatedTools.toLocaleString()} Token（{report.activeToolsCount ?? activeToolsCount} 个工具）</div>
+							{deferredToolNames.length > 0 && <div title={deferredToolNames.join("、")}>延迟加载 {deferredToolNames.length} 个工具</div>}
+							{!subscription && <div>会话累计缓存命中率 {report.cacheHitPercent === undefined ? "暂无数据" : report.cacheHitPercent.toFixed(1) + "%"}</div>}
+							{subscription && <div>单次传输上限为 1,048,576 个字符。超限时先缩短工具输出，再精简早期记录。原始会话保留。</div>}
+						</details>}
 						<div className="cc-context-controls">
 							<label className="live-setting-toggle">
 								<input
@@ -397,7 +398,7 @@ export function MemoryStatusDialog({
 									disabled={autoCompactionEnabled === null || !onToggleAutoCompaction}
 									onChange={(e) => void onToggleAutoCompaction?.(e.target.checked).then(() => setReportRevision((current) => current + 1)).catch(fail)}
 								/>
-								自动上下文压缩（autoCompaction）
+								自动压缩上下文
 							</label>
 							<label className="live-setting-toggle">
 								<input
@@ -405,17 +406,17 @@ export function MemoryStatusDialog({
 									checked={report?.autoRetryEnabled ?? true}
 									onChange={(e) => void onToggleAutoRetry?.(e.target.checked).then(() => setReportRevision((current) => current + 1)).catch(fail)}
 								/>
-								瞬态错误自动重试（autoRetry）
+								临时错误自动重试
 							</label>
 						</div>
 						{autoCompactionEnabled && compactionThreshold !== null && (
-							<span className="subtle-note">按容量自动压缩在占用超过 {compactionThreshold.toLocaleString()} tokens 时触发。</span>
+							<span className="subtle-note">占用超过 {compactionThreshold.toLocaleString()} tokens 时自动压缩。</span>
 						)}
 
 						<div className="cc-compact-row">
 							<input
 								aria-label="自定义压缩指令"
-								placeholder="可选压缩保留指令（例如：仅保留接口契约、待修 Bug 与当前文件路径）…"
+								placeholder="希望压缩后保留哪些内容？（选填）"
 								value={compactInstructions}
 								onChange={(e) => setCompactInstructions(e.target.value)}
 							/>
@@ -425,13 +426,13 @@ export function MemoryStatusDialog({
 								disabled={!snapshot.active || snapshot.messages.length === 0 || !onCompact}
 								onClick={() => void onCompact?.(compactInstructions.trim() || undefined).then(() => { setCompactInstructions(""); close(); })}
 							>
-								<Archive size={13} /> 立即 /compact 压缩
+								<Archive size={13} /> 立即压缩
 							</button>
 						</div>
 
 						{report && report.optimizationTips.length > 0 && (
 							<div className="cc-context-tips">
-								<strong>优化建议：</strong>
+								<strong>优化建议</strong>
 								<ul>
 									{report.optimizationTips.map((tip) => (
 										<li key={tip}>{tip}</li>
@@ -452,12 +453,12 @@ export function MemoryStatusDialog({
 							</div>
 							<div className="cc-status-card">
 								<span>权限与思考强度</span>
-								<strong>{snapshot.settings.permission}</strong>
-								<small>思考：{snapshot.state?.thinkingLevel ?? "off"}{snapshot.settings.sandbox ? " · Seatbelt 沙箱" : ""}</small>
+								<strong>{PERMISSION_LABEL[snapshot.active?.permissionMode ?? snapshot.settings.permission]}</strong>
+								<small>思考：{THINKING_HINT[snapshot.state?.thinkingLevel ?? "off"] ?? snapshot.state?.thinkingLevel}{snapshot.settings.sandbox ? " · Seatbelt 沙箱" : ""}</small>
 							</div>
 							<div className="cc-status-card">
 								<span>上下文使用</span>
-									<strong>{contextPercent !== null ? `${Math.round(contextPercent)}%` : "待统计"}</strong>
+									<strong>{contextPercent !== null ? contextPercent > 0 && contextPercent < 1 ? "<1%" : `${Math.round(contextPercent)}%` : "待统计"}</strong>
 								<small>
 										{totalTokens !== null && totalWindow !== null ? `${totalTokens.toLocaleString()} / ${totalWindow.toLocaleString()} tokens` : "等待统计"}
 								</small>
@@ -472,7 +473,7 @@ export function MemoryStatusDialog({
 							<div className="cc-status-card">
 								<span>工作目录与分支</span>
 								<strong>{gitBranch || "非 Git 仓库"}</strong>
-								<small>{snapshot.active?.project ?? "未打开项目"}</small>
+								<small title={snapshot.active?.project} className="pi-status-path">{snapshot.active?.project ?? "未打开项目"}</small>
 							</div>
 							<div className="cc-status-card">
 								<span>工具与 MCP 挂载</span>
