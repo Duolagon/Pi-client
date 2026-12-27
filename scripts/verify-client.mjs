@@ -1,3 +1,4 @@
+import { firstTestWindow } from "./test-window.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { access, chmod, cp, mkdir, mkdtemp, readFile, rm, stat, truncate, writeFile } from "node:fs/promises";
@@ -133,7 +134,7 @@ const checks = [];
 let previewServer;
 async function verifyClient() {
 	application = await electron.launch({ executablePath: executable, args: testArgs, env, timeout: 30000 });
-	page = await application.firstWindow();
+	page = await firstTestWindow(application);
 	page.setDefaultTimeout(15000);
 	const pageErrors = [];
 	page.on("pageerror", (error) => pageErrors.push(error.message));
@@ -309,8 +310,42 @@ async function verifyClient() {
 		await page.getByText("可用上下文 272,000 Token").waitFor();
 		await selectValue(selectControl("订阅模型"), "gpt-fixture-2");
 		await page.getByText("可用上下文 475,000 Token").waitFor();
-		await page.getByText(/可选上限 872,000（未启用）/).waitFor();
+		assert.equal(await button("500K · 默认").getAttribute("aria-pressed"), "true");
+		await button("272K").click();
+		await page.getByText("可用上下文 258,400 Token").waitFor();
+		await button("872K").click();
+		await page.getByText("可用上下文 828,400 Token").waitFor();
+		await button("872K").hover();
+		await delay(240);
+		const contrast = await button("872K").evaluate(el => {
+			const luminance = color => {
+				const [r, g, b] = color.match(/\d+/g).slice(0, 3).map(Number).map(n => n / 255)
+					.map(c => c < 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+				return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+			};
+			const style = getComputedStyle(el);
+			const a = luminance(style.color), b = luminance(style.backgroundColor);
+			return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+		});
+		assert.ok(contrast >= 4.5, "selected window stays readable on hover");
+		const visibleAction = () => button("连接并使用").evaluate(el => {
+			const r = el.getBoundingClientRect();
+			return r.top >= 0 && r.bottom <= innerHeight && el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+		});
+		assert.ok(await visibleAction(), "connection action should stay reachable without scrolling");
 		if (workspaceScreenshots) await page.screenshot({ path: join(workspaceScreenshots, "subscription-model.png"), animations: "disabled", scale: "css" });
+		const modelWindow = await application.browserWindow(page);
+		const modelBounds = await modelWindow.evaluate(w => w.getBounds());
+		await modelWindow.evaluate(w => w.setSize(780, 620));
+		await page.waitForFunction(() => innerWidth === 780 && !document.documentElement.dataset.resizing);
+		assert.ok(await visibleAction(), "connection action remains visible at minimum width");
+		assert.ok(await page.getByText("可用上下文 828,400 Token").evaluate(el => {
+			const r = el.getBoundingClientRect();
+			return el.contains(document.elementFromPoint(r.x + 2, r.bottom - 2));
+		}), "usable window must not be hidden by the footer");
+		if (workspaceScreenshots) await page.screenshot({ path: join(workspaceScreenshots, "subscription-small.png"), animations: "disabled", scale: "css" });
+		await modelWindow.evaluate((w, bounds) => w.setBounds(bounds), modelBounds);
+		await page.waitForFunction(width => innerWidth === width, modelBounds.width);
 		await selectValue(selectControl("订阅模型"), "gpt-fixture");
 		if (process.env.PI_SUB_SCREENSHOT) await page.getByRole("dialog").screenshot({ path: process.env.PI_SUB_SCREENSHOT, scale: "css" });
 		await button("连接并使用").click();
@@ -413,6 +448,39 @@ async function verifyClient() {
 		await until(async () => (await snapshot()).state?.model?.contextWindow === 475000, "subscription capacity survives reload");
 		checks.push("model switch aligns CLI capacity, effective context, automatic compaction and restored state");
 		await button("设置").click();
+		await selectValue(selectControl("订阅模型"), "gpt-fixture-2");
+		await button("872K").click();
+		await page.getByText("可用上下文 828,400 Token").waitFor();
+		await button("设为默认并使用").click();
+		await page.getByRole("dialog").waitFor({ state: "hidden" });
+		await until(async () => (await snapshot()).state.model.contextWindow === 828400, "apply 872K to the running model");
+		await submit("verify extended window");
+		await until(async () => (await readFile(join(root, "window-args"), "utf8")).includes("gpt-fixture-2 model_context_window=872000"), "nominal window reaches CLI");
+		await idle();
+		await page.reload();
+		await page.locator(".pi-window-badge", { hasText: "872K" }).waitFor();
+		assert.equal((await snapshot()).stats.contextUsage.contextWindow, 828400);
+		await page.locator(".cc-status-hud-trigger").click();
+		await page.getByText(/可用 828,400/).first().waitFor();
+		assert.ok(await page.locator(".cc-telemetry-actions button").evaluateAll(buttons => buttons.length > 0 && buttons.every(b => {
+			const range = document.createRange();
+			range.selectNodeContents(b.lastChild);
+			return b.scrollWidth <= b.clientWidth + 1 && range.getClientRects().length === 1;
+		})), "context actions must fit on a single line");
+		if (workspaceScreenshots) await page.screenshot({ path: join(workspaceScreenshots, "subscription-872-hud.png"), animations: "disabled", scale: "css" });
+		await page.keyboard.press("Escape");
+		await openMore("项目记忆与状态");
+		await page.getByRole("tab", { name: /上下文分析/ }).click();
+		await context.getByText(/订阅窗口 872K/).waitFor();
+		await context.getByText(/812,016 tokens/).waitFor();
+		assert.ok((await context.locator(".cc-compact-row input").boundingBox()).height >= 32);
+		if (workspaceScreenshots) await page.screenshot({ path: join(workspaceScreenshots, "subscription-872-context.png"), animations: "disabled", scale: "css" });
+		await page.keyboard.press("Escape");
+		await context.waitFor({ state: "hidden" });
+		await button("设置").click();
+		await button("872K").waitFor();
+		assert.equal(await button("872K").getAttribute("aria-pressed"), "true");
+		checks.push("872K reaches the isolated CLI, displays 828,400 usable tokens and compacts at 812,016 after reload");
 		await button("断开订阅").click();
 		await page.getByRole("dialog", { name: "断开 ChatGPT 订阅？" }).getByRole("button", { name: "断开订阅" }).click();
 		await page.getByRole("dialog").waitFor({ state: "hidden" });
@@ -669,6 +737,9 @@ async function verifyClient() {
 	);
 	await selectValue(selectControl("思考强度"), "low");
 	await until(async () => (await snapshot()).state?.thinkingLevel === "low", "the selected thinking level");
+	await selectControl("思考强度").click();
+	await page.getByRole("option", { name: "低", exact: true }).waitFor();
+	await page.keyboard.press("Escape");
 	checks.push("keyboard and pointer combobox selection, Escape cancellation, and Tab focus");
 
 	const input = page.getByRole("textbox", { name: "输入任务", exact: true });
@@ -1078,6 +1149,11 @@ async function verifyClient() {
 	assert.ok((await backToChat.boundingBox()).x >= 90, "The full-width review toolbar must clear the macOS window controls");
 	await backToChat.click();
 	await input.waitFor();
+	await page.getByRole("button", { name: "代码修改", exact: true }).click();
+	await backToChat.waitFor();
+	await page.keyboard.press("Escape");
+	await input.waitFor();
+	await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "输入任务");
 	await resizeWindow(originalWidth);
 	await appWindow.dispose();
 	checks.push("macOS window control clearance, aligned chat surfaces and responsive review at 1100px and 800px");
@@ -1566,6 +1642,8 @@ async function verifyClient() {
 	}, "AGENTS.md write");
 	await page.getByRole("tab", { name: /运行状态/ }).click();
 	await page.getByText("工具与 MCP 挂载", { exact: true }).waitFor();
+	const modeLabels = { ask: "手动确认", read: "只读模式", acceptEdits: "接受编辑", plan: "计划模式", auto: "全部放行", dontAsk: "不询问（未放行即拒绝）" };
+	assert.equal(await page.locator(".cc-status-card", { hasText: "权限与思考强度" }).locator("strong").innerText(), modeLabels[permissionOf(await snapshot())]);
 	await page.getByRole("button", { name: "关闭对话框", exact: true }).click();
 
 	previewServer = createServer(async (request, response) => {
@@ -1626,6 +1704,11 @@ async function verifyClient() {
 		async () => permissionOf(await snapshot()) === "plan",
 		"Plan mode switch",
 	);
+	await openMore("项目记忆与状态");
+	await page.getByRole("tab", { name: /运行状态/ }).click();
+	await page.locator(".cc-status-card", { hasText: "权限与思考强度" }).getByText("计划模式", { exact: true }).waitFor();
+	await page.keyboard.press("Escape");
+	await page.getByRole("dialog").waitFor({ state: "hidden" });
 	const planFile = (await page.evaluate(() => window.pi.readPlan())).relativePath;
 	assert.ok((await input.inputValue()).includes(planFile));
 	const planReply = page.getByText("已收到补充指令，客户端与 Pi 引擎连接正常。", { exact: true });
@@ -1720,6 +1803,7 @@ async function verifyClient() {
 	}, "ui-rule.md created");
 	await page.getByRole("tab", { name: /上下文分析/ }).click();
 	await page.locator('[aria-label="上下文分段占用条"]').waitFor();
+	await page.locator(".pi-context-details summary").click();
 	await page.getByText(/^延迟加载 \d+ 个工具$/).waitFor();
 	await page.getByRole("button", { name: "关闭对话框", exact: true }).click();
 
@@ -2238,7 +2322,7 @@ async function verifyClient() {
 		env: { ...env, PI_DESKTOP_WORKSPACE: undefined },
 		timeout: 30000,
 	});
-	page = await application.firstWindow();
+	page = await firstTestWindow(application);
 	page.setDefaultTimeout(15000);
 	page.on("pageerror", (error) => pageErrors.push(error.message));
 	await ready();

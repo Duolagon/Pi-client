@@ -1,3 +1,4 @@
+import { firstTestWindow } from "./test-window.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -93,7 +94,7 @@ export async function verifyCommitDraft(executable) {
 		application = await electron.launch({
 			executablePath: executable, env, args: process.platform === "darwin" ? ["--use-mock-keychain"] : [], timeout: 30000,
 		});
-		const page = await application.firstWindow();
+		const page = await firstTestWindow(application);
 		page.setDefaultTimeout(15000);
 		const pageErrors = [];
 		page.on("pageerror", (error) => pageErrors.push(error.message));

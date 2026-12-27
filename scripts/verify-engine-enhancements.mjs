@@ -1,3 +1,4 @@
+import { firstTestWindow } from "./test-window.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { access, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -111,7 +112,7 @@ exec /bin/sh "$@"
 	application = await electron.launch({
 		executablePath: executable, args: process.platform === "darwin" ? ["--use-mock-keychain"] : [], env,
 	});
-	page = await application.firstWindow();
+	page = await firstTestWindow(application);
 	page.setDefaultTimeout(20000);
 	const pageErrors = [];
 	page.on("pageerror", (error) => pageErrors.push(error.message));

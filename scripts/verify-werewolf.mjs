@@ -1,3 +1,4 @@
+import { firstTestWindow } from "./test-window.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -110,7 +111,7 @@ export async function verifyWerewolf(executable, screenshot, inspect = false) {
 		application = await electron.launch({
 			executablePath: executable, env, args: process.platform === "darwin" ? ["--use-mock-keychain"] : [], timeout: 30000,
 		});
-		page = await application.firstWindow();
+		page = await firstTestWindow(application);
 		page.setDefaultTimeout(25000);
 		const pageErrors = [];
 		page.on("pageerror", (error) => pageErrors.push(error.message));
