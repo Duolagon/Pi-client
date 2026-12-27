@@ -14,7 +14,7 @@ const second = { text: "to be edited", attachments: [{ name: "B", text: "second 
 const edit = { ...second, text: "resend slow-stream" };
 const merged = { text: edit.text + "\n\n" + first.text, attachments: [...edit.attachments, ...first.attachments] };
 
-for (const phase of ["before-stop", "after-stop", "merged-start", "merged-consumed"]) {
+for (const phase of ["before-stop", "after-stop", "merged-start", "merged-consumed", "merged-rejected", "merged-lost-ack"]) {
 	test(`SIGKILL during stop-and-send at ${phase} preserves edited order without replay`, {
 		timeout: 45000, skip: process.platform === "win32" && "requires POSIX process groups",
 	}, async t => {
@@ -33,14 +33,14 @@ for (const phase of ["before-stop", "after-stop", "merged-start", "merged-consum
 			await exited;
 			await fixture.cleanup();
 		});
-		const [{ id, ids }] = await Promise.race([
+		const [{ id, ids, returnedDrafts }] = await Promise.race([
 			once(host, "message", { signal: t.signal }),
 			exited.then(([code, signal]) => { throw new Error(`host exited before crash point: ${code} ${signal}`); }),
 		]);
 		kill();
 		assert.deepEqual(await exited, [null, "SIGKILL"]);
 		await rm(join(fixture.agentDir, "extensions", "barrier.js"), { force: true });
-		const consumed = phase === "merged-consumed";
+		const consumed = phase === "merged-consumed" || phase === "merged-lost-ack";
 		const recovered = consumed ? [] : phase === "merged-start" ? [merged] : [edit, first];
 		const service = new DesktopService({
 			dataDir: fixture.dataDir, entry: fixture.entry, initialProject: fixture.project, env, executable: process.execPath,
@@ -52,6 +52,7 @@ for (const phase of ["before-stop", "after-stop", "merged-start", "merged-consum
 			const snapshot = await service.initialize();
 			assert.equal(snapshot.active?.id, id);
 			assert.deepEqual(snapshot.queuedMessages, recovered.map(item => item.text));
+			assert.deepEqual(returnedDrafts, [], "the renderer must not also restore a copy on failure");
 			const groups = snapshot.queuedPromptGroups?.items;
 			const items = [...(groups?.steering ?? []), ...(groups?.followUp ?? [])];
 			assert.equal(items.length, recovered.length);

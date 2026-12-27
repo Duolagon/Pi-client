@@ -34,11 +34,11 @@ export class QueuedPrompts {
 	// "Stop and send" spans the old turn settling and a second RPC. Keep the
 	// original ordered drafts durable until the merged draft replaces them.
 	private replacement?: { id: string; originals: HeldPrompt[] };
-	private clearing?: Entries;
+	private clearing?: { snapshot: Entries; emptied: boolean };
 	// A timed-out RPC can still publish queue_update. Do not let another
 	// prompt cross the boundary until Pi confirms ownership or clears it.
 	private lateInput?: HeldPrompt;
-	private clearUnconfirmed = false;
+	private clearUnconfirmed: false | "live" | "settled" = false;
 	private operation: Promise<unknown> = Promise.resolve();
 	private held: HeldPrompt[] = [];
 	private storage?: HoldingArea;
@@ -54,7 +54,7 @@ export class QueuedPrompts {
 	}
 
 	get isolated() {
-		return this.clearUnconfirmed || !!this.lateInput;
+		return !!this.clearUnconfirmed || !!this.lateInput;
 	}
 
 	get paused() {
@@ -92,7 +92,7 @@ export class QueuedPrompts {
 	// must never resurrect a withdrawn draft or release a different text twin.
 	reconcile(read: () => Promise<ReadonlySet<string>>, settled = false, exited = false) {
 		return this.serialize(async () => {
-			if (!exited && !this.pending.size && !this.lateInput) return;
+			if (!exited && !this.pending.size && !this.lateInput && !this.held.some(item => item.paused && item.admission)) return;
 			const confirmed = await read();
 			let changed = false;
 			if (exited) {
@@ -102,12 +102,12 @@ export class QueuedPrompts {
 				this.held = this.held.map(item => ({ ...item, paused: true }));
 				changed = true;
 			}
-			if (this.lateInput && confirmed.has(this.lateInput.id)) {
-				this.held = this.held.filter(item => item.id !== this.lateInput!.id);
-				this.lateInput = undefined;
-				changed = true;
-			}
-			if (exited) this.lateInput = undefined;
+			// clear_queue resolves native ownership, not a timed-out RPC's
+			// history append. A receipt can still arrive after pause().
+			const remaining = this.held.filter(item => !item.paused || !item.admission || !confirmed.has(item.id));
+			if (remaining.length !== this.held.length) changed = true;
+			this.held = remaining;
+			if (exited || (this.lateInput && confirmed.has(this.lateInput.id))) this.lateInput = undefined;
 			const recovered: HeldPrompt[] = [];
 			for (const [id, item] of this.pending) {
 				if (!confirmed.has(id)) {
@@ -169,6 +169,9 @@ export class QueuedPrompts {
 				draftPrompt(draft);
 				items[index] = { ...item, draft };
 				delete items[index].withdrawal;
+				// An edit to a recovery copy is new local work. The old delivery
+				// can no longer settle it, even when Pi confirms after a restart.
+				if (item.paused) delete items[index].admission;
 			} else {
 				const sibling = request.action === "up"
 					? items.findLastIndex((candidate, i) => i < index && item.lane === candidate.lane)
@@ -217,8 +220,8 @@ export class QueuedPrompts {
 	async send<T>(lane: Lane, draft: ComposerDraft, submit: () => Promise<T>, deliveryId?: string): Promise<T> {
 		return this.serialize(async () => {
 			this.assertReady();
+			const transfer = this.replacement?.id === deliveryId ? this.replacement : undefined;
 			if (deliveryId) {
-				const transfer = this.replacement?.id === deliveryId ? this.replacement : undefined;
 				if (transfer) this.replacement = undefined;
 				this.pending.set(deliveryId, { lane, draft, id: deliveryId, admission: "started", paused: true });
 				try { await this.persist(); }
@@ -240,6 +243,10 @@ export class QueuedPrompts {
 				this.rememberUnconfirmed(error);
 				if (deliveryId && this.input) {
 					this.pending.delete(deliveryId);
+					// A rejected merge still belongs to the queue. Atomically swap the
+					// merged recovery copy back to the ordered originals. A timeout
+					// instead keeps the merged ID until Pi's journal resolves it.
+					if (transfer && !this.lateInput) this.replacement = transfer;
 					this.nativeDirty = true;
 				}
 				if (this.lateInput) {
@@ -263,22 +270,24 @@ export class QueuedPrompts {
 	}
 
 	update(queue: NativeQueue): void {
-		if (this.clearing && !queue.steering.length && !queue.followUp.length && (this.entries.steering.length || this.entries.followUp.length))
-			this.clearing = this.entries;
+		const empty = !queue.steering.length && !queue.followUp.length;
+		if (this.clearing && empty && !this.clearing.emptied) {
+			this.clearing.snapshot = this.entries;
+			this.clearing.emptied = true;
+		}
 		const previous = this.nativeDrafts();
 		this.entries = { steering: this.updateLane("steering", queue.steering), followUp: this.updateLane("followUp", queue.followUp) };
-		if (this.clearUnconfirmed && !this.clearing && !queue.steering.length && !queue.followUp.length) {
-			this.held = [...previous, ...this.held];
+		const current = this.nativeDrafts();
+		// Pi may pop one or more messages while clear_queue is still in flight.
+		// Keep every disappearing admission until the reply identifies which
+		// drafts actually changed hands, or history confirms the user entry.
+		for (const item of previous) {
+			if (item.admission && !current.includes(item)) this.pending.set(item.id, item);
+		}
+		if (this.clearUnconfirmed && !this.clearing && empty) {
+			this.held = [...this.reclaimUncertain(previous, this.clearUnconfirmed === "settled"), ...this.held];
 			this.clearUnconfirmed = false;
 			this.lateInput = undefined;
-		}
-		const current = this.nativeDrafts();
-		// clear_queue returns its drafts to pause/take. Only a real dequeue
-		// needs to bridge the gap until Pi appends the matching user entry.
-		if (!this.clearing && !this.clearUnconfirmed) {
-			for (const item of previous) {
-				if (item.admission && !current.includes(item) && !this.held.includes(item)) this.pending.set(item.id, item);
-			}
 		}
 		if (this.storage && (previous.length !== current.length || previous.some((item, index) => item !== current[index]))) {
 			this.nativeDirty = true;
@@ -305,6 +314,10 @@ export class QueuedPrompts {
 			}
 			return [...previous, { text: next[next.length - 1], recovery }];
 		}
+		return this.remainingLane(previous, next);
+	}
+
+	private remainingLane(previous: Entry[], next: readonly string[]): Entry[] {
 		// Pi dequeues the first occurrence of a matching text. Walk back from the newest entry
 		// to keep the later drafts when identical text was submitted with different attachments.
 		let index = previous.length - 1;
@@ -314,26 +327,40 @@ export class QueuedPrompts {
 		}).reverse();
 	}
 
-	private async drainNative(clear: () => Promise<NativeQueue>): Promise<HeldPrompt[]> {
+	// A lost reply is ambiguous until the turn settles. Only post-settlement
+	// pause and legacy drafts without a journal ID can reclaim immediately.
+	private reclaimUncertain(items: HeldPrompt[], settled: boolean) {
+		if (!settled) return items.filter(item => !item.admission);
+		for (const item of items) this.pending.delete(item.id);
+		return items;
+	}
+
+	private async drainNative(clear: () => Promise<NativeQueue>, settled = false): Promise<HeldPrompt[]> {
 		if (!this.entries.steering.length && !this.entries.followUp.length && !this.isolated) return [];
-		this.clearing = this.entries;
+		this.clearing = { snapshot: this.entries, emptied: false };
 		try {
 			const result = await clear();
-			const cleared = this.clearing;
+			// Pi normally emits the empty event before the response. A successful
+			// reply also establishes this boundary if the event arrives late.
+			if (!this.clearing.emptied) this.update({ steering: [], followUp: [] });
+			const cleared = this.clearing.snapshot;
 			const retry = this.clearUnconfirmed;
 			this.clearUnconfirmed = false;
 			this.lateInput = undefined;
-			if (retry && !result.steering.length && !result.followUp.length) return this.nativeDrafts(cleared);
-			return (["steering", "followUp"] as const).flatMap(lane => result[lane].map((text, index) => {
-				const entry = cleared[lane][index];
-				return entry?.text === text && entry.recovery ? entry.recovery :
-					{ lane, id: randomUUID(), draft: { text, attachments: [] }, paused: true };
+			if (retry && !result.steering.length && !result.followUp.length)
+				return this.reclaimUncertain(this.nativeDrafts(cleared), settled || retry === "settled");
+			return (["steering", "followUp"] as const).flatMap(lane => this.remainingLane(cleared[lane], result[lane]).map(entry => {
+				if (entry.recovery) {
+					this.pending.delete(entry.recovery.id);
+					return entry.recovery;
+				}
+				return { lane, id: randomUUID(), draft: { text: entry.text, attachments: [] }, paused: true };
 			}));
 		} catch (error) {
-			// The empty event can arrive before OR after this timeout. In
-			// either order freeze all drafts and reclaim native copies once.
-			this.clearUnconfirmed = !!(this.entries.steering.length || this.entries.followUp.length || this.lateInput);
-			const recovered = this.clearUnconfirmed ? [] : this.nativeDrafts(this.clearing);
+			const idle = settled || this.clearUnconfirmed === "settled";
+			this.clearUnconfirmed = this.entries.steering.length || this.entries.followUp.length || this.lateInput
+				? (idle ? "settled" : "live") : false;
+			const recovered = this.clearUnconfirmed ? [] : this.reclaimUncertain(this.nativeDrafts(this.clearing.snapshot), idle);
 			// A late event can arrive during the recovery write below. Switch
 			// ownership synchronously so update() will reclaim it in that window.
 			this.clearing = undefined;
@@ -352,7 +379,7 @@ export class QueuedPrompts {
 		return this.serialize(async () => {
 			if (!this.count) return;
 			this.held = this.held.map(item => ({ ...item, paused: true }));
-			const native = await this.drainNative(clear);
+			const native = await this.drainNative(clear, true);
 			this.held = [...native, ...this.held];
 			this.storage?.changed();
 			await this.persist();
@@ -361,14 +388,11 @@ export class QueuedPrompts {
 
 	cancelReplacement(id: string) {
 		return this.serialize(async () => {
-			if (this.replacement?.id === id) {
-				this.held = [...this.replacement.originals, ...this.held];
-				this.replacement = undefined;
-				this.storage?.changed();
-				await this.persist();
-				return true;
-			}
-			return this.held.some(item => item.id === id) || this.pending.has(id) || this.nativeDrafts().some(item => item.id === id);
+			if (this.replacement?.id !== id) return;
+			this.held = [...this.replacement.originals, ...this.held];
+			this.replacement = undefined;
+			this.storage?.changed();
+			await this.persist();
 		});
 	}
 

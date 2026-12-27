@@ -12,7 +12,22 @@ const [phase, project, entry, payload] = process.argv.slice(2);
 const [first, second, edit]: ComposerDraft[] = JSON.parse(payload);
 const source = fileURLToPath(new URL("../../src", import.meta.url));
 const marker = join(project, "merged-start");
-if (phase === "merged-start") {
+if (phase === "merged-rejected") {
+	// Reject the real RPC after it crossed the queue's durable handoff,
+	// before Pi writes a user entry or calls the provider.
+	await writeFile(join(process.env.PI_CODING_AGENT_DIR!, "extensions", "barrier.js"), `
+		import { AgentSession } from "@earendil-works/pi-coding-agent";
+		export default pi => {
+			let refuse = false;
+			pi.on("input", event => { refuse = event.text.includes(${JSON.stringify(edit.text)}); });
+			const validate = AgentSession.prototype._validateModelAndAuth;
+			AgentSession.prototype._validateModelAndAuth = async function(...args) {
+				if (refuse) throw new Error("Synthetic model preflight rejection");
+				return validate.apply(this, args);
+			};
+		};
+	`);
+} else if (phase === "merged-start") {
 	await writeFile(join(process.env.PI_CODING_AGENT_DIR!, "extensions", "barrier.js"), `
 		import { writeFileSync } from "node:fs";
 		export default pi => pi.on("message_start", async ({ message }) => {
@@ -57,14 +72,36 @@ service.stopCurrentTurn = async (...args) => {
 	if (phase === "after-stop") return halt();
 	return stopped;
 };
+const log = process.env.PI_DESKTOP_TEST_LLM_LOG!;
+if (phase === "merged-lost-ack") {
+	// Pi consumed this one. Losing its acknowledgement must never give
+	// the renderer two runnable originals after the journal is reconciled.
+	const { agent } = (service as unknown as { runtimes: Map<string, {
+		agent: { request(command: { type: string; message?: string }, signal?: AbortSignal): Promise<unknown> };
+	}> }).runtimes.get(id)!;
+	const request = agent.request.bind(agent);
+	agent.request = async (command, signal) => {
+		const reply = await request(command, signal);
+		if (command.type === "prompt" && command.message?.includes(edit.text)) {
+			while (!(await readFile(log, "utf8")).includes(edit.text)) await delay(10);
+			throw new Error("Pi 请求超时：prompt");
+		}
+		return reply;
+	};
+}
+let returnedDrafts: ComposerDraft[] = [];
 const sending = service.actOnQueue(id, "send");
 if (phase === "before-stop" || phase === "after-stop") {
 	await Promise.race([barrier.promise, sending.then(() => assert.fail("Missing stop barrier"))]);
+} else if (phase === "merged-rejected" || phase === "merged-lost-ack") {
+	const result = await sending;
+	assert.match(result.error ?? "", phase === "merged-rejected" ? /Synthetic model preflight rejection/ : /请求超时/);
+	returnedDrafts = result.drafts;
 } else {
 	const result = await sending;
 	assert.equal(result.error, undefined);
-	const signal = phase === "merged-start" ? marker : process.env.PI_DESKTOP_TEST_LLM_LOG!;
+	const signal = phase === "merged-start" ? marker : log;
 	const token = phase === "merged-start" ? "ready" : edit.text;
 	while (!(await readFile(signal, "utf8").catch(() => "")).includes(token)) await delay(10);
 }
-process.send!({ id, ids: [editedId, items[0]!.id] });
+process.send!({ id, ids: [editedId, items[0]!.id], returnedDrafts });

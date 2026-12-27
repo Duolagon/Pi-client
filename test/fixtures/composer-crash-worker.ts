@@ -14,7 +14,19 @@ const [phase, project, entry, payload] = process.argv.slice(2);
 const draft: ComposerDraft = JSON.parse(payload);
 const source = fileURLToPath(new URL("../../src", import.meta.url));
 const marker = join(project, "engine-at-dequeue");
-if (phase === "tail-truncated") {
+if (phase === "engine-input") {
+	// Kill only Pi before it replies to the RPC. The surviving renderer still
+	// owns a submitted IndexedDB draft bearing the matching request ID.
+	await writeFile(marker, "");
+	await writeFile(join(process.env.PI_CODING_AGENT_DIR!, "extensions", "barrier.js"), `
+		import { writeFileSync } from "node:fs";
+		export default pi => pi.on("input", async ({ text }) => {
+			if (!text.includes(${JSON.stringify(draft.text)})) return;
+			writeFileSync(${JSON.stringify(marker)}, "ready");
+			await new Promise(() => {});
+		});
+	`);
+} else if (phase === "tail-truncated") {
 	// Stop after the user append and before the provider call. The parent
 	// can now simulate a torn append without any model side effects.
 	await writeFile(marker, "");
@@ -159,8 +171,16 @@ async function stageFirstMessage() {
 
 if (phase.startsWith("engine-")) {
 	const exit = once(agent.child, "exit");
-	const count = phase === "engine-only" ? 1 : 2;
-	if (count === 1) {
+	const count = phase === "engine-native" ? 2 : 1;
+	if (phase === "engine-input") {
+		const send = service.sendComposerPrompt(id, draft, undefined, "first");
+		await Promise.race([waitForMarker(), send.then(() => assert.fail("input escaped barrier"))]);
+		assert.ok(agent.child.kill("SIGKILL"));
+		await assert.rejects(send, /尚未确认/);
+		// This check must work without reopening the session or guessing by text.
+		assert.equal(await service.promptStatus(id, "first"), "queued");
+		assert.equal(await service.promptStatus(id, "other"), "absent");
+	} else if (count === 1) {
 		await stageFirstMessage();
 		assert.ok(agent.child.kill("SIGKILL"));
 	} else await stageQueue();

@@ -32,13 +32,13 @@ async function cutSessionTail(dataDir: string, id: string, incomplete: boolean) 
 
 for (const phase of [
 	"started", "before-ack", "streaming", "held-before-ack", "held",
-	"dequeued", "consumed", "host-only", "engine-only", "engine-native", "tail-valid", "tail-truncated",
+	"dequeued", "consumed", "host-only", "engine-only", "engine-input", "engine-native", "tail-valid", "tail-truncated",
 ]) {
 	test(`SIGKILL at ${phase} recovers exactly the unconsumed drafts across two starts`, {
 		timeout: 45000, skip: process.platform === "win32" && "requires POSIX process groups",
 	}, async t => {
 		const engineOnly = phase.startsWith("engine-");
-		const direct = phase.startsWith("tail-") || ["started", "before-ack", "streaming", "engine-only"].includes(phase);
+		const direct = phase.startsWith("tail-") || ["started", "before-ack", "streaming", "engine-only", "engine-input"].includes(phase);
 		const consumed = ["consumed", "before-ack", "streaming", "host-only", "tail-valid"].includes(phase);
 		const text = "SIGKILL " + (direct ? "slow-stream" : "follow-up");
 		const draft = { text, attachments: [{ name: "note.txt", text: "fixture contents" }] };
@@ -108,10 +108,11 @@ for (const phase of [
 				const users = snapshot.messages.filter(m => m.role === "user" && JSON.stringify(m.content).includes(text));
 				assert.equal(users.length, Number(consumed));
 				assert.doesNotMatch(JSON.stringify(users), /pi-desktop-delivery:/);
+				const disposition = direct && phase !== "engine-input" ? "started" : "queued";
 				for (const key of direct ? ["first"] : ["first", "second"]) {
-					assert.equal(await service.promptStatus(id, key), direct ? "started" : "queued");
+					assert.equal(await service.promptStatus(id, key), disposition);
 					const result = await service.sendComposerPrompt(id, draft, direct ? undefined : "followUp", key);
-					assert.equal(result.disposition, direct ? "started" : "queued");
+					assert.equal(result.disposition, disposition);
 				}
 				const retried = await service.snapshot();
 				assert.ok(!retried.turn?.active);

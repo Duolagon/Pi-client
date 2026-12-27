@@ -4459,7 +4459,22 @@ export class DesktopService {
 	}
 
 	async promptStatus(id: string, requestId: string) {
-		return this.receipts(this.conversation(id).id).status(requestId);
+		const conversationId = this.conversation(id).id;
+		const receipts = this.receipts(conversationId);
+		const status = await receipts.status(requestId);
+		if (status !== "unknown") return status;
+		// Pi can exit before its first RPC reply while both the desktop host
+		// and renderer survive. Reconcile the request before the renderer
+		// exposes a second copy or acknowledges a withdrawal. Mere presence
+		// of another draft (even an identical one) is not admission evidence.
+		const runtime = this.runtimes.get(conversationId);
+		const read = runtime?.readDeliveries;
+		if (!runtime?.userQueue || !read) return status;
+		await runtime.userQueue.serialize(async () => {
+			const { admissions } = await this.readSavedQueue(conversationId);
+			await receipts.recover(admissions, await read());
+		});
+		return receipts.status(requestId);
 	}
 
 	async sendComposerPrompt(conversationId: string, draft: ComposerDraft, streamingBehavior?: Prompt["streamingBehavior"], requestId: string = randomUUID()): Promise<DesktopPromptResult> {
@@ -4480,11 +4495,8 @@ export class DesktopService {
 		return join(this.options.dataDir, "composer-queue-" + createHash("sha256").update(id).digest("hex") + ".json");
 	}
 
-	private async openQueue(runtime: SessionRuntime, directory: string, sessionDir: string, sessionFile?: string) {
-		const conversationId = runtime.conversationId;
-		const file = this.queueFile(conversationId);
-		const marker = join(directory, "composer-pending");
-		const content = await readFile(file, "utf8").catch(error => {
+	private async readSavedQueue(conversationId: string) {
+		const content = await readFile(this.queueFile(conversationId), "utf8").catch(error => {
 			if (error.code === "ENOENT") return "[]";
 			throw error;
 		});
@@ -4504,6 +4516,14 @@ export class DesktopService {
 				delete item.writerPid;
 			}
 		}
+		return { saved, admissions, writers };
+	}
+
+	private async openQueue(runtime: SessionRuntime, directory: string, sessionDir: string, sessionFile?: string) {
+		const conversationId = runtime.conversationId;
+		const file = this.queueFile(conversationId);
+		const marker = join(directory, "composer-pending");
+		const { saved, admissions, writers } = await this.readSavedQueue(conversationId);
 		await Promise.all([...writers].map(waitForPriorWriter));
 		const receipts = this.receipts(conversationId);
 		const recovery = admissions.size > 0 || await receipts.needsRecovery();
@@ -4590,7 +4610,9 @@ export class DesktopService {
 		const queue = runtime.userQueue ??= new QueuedPrompts();
 		if (typeof action === "object") return { drafts: await queue.change(action, transferId) };
 		const runId = runtime.workingTurn?.id;
-		const replacementId = action === "send" && runtime.deliveryReady ? randomUUID() : undefined;
+		if (action === "send" && (!runtime.deliveryReady || !runtime.controls || !runtime.navigation))
+			throw new Error("引擎未能确认指令交付支持，请先撤回核对后再发送。");
+		const replacementId = action === "send" ? randomUUID() : undefined;
 		const drafts = await queue.take(() => this.requireAgent(runtime).request<NativeQueue>({ type: "clear_queue" }),
 			action === "send", replacementId, action === "withdraw" ? transferId : undefined);
 		if (action === "withdraw" || !drafts.length) return { drafts };
@@ -4607,8 +4629,10 @@ export class DesktopService {
 			await this.trackCommand(this.executeCommand(next, conversationId, undefined, draft, undefined, replacementId));
 			return { drafts: [] };
 		} catch (error) {
-			const retained = replacementId && await queue.cancelReplacement(replacementId);
-			return { drafts: retained ? [] : drafts, error: error instanceof Error ? error.message : String(error) };
+			// A missing queue entry can mean the journal already confirmed delivery.
+			// Only an explicit withdrawal may transfer drafts to the editor.
+			if (replacementId) await queue.cancelReplacement(replacementId);
+			return { drafts: [], error: error instanceof Error ? error.message : String(error) };
 		}
 	}
 

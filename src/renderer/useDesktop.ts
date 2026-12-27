@@ -119,7 +119,7 @@ export function useDesktop(api: DesktopAPI) {
 	const [runPhases, setRunPhases] = useState<Record<string, RunPhase>>({});
 	const drafts = useRef(new Map<string, Partial<ComposerDraft>>());
 	const submitted = useRef(new Map<string, string>());
-	const sending = useRef(new Set<string>());
+	const sending = useRef(new Map<string, { textEdited: boolean }>());
 	const loadedDrafts = useRef(new Set<string>());
 	const restoring = useRef(new Set<string>());
 	const withdrawing = useRef(new Set<string>());
@@ -131,6 +131,8 @@ export function useDesktop(api: DesktopAPI) {
 		if (activeId.current === id) putDraft({ ...emptyDraft, ...next });
 	};
 	const updateDraft = (id: string, patch: Partial<ComposerDraft>) => {
+		const inFlight = sending.current.get(id);
+		if (inFlight && patch.text !== undefined) inFlight.textEdited = true;
 		showDraft(id, patch);
 		// The textarea can still change while IndexedDB commits a withdrawal.
 		// Rebase these edits on the transferred draft before persisting them.
@@ -211,6 +213,14 @@ export function useDesktop(api: DesktopAPI) {
 		withdrawing.current.add(id);
 		if (!loadedDrafts.current.has(id)) await loadDraft(id);
 		if (!loadedDrafts.current.has(id)) throw new Error("无法加载当前草稿，指令仍在队列中。");
+		// If the first status check failed with the RPC, resolve ownership
+		// again before merging the returned draft into the editor.
+		const requestId = submitted.current.get(id);
+		if (requestId) {
+			const status = await api.promptStatus(id, requestId);
+			if (status !== "unknown" && status !== "absent" && submitted.current.get(id) === requestId)
+				updateDraft(id, emptyDraft);
+		}
 		// A lost reply must not cause a second click to prepend the same text.
 		await retryWithdrawals(id);
 	};
@@ -532,42 +542,50 @@ export function useDesktop(api: DesktopAPI) {
 		const id = activeId.current;
 		if (!id || sending.current.has(id)) return;
 		if (withdrawing.current.has(id)) throw new Error("正在撤回指令，请稍后发送。");
-		sending.current.add(id);
+		const inFlight = { textEdited: false };
+		sending.current.set(id, inFlight);
 		const previous = running;
-		const submittedDraft = getDraft(id);
+		let requestId = input && submitted.current.get(id);
+		// Edits made during a send belong to the next intent, including a
+		// retyped identical message. Remove only the original attachment objects.
+		const releaseDraft = () => {
+			const patch: Partial<ComposerDraft> = {};
+			if (!inFlight.textEdited) patch.text = "";
+			if (input?.attachments.length) {
+				const sent = new Set(input.attachments);
+				patch.attachments = getDraft(id).attachments.filter(item => !sent.has(item));
+			}
+			if (Object.keys(patch).length) updateDraft(id, patch);
+		};
 		setError("");
 		setNotice("");
 		setRunning(true);
 		try {
 			const streamingBehavior = delivery ?? (previous ? "steer" : undefined);
 			let result: DesktopPromptResult | undefined;
-			const pending = input && submitted.current.get(id);
-			if (pending) {
-				const status = await api.promptStatus(id, pending);
+			if (requestId) {
+				const status = await api.promptStatus(id, requestId);
 				if (status === "unknown") throw new Error("上次发送未确认。请先核对会话和队列，编辑草稿后可作为新指令提交。");
 				if (status !== "absent") result = { disposition: status };
 			}
 			if (!result && input) {
-				const requestId = crypto.randomUUID();
+				requestId = crypto.randomUUID();
 				submitted.current.set(id, requestId);
 				await writeDraft(id, input, requestId);
 				result = await api.sendPrompt(id, input, streamingBehavior, requestId);
 			}
 			if (!result) result = await api.command({ ...value, streamingBehavior }, id) as DesktopPromptResult;
-			const remaining = getDraft(id);
-			const patch: Partial<ComposerDraft> = {};
-			if (remaining.text === submittedDraft.text) patch.text = "";
-			if (input?.attachments.length) {
-				const submitted = new Set(input.attachments);
-				patch.attachments = remaining.attachments.filter((item) => !submitted.has(item));
-			}
-			if (Object.keys(patch).length) updateDraft(id, patch);
+			releaseDraft();
 			if (activeId.current === id && (result.disposition === "handled" || result.disposition === "forked_skill")) {
 				setRunning(previous);
 				await refresh();
 			}
 			return result;
 		} catch (cause) {
+			if (requestId) {
+				const status = await api.promptStatus(id, requestId).catch(() => "unknown");
+				if (status !== "unknown" && status !== "absent") releaseDraft();
+			}
 			if (activeId.current === id) {
 				fail(cause);
 				setRunning(previous);
