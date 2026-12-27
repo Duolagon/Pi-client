@@ -23,3 +23,14 @@
 | PI-017 | test/todo-elapsed.test.ts | 跨轮恢复后完成任务，第三轮启动下一步 | 暂停时间不进入完成耗时和后续估时 |
 | PI-018 | test/todo-write-progress.test.ts | 一次提交两条进行中的普通清单步骤 | 拒绝无效替换，保留上一次确认的清单 |
 | PI-019 | child-details | 子任务描述 160 字符、长路径、长审批说明与底部终端组合，含 125% 缩放 | 操作、文件名、按钮及至少两行代码同时可见，可查看完整说明 |
+| PI-020 | test/process-query.test.ts | 前后台执行 ps 管道、top 和复合命令，随后用 ProcessQuery 读快照 | 失败可见且无自动重放，受控快照不含路径、参数或环境 |
+| PI-021 | test/host-approval.test.ts | 已信任主会话申请单次授权，组合 Hook、后台、子任务、拒绝、撤权和取消 | 不可静默放行，普通命令仍受原沙箱约束 |
+| PI-022 | test/todo-write-progress.test.ts | 审批时展开待执行清单，再强制退出测试引擎，搭配打包版 --approval-boundaries 验证 | 未执行时只显示等待提示，退出后显示未收到结果，无虚假进度 |
+| PI-023 | test/execution-assessment.test.ts | 缺文件计数、失败测试接 tail 或 echo、写入被拒、无效 Git 引用和离线连接，再换成回退、诱饵、脚本及重定向 | 保留原始码，识别有证据的失败，证据不足待核实，正常回退不误报，无重放 |
+| PI-024 | test/execution-presentation.test.ts | 对同一命令切换手动、工具、后台读取与完成通知，重载旧会话并执行打包版 --execution-chain | 结果标签与质量状态一致，未知或矛盾记录不计通过，重启仍保留 |
+| PI-025 | test/git-snapshot-boundaries.test.ts | 创建工作树、空仓库及包含提交的子仓库，封存后新建嵌套仓库并恢复，搭配特殊文件名 | 新提问可到达模型，排除路径有提示，恢复不覆盖嵌套仓库 |
+| PI-026 | test/sandbox-credentials.test.ts | macOS 真实沙箱内通过原生和子进程读取、改写环境文件，覆盖链接、离线及模板 | 受保护文件内容不可读写，模板和普通文件可用 |
+| PI-027 | test/tool-control-extension.test.ts | 主会话向模型提供 ProcessQuery 后得到没有工具的答复，对照禁用、权限拒绝、空结果、子任务和后续普通提问 | 只在符合条件时给出一条可复制提示，不增加调用与费用 |
+| PI-028 | test/verification-observation.test.ts | 注入退出码为零且看似通过的输出，叠加失败、不确定及损坏的执行记录 | 保留原始退出码，冲突时不得认证通过，支持旧回执 |
+| PI-029 | test/external-delegation-integration.test.ts | 沙箱前后生成包含合成 .env 的检查点，访问旧任务并发起独立审查，另运行 test/grail-integration.test.ts | 模型收不到受保护差异，不完整的鉴定明确停止，本地手动回滚保留 |
+| PI-030 | test/auxiliary-rpc.test.ts | 暂存环境文件、重命名原来的环境文件、在长差异末尾加入受保护路径，再换成模板对照 | 受保护暂存项在模型调用前拒绝，模板仍能起草 |
