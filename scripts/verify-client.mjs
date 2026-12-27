@@ -123,6 +123,7 @@ const env = {
 	PI_DESKTOP_WORKSPACE: project,
 	PI_OFFLINE: "1",
 	PI_TEST_GOAL_LOG: join(root, "goal-requests.log"),
+	PI_TEST_KILL_ON_INPUT: process.argv.includes("--reliability") ? "1" : undefined,
 	PI_TEST_EXIT_MARKER: process.argv.includes("--approval-boundaries") ? join(root, "exit-demo-engine") : undefined,
 	ACP_TEST_CONFIG: "1",
 };

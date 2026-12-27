@@ -3,7 +3,7 @@ import { access, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 // One disposable project. Exercise the actual packaged renderer, RPC and disk state.
-// Run a single case with --reliability --case=queue (or crash, withdrawal, path, clock, hide, parent, child).
+// Run a single case with --reliability --case=queue (or crash, withdrawal, duplicate, path, clock, hide, parent, child, child-details).
 export function reliabilityCases({ application, page, project, snapshot, ready, idle, submit, restartClient, screenshots } = {}) {
 	const button = name => page.getByRole("button", { name, exact: true });
 	const input = () => page.getByRole("textbox", { name: "输入任务", exact: true });
@@ -171,6 +171,42 @@ export function reliabilityCases({ application, page, project, snapshot, ready, 
 			await attachment().click();
 			await input().fill("");
 		},
+		async duplicate() {
+			const text = "引擎回执前退出验证";
+			const files = () => button("移除附件 note.txt");
+			await input().fill(text);
+			await page.getByLabel("选择附件", { exact: true }).setInputFiles({
+				name: "note.txt", mimeType: "text/plain", buffer: Buffer.from("synthetic payload"),
+			});
+			await files().waitFor();
+			await input().press("Enter");
+			const withdraw = button("撤回到输入框");
+			await withdraw.waitFor();
+			await page.waitForFunction(async () => (await window.pi.snapshot()).engineStatus === "error");
+			const state = await snapshot();
+			assert.deepEqual(state.queuedMessages, [text]);
+			assert.equal(state.messages.filter(m => m.role === "user").length, 0);
+			const item = [...(state.queuedPromptGroups.items.steering ?? []), ...(state.queuedPromptGroups.items.followUp ?? [])][0];
+			assert.equal(item.paused, true);
+			assert.deepEqual(item.files, ["note.txt"]);
+			await shot("engine-lost");
+			const before = [await input().inputValue(), await files().count()];
+			await withdraw.click();
+			await withdraw.waitFor({ state: "hidden" });
+			await shot("engine-restored");
+			const check = async () => {
+				assert.equal(await input().inputValue(), text);
+				assert.equal(await files().count(), 1);
+				assert.deepEqual((await snapshot()).queuedMessages, []);
+			};
+			await check();
+			assert.deepEqual(before, ["", 0], "The paused queue exclusively owns the failed request");
+			await restart();
+			await files().first().waitFor();
+			await check();
+			await files().click();
+			await input().fill("");
+		},
 		async path() {
 			const text = "/tmp/project/README.md 请检查文档";
 			await submit(text);
@@ -251,12 +287,12 @@ export function reliabilityCases({ application, page, project, snapshot, ready, 
 			await button("关闭终端").click();
 			await missing("denied.txt");
 		},
-		async child() {
+		async child(details) {
 			await resize(780, 620);
 			await page.evaluate(dir => window.pi.permissions.upsert({
 				id: "e2e-long-path", scope: "project", project: dir, action: "allow", tool: "Agent",
 			}), project);
-			await submit("长路径子Agent审批面板验证");
+			await submit(details ? "长路径子Agent审批面板验证 最长说明" : "长路径子Agent审批面板验证");
 			await button("查看子 Agent 审批 (1)").waitFor();
 			await page.locator(".cc-subagent-row").filter({ hasText: "E2E 子审批" }).click();
 			await page.locator(".cc-subagent-view .cc-perm-scroll").waitFor();
@@ -264,23 +300,55 @@ export function reliabilityCases({ application, page, project, snapshot, ready, 
 			await button("关闭终端").waitFor();
 			const preview = page.locator(".cc-subagent-view .cc-perm-scroll");
 			const win = await application.browserWindow(page);
+			const prefix = details ? "child-details-" : "child-";
 			for (const [width, zoom] of [[780, 1], [850, 1], [920, 1], [1024, 1], [780, 1.25]]) {
 				await resize(width, 620);
 				if (zoom !== 1) {
 					await win.evaluate((w, value) => w.webContents.setZoomFactor(value), zoom);
 					await page.waitForFunction(() => innerWidth === 624 && innerHeight === 496);
 				}
-				if (zoom === 1) await shot("child-" + width);
+				if (zoom === 1) await shot(prefix + width);
 				else {
 					await settle();
 					// Playwright clips the right and bottom edges at non-default Electron zoom.
 					if (screenshots) {
 						const bytes = await win.evaluate(async w => (await w.webContents.capturePage()).toPNG());
-						await writeFile(join(screenshots, "quality-child-" + width + "-zoom.png"), Buffer.from(bytes));
+						await writeFile(join(screenshots, "quality-" + prefix + width + "-zoom.png"), Buffer.from(bytes));
 					}
 				}
 				await canReach(button("拒绝"));
 				await canReach(button("仅本次允许"));
+				if (details) {
+					const head = page.locator(".cc-subagent-view .cc-inline-approval-head h3");
+					assert.match(await head.textContent(), /允许写入文件/);
+					const file = page.locator(".cc-subagent-view .cc-perm-reason code");
+					assert.match(await file.getAttribute("title"), /approval-queue-controller\.ts$/);
+					await canReach(file);
+					await canReach(head);
+					const trigger = button("审批详情");
+					await canReach(trigger);
+					if (zoom > 1) {
+						await trigger.focus();
+						await page.keyboard.press("Enter");
+						const dialog = page.getByRole("dialog", { name: "审批详情" });
+						await dialog.waitFor();
+						const full = await dialog.innerText();
+						if (screenshots) {
+							await settle();
+							const bytes = await win.evaluate(async w => (await w.webContents.capturePage()).toPNG());
+							await writeFile(join(screenshots, "quality-approval-details.png"), Buffer.from(bytes));
+						}
+						assert.ok(full.includes(details.reason), "The full hook reason must remain accessible");
+						assert.ok(full.includes(details.path), "The entire path must remain accessible");
+						const name = ("E2E 子审批 " + "数据导出工作表兼容性和工具链路异常的综合场景验证".repeat(7)).slice(0, 160);
+						assert.ok(full.includes(name), "The 160-character task description must remain accessible");
+						await page.keyboard.press("Escape");
+						await dialog.waitFor({ state: "hidden" });
+						await settle();
+						assert.ok(await trigger.evaluate(el => el === document.activeElement), "Return focus to details");
+						await canReach(button("仅本次允许"));
+					}
+				}
 				if (zoom > 1) {
 					const clipped = await page.evaluate(() => {
 						const selectors = [".cc-subagent-view .cc-inline-approval-head h3",
@@ -336,6 +404,22 @@ export function reliabilityCases({ application, page, project, snapshot, ready, 
 			await button("返回主会话").click();
 			await missing("src/" + "design-and-implementation/forms/layouts/".repeat(3)
 				+ "components/composer/interaction/renderers/agent/child-task-viewer/approval-queue-controller.ts");
+		},
+		async "child-details"() {
+			// A real PreToolUse hook in the disposable agent directory supplies the long reason.
+			// Only the synthetic output path can match this permission.
+			const path = "src/" + "design-and-implementation/forms/layouts/".repeat(3)
+				+ "components/composer/interaction/renderers/agent/child-task-viewer/approval-queue-controller.ts";
+			const reason = "请核对目标路径与写入内容，确认这次变更符合当前任务范围再继续。".repeat(3) + "\n\n请确认变更范围。";
+			await page.evaluate(async ({ project, reason, path }) => {
+				const output = JSON.stringify({ hookSpecificOutput: {
+					hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: reason,
+				} });
+				await window.pi.hooks.save({ event: "PreToolUse", scope: "user", matcher: "^Write$",
+					command: "printf '%s' '" + output + "'" });
+				await window.pi.permissions.upsert({ id: "e2e-child-file", scope: "project", project, action: "allow", tool: "write", path });
+			}, { project, reason, path });
+			await cases.child({ reason, path });
 		},
 	};
 	return { cases, fresh };

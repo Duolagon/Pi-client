@@ -23,6 +23,9 @@ export default function uiProvider(pi) {
 	// Wake Pi *inside* prompt preparation. This forces the same race as a
 	// background completion after the desktop has already observed an idle turn.
 	pi.on("input", event => {
+		// Only the disposable RPC engine should exit. The window and its IndexedDB stay live.
+		if (process.env.PI_TEST_KILL_ON_INPUT === "1" && process.argv.some(arg => arg.endsWith("rpc-entry.js")) &&
+			event.text.startsWith("引擎回执前退出验证")) process.kill(process.pid, "SIGKILL");
 		if (event.text === "重启前排队验证") {
 			pi.sendMessage({ customType: "demo_wakeup", content: "等待批准的后台唤醒", display: false },
 				{ deliverAs: "followUp", triggerTurn: true });
@@ -339,7 +342,8 @@ export default function uiProvider(pi) {
 					? fauxAssistantMessage("已派发后台子 Agent 并准备处理结果。")
 					: fauxAssistantMessage(
 							fauxToolCall("Agent", {
-								description: prompt.startsWith("长路径") ? "E2E 子审批 数据导出工作表兼容性和工具链路异常的综合场景验证 检查用户确认范围" : "E2E 子审批",
+								description: prompt.includes("最长说明") ? ("E2E 子审批 " + "数据导出工作表兼容性和工具链路异常的综合场景验证".repeat(7)).slice(0, 160)
+									: prompt.startsWith("长路径") ? "E2E 子审批 数据导出工作表兼容性和工具链路异常的综合场景验证 检查用户确认范围" : "E2E 子审批",
 								prompt: prompt.startsWith("长路径") ? "长路径预览写入验证" : prompt.startsWith("长预览") ? "长预览写入验证" : "审批拒绝验证",
 								subagent_type: "general-purpose",
 								run_in_background: true,
