@@ -40,7 +40,10 @@ test("ordinary ChatGPT subscription uses Pi tools, survives restart and never fa
 	const status = await service.chatgptStatus(true);
 	assert.equal(status.state, "ready");
 	assert.doesNotMatch(JSON.stringify(status), /private/);
-	assert.deepEqual(status.models, [{ id: "gpt-fixture", efforts: ["high"] }, { id: "gpt-fixture-2", efforts: [] }]);
+	assert.deepEqual(status.models, [
+		{ id: "gpt-fixture", efforts: ["high"], contextSource: "catalog", contextWindow: 272000 },
+		{ id: "gpt-fixture-2", efforts: [], contextSource: "catalog", contextWindow: 500000, effectiveContextWindowPercent: 95, maxContextWindow: 872000 },
+	]);
 	const reset = status.limits?.[0]?.resetsAt;
 	assert.ok(reset && reset > Date.now() + 5 * 86400000 && reset <= Date.now() + 6 * 86400000);
 	assert.deepEqual(status.limits, [{ remaining: 76, minutes: 10080, resetsAt: reset }]);
@@ -48,6 +51,8 @@ test("ordinary ChatGPT subscription uses Pi tools, survives restart and never fa
 	const saved = await service.saveSettings({ ...settings, fallbackModel: api, autoRoute: true, modelRouting: { explore: api } });
 	assert.equal(saved.state?.model?.provider, CHATGPT_PROVIDER, saved.engineError);
 	assert.deepEqual(saved.models.find(m => m.id === "gpt-fixture")?.thinkingLevels, ["high"]);
+	assert.equal(saved.state?.model?.contextWindow, 272000);
+	assert.equal(saved.models.find(m => m.id === "gpt-fixture-2")?.contextWindow, 475000);
 	const read = await prompt(service, "查看 READ_SEED");
 	assert.match(JSON.stringify(read), /SUB_READ_OK/);
 	assert.ok(read?.role === "assistant");
@@ -59,6 +64,7 @@ test("ordinary ChatGPT subscription uses Pi tools, survives restart and never fa
 	await service.close();
 	service = create();
 	assert.equal((await service.initialize()).state?.model?.provider, CHATGPT_PROVIDER);
+	assert.equal((await service.snapshot()).state?.model?.contextWindow, 272000);
 	assert.match(JSON.stringify(await service.askBtw("hello")), /SUB_REPLY_OK/);
 	const policy = { provider: CHATGPT_PROVIDER, id: "gpt-fixture", rates: { input: 2, cacheRead: 0.2, output: 10 } };
 	const configure = (rule: { usd?: number; tokens?: number }) =>
@@ -135,4 +141,34 @@ test("first connection needs no API provider and withdrawn subscription models c
 	assert.equal(resumed.state?.model?.id, "gpt-fixture");
 	assert.match(JSON.stringify(await prompt(service, "retired")), /aborted|重新选择订阅模型/);
 	assert.equal(await readFile(join(fixture.root, "exec-count"), "utf8"), "x");
+});
+
+test("a legacy connection obtains the current CLI window on restart without logging in or polling quota", { timeout: 60000 }, async t => {
+	const fixture = await createCoreFixture();
+	const executable = join(fixture.root, "codex.mjs");
+	const cli = await readFile(resolve(import.meta.dirname, "fixtures/chatgpt-codex.mjs"), "utf8");
+	await writeFile(executable, cli.replace("contextWindow: 272000,", ""), { mode: 0o755 });
+	const create = () => new DesktopService({
+		dataDir: fixture.dataDir, executable: process.execPath, entry: fixture.entry,
+		permissionExtension: resolve(import.meta.dirname, "../src/permission-extension.ts"),
+		env: { ...fixture.env, HOME: fixture.root, CODEX_HOME: fixture.root }, initialProject: fixture.project,
+	});
+	let service = create();
+	t.after(async () => { try { await service.close(); } finally { await fixture.cleanup(); } });
+	await service.initialize();
+	await service.configureExternal({ id: "codex", executable, enabled: true });
+	await service.chatgptStatus(true);
+	const before = await service.saveSettings({ permission: "ask", theme: "light", chatgptModel: "gpt-fixture" });
+	assert.equal(before.state?.model?.contextWindow, 128000);
+	await prompt(service, "resume with the same model");
+	await service.close();
+	await writeFile(join(fixture.root, "models_cache.json"), JSON.stringify({ models: [
+		{ slug: "gpt-fixture", context_window: 272000, effective_context_window_percent: 95, max_context_window: 872000 },
+	] }));
+	service = create();
+	const resumed = await service.initialize();
+	assert.equal(resumed.state?.model?.provider, CHATGPT_PROVIDER);
+	assert.equal(resumed.state?.model?.contextWindow, 258400);
+	assert.equal(resumed.stats?.contextUsage?.contextWindow, 258400);
+	assert.equal(await readFile(join(fixture.root, "quota-count"), "utf8"), "x");
 });

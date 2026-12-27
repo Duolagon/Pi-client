@@ -1,5 +1,5 @@
 import { findModel, subscriptionSummary } from "../model-budget.ts";
-import { CHATGPT_PROVIDER } from "../chatgpt-types.ts";
+import { CHATGPT_PROVIDER, unknownSubscriptionWindow } from "../chatgpt-types.ts";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Archive, BarChart3, Layers } from "lucide-react";
 import type { Provider, ProviderBalanceResult, Snapshot } from "../shared.ts";
@@ -203,6 +203,8 @@ export function StatusLine({
 	const value = model?.provider === CHATGPT_PROVIDER ? current?.equivalent : current?.cost;
 	const equivalent = sub && (sub.unpriced === sub.tokens ? "暂无报价" : sessionDollars(sub.equivalent) + (sub.unpriced ? "（部分）" : ""));
 	const contextWindow = contextUsage?.contextWindow ?? model?.contextWindow;
+	const estimatedWindow = model?.provider === CHATGPT_PROVIDER && contextWindow === unknownSubscriptionWindow &&
+		!snapshot.settings.chatgpt?.models.find(m => m.id === model.id)?.contextWindow;
 	const provider = desktopProvider(model?.provider);
 	const balanceEnabled =
 		snapshot.settings.statusBalance !== false && Boolean(provider && snapshot.settings.configuredProviders.includes(provider));
@@ -271,7 +273,7 @@ export function StatusLine({
 						</div>
 						<div className="cc-telemetry-meter">
 							<div className="cc-telemetry-meter-row">
-								<span>上下文窗口</span>
+								<span>上下文窗口{estimatedWindow ? "（估算）" : ""}</span>
 								<strong>
 									{contextPct !== undefined ? `${contextPct.toFixed(1)}%` : contextPending ? "待更新" : "暂无用量"}
 									{contextWindow ? ` · ${Math.round(contextWindow / 1000)}k` : ""}

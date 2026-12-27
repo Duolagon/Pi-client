@@ -7,7 +7,7 @@ import {
 } from "@earendil-works/pi-ai";
 import type { ProviderConfig } from "@earendil-works/pi-coding-agent";
 import { controllerArgumentsRetry, controllerTranscript, parseControllerArguments, type ControllerBlock, type ControllerMessage } from "./multi-controller-input.ts";
-import { CHATGPT_PROVIDER, type SubscriptionModel } from "./chatgpt-types.ts";
+import { CHATGPT_PROVIDER, subscriptionWindow, type SubscriptionModel } from "./chatgpt-types.ts";
 import { CODEX_CONTROLLER } from "./multi-agent.ts";
 
 type Invoke = (
@@ -34,21 +34,24 @@ function cliProvider(models: SubscriptionModel[], nativeEffort: string | undefin
 		api,
 		apiKey: "local-cli",
 		baseUrl: "local:codex",
-		models: models.map(({ id, efforts }) => ({
-			id,
-			name: subscription ? "订阅 · " + id : id + " · Codex CLI",
-			reasoning: !subscription || efforts.some(level => level !== "none" && level !== "ultra"),
-			thinkingLevelMap: subscription ? Object.fromEntries(
-				["off", "minimal", "low", "medium", "high", "xhigh", "max"].map(level => {
-					const native = level === "off" ? "none" : level;
-					return [level, efforts.includes(native) ? native : null];
-				}),
-			) : undefined,
-			input: ["text"],
-			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-			contextWindow: 128000,
-			maxTokens: 16384,
-		})),
+		models: models.map(capability => {
+			const { id, efforts } = capability;
+			return {
+				id,
+				name: subscription ? "订阅 · " + id : id + " · Codex CLI",
+				reasoning: !subscription || efforts.some(level => level !== "none" && level !== "ultra"),
+				thinkingLevelMap: subscription ? Object.fromEntries(
+					["off", "minimal", "low", "medium", "high", "xhigh", "max"].map(level => {
+						const native = level === "off" ? "none" : level;
+						return [level, efforts.includes(native) ? native : null];
+					}),
+				) : undefined,
+				input: ["text"],
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+				contextWindow: subscription ? subscriptionWindow(capability) : 128000,
+				maxTokens: 16384,
+			};
+		}),
 		streamSimple(model, context, options) {
 			const stream = createAssistantMessageEventStream();
 			const levels = models.find(m => m.id === model.id)?.efforts ?? [];

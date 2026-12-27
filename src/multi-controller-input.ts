@@ -41,6 +41,8 @@ export function controllerTranscript(system: string, tools: unknown[], messages:
 	if (size <= transcriptLimit) return envelope + entries.join(",") + "]}";
 
 	const notice = ',"historyNotice":"Earlier messages or tool output were omitted to fit the Codex input limit."';
+	// Reserve space for the notice even when a retained turn is exactly at the limit.
+	size += notice.length;
 
 	// Keep instructions from earlier turns when large tool logs can make room first.
 	for (let i = 0; i < messages.length && size > transcriptLimit; i++) {
@@ -71,11 +73,11 @@ export function controllerTranscript(system: string, tools: unknown[], messages:
 		throw new Error("Codex 主控单次输入上限为 1,048,576 个字符。保留系统提示、工具声明和当前请求后仍然超限。请拆分当前请求、缩短工具参数或减少启用的工具。");
 	}
 	// A short opening request can still carry the objective of a later “continue”.
-	if (start > 0 && messages[0].role === "user" && size + sizes[0] + notice.length <= transcriptLimit) {
+	if (start > 0 && messages[0].role === "user" && size + sizes[0] <= transcriptLimit) {
 		retained.unshift(entries[0]);
 		size += sizes[0];
 	}
-	return fields + (size + notice.length <= transcriptLimit ? notice : "") + ',"messages":[' + retained.join(",") + "]}";
+	return fields + notice + ',"messages":[' + retained.join(",") + "]}";
 }
 
 export function controllerPrompt(transcript: string) {

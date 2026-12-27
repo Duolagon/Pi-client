@@ -1,7 +1,40 @@
 import { isExternalModelId } from "./external-model-options.ts";
 
 export const CHATGPT_PROVIDER = "desktop-chatgpt";
-export type SubscriptionModel = { id: string; efforts: string[] };
+export type SubscriptionModel = {
+	id: string;
+	efforts: string[];
+	/** Default window advertised for this model, before the CLI's usable percentage. */
+	contextWindow?: number;
+	effectiveContextWindowPercent?: number;
+	maxContextWindow?: number;
+	contextSource?: "catalog" | "cache";
+};
+
+export const unknownSubscriptionWindow = 128_000;
+
+export function subscriptionWindow(model?: SubscriptionModel) {
+	if (!model?.contextWindow) return unknownSubscriptionWindow;
+	return Math.floor(model.contextWindow * (model.effectiveContextWindowPercent ?? 100) / 100);
+}
+
+function tokenLimit(value: unknown) {
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= 32768 && value <= 10000000 ? value : undefined;
+}
+
+// Optional maxima are not entitlements. Ignore them unless a valid default is present.
+export function subscriptionCapabilities(row: Record<string, unknown>, source: "catalog" | "cache"): Partial<Omit<SubscriptionModel, "id" | "efforts">> {
+	const contextWindow = tokenLimit(row.contextWindow ?? row.context_window);
+	if (!contextWindow) return {};
+	const max = tokenLimit(row.maxContextWindow ?? row.max_context_window);
+	const percent = row.effectiveContextWindowPercent ?? row.effective_context_window_percent;
+	return {
+		contextWindow, contextSource: source,
+		...(max && max >= contextWindow ? { maxContextWindow: max } : {}),
+		...(typeof percent === "number" && Number.isInteger(percent) && percent >= 60 && percent <= 100
+			? { effectiveContextWindowPercent: percent } : {}),
+	};
+}
 export type SubscriptionSettings = { enabled: boolean; models: SubscriptionModel[]; retired?: string[] };
 export type SubscriptionLimit = { remaining: number; minutes?: number; resetsAt?: number };
 export type SubscriptionStatus = {
@@ -24,7 +57,7 @@ export function subscriptionModels(raw: unknown): SubscriptionModel[] {
 			const level = typeof entry === "string" ? entry : entry?.reasoningEffort;
 			if (typeof level === "string" && /^(none|minimal|low|medium|high|xhigh|max|ultra)$/.test(level)) efforts.add(level);
 		}
-		rows.push({ id, efforts: [...efforts] });
+		rows.push({ id, efforts: [...efforts], ...subscriptionCapabilities(item, item.contextSource === "cache" ? "cache" : "catalog") });
 		if (rows.length === 100) break;
 	}
 	return rows;

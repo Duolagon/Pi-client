@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { SubscriptionStatus } from "../chatgpt-types.ts";
+import { subscriptionWindow, type SubscriptionStatus } from "../chatgpt-types.ts";
 import { SelectPopover } from "./SelectPopover.tsx";
 
 const notices = {
@@ -44,6 +44,7 @@ export function ChatGPTConnection({ connected, current, blocked, save }: {
 		return () => { sequence.current++; };
 	}, []);
 	const ready = status?.state === "ready";
+	const selected = status?.models.find(m => m.id === model);
 	return <div className="cc-subscription">
 		<div className="live-settings-intro">
 			<h3>用 ChatGPT 订阅对话</h3>
@@ -71,6 +72,15 @@ export function ChatGPTConnection({ connected, current, blocked, save }: {
 			<SelectPopover field direction="down" ariaLabel="订阅模型" value={model} disabled={!!loading}
 				options={status.models.map(m => ({ value: m.id, label: m.id, hint: m.id === current ? "当前默认" : undefined }))}
 				onChange={setModel} />
+			<div className="pi-window-summary" aria-live="polite">
+				<strong>可用上下文 {subscriptionWindow(selected).toLocaleString("en-US")} Token</strong>
+				{selected?.contextWindow
+					? <span>{selected.contextSource === "cache" ? "Codex 本机目录" : "模型目录"} · 默认 {selected.contextWindow.toLocaleString("en-US")}
+						{selected.effectiveContextWindowPercent ? " · 可用 " + selected.effectiveContextWindowPercent + "%" : ""}
+						{selected.maxContextWindow && selected.maxContextWindow > selected.contextWindow
+							? " · 可选上限 " + selected.maxContextWindow.toLocaleString("en-US") + "（未启用）" : ""}</span>
+					: <span>未获取模型容量，暂用保守估值。可刷新状态后重新应用。</span>}
+			</div>
 			<p className="subtle-note">将用于当前普通会话和新会话。独立配置的子 Agent、评审和 Multi 仍按各自的模型计费。</p>
 		</div>}
 		{status?.blocked && <p className="live-error" role="alert">当前账号暂时无法使用普通订阅额度。</p>}

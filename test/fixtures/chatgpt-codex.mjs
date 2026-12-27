@@ -24,8 +24,8 @@ else if (args[0] === "login") {
 			initialize: {},
 			"account/read": { account: mode === "none" ? null : { type: ["blocked", "retired"].includes(mode) ? "chatgpt" : mode, email: "private@example.invalid" } },
 			"model/list": { data: [
-				{ model: "gpt-fixture", hidden: mode === "retired", isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: "high" }] },
-				{ model: "gpt-hidden", hidden: true }, { id: "bad id" }, { id: "gpt-fixture-2" },
+				{ model: "gpt-fixture", contextWindow: 272000, hidden: mode === "retired", isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: "high" }] },
+				{ model: "gpt-hidden", hidden: true }, { id: "bad id" }, { id: "gpt-fixture-2", context_window: 500000, effective_context_window_percent: 95, max_context_window: 872000 },
 			] },
 			"account/rateLimits/read": { ordinaryUsageAllowed: mode !== "blocked", rateLimits: { primary: { usedPercent: 24, windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 6 * 86400 } } },
 		}[method] ?? {};

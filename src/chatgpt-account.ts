@@ -1,11 +1,11 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { lstat, mkdtemp, open, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { JsonLineProcess } from "./external-rpc.ts";
 import { codexModelList } from "./external-codex.ts";
-import { subscriptionModels, type SubscriptionLimit, type SubscriptionStatus } from "./chatgpt-types.ts";
+import { subscriptionCapabilities, subscriptionModels, type SubscriptionModel, type SubscriptionLimit, type SubscriptionStatus } from "./chatgpt-types.ts";
 
 /** Pass only process essentials, Codex's configuration directory and network settings. */
 export function subscriptionEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -23,6 +23,40 @@ function usageWindows(limits: Limits): SubscriptionLimit[] {
 			minutes: Number.isSafeInteger(w.windowDurationMins) && w.windowDurationMins! > 0 ? w.windowDurationMins : undefined,
 			resetsAt: Number.isSafeInteger(w.resetsAt) && w.resetsAt! > 0 && w.resetsAt! < 1e11 ? w.resetsAt! * 1000 : undefined }];
 	});
+}
+
+// Codex versions that omit window sizes from model/list keep this information in
+// their own catalog. Read only matching capacity fields, never add a cached model.
+export async function resolveSubscriptionWindows(models: SubscriptionModel[], env: NodeJS.ProcessEnv) {
+	if (!models.some(m => m.contextSource !== "catalog")) return models;
+	const home = env.HOME || env.USERPROFILE;
+	const dir = env.CODEX_HOME || (home && join(home, ".codex"));
+	if (!dir || !isAbsolute(dir)) return models;
+	const path = join(dir, "models_cache.json");
+	const info = await lstat(path).catch(() => undefined);
+	if (!info?.isFile() || info.size > 8 * 1024 * 1024) return models;
+	const file = await open(path, "r").catch(() => undefined);
+	if (!file) return models;
+	try {
+		const stat = await file.stat();
+		if (stat.ino !== info.ino || stat.dev !== info.dev || stat.size !== info.size) return models;
+		const data = JSON.parse(await file.readFile("utf8"));
+		if (!Array.isArray(data?.models)) return models;
+		const byId = new Map<string, Record<string, unknown>>();
+		for (const row of data.models) {
+			if (typeof row?.slug === "string" && !row.hidden) byId.set(row.slug, row);
+		}
+		return models.map(m => {
+			const row = byId.get(m.id);
+			if (!row || m.contextSource === "catalog") return m;
+			const caps = subscriptionCapabilities(row, "cache");
+			return caps.contextWindow ? { id: m.id, efforts: m.efforts, ...caps } : m;
+		});
+	} catch {
+		return models;
+	} finally {
+		await file.close();
+	}
 }
 
 // Codex owns authentication. Never return login URLs, emails, workspace IDs or raw provider errors to the renderer.
@@ -48,7 +82,7 @@ export async function subscriptionAccount(executable: string, environment: NodeJ
 			return { state: "incompatible", models: [] };
 		const [catalog, limits] = await Promise.all([codexModelList(rpc, "openai"),
 			readLimits()]);
-		const models = subscriptionModels(catalog.models);
+		const models = await resolveSubscriptionWindows(subscriptionModels(catalog.models), env);
 		const preferred = catalog.models.find(m => m.isDefault && !m.hidden);
 		return { state: models.length ? "ready" : "unavailable", models,
 			preferred: models.find(m => m.id === (preferred?.model ?? preferred?.id))?.id ?? models[0]?.id,

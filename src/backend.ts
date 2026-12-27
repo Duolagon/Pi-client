@@ -6,7 +6,7 @@ import { PiModelAdapter } from "./multi-pi-adapter.ts";
 import { probePiRoute } from "./multi-pi-probe.ts";
 import { classifyExternalError } from "./external-errors.ts";
 import { CHATGPT_PROVIDER, subscriptionSettings, type SubscriptionStatus } from "./chatgpt-types.ts";
-import { subscriptionAccount, SubscriptionCache } from "./chatgpt-account.ts";
+import { resolveSubscriptionWindows, subscriptionAccount, SubscriptionCache } from "./chatgpt-account.ts";
 import { runCodexController } from "./multi-codex-controller.ts";
 import { CODEX_CONTROLLER } from "./multi-agent.ts";
 import type { Api, Model as PiNativeModel } from "@earendil-works/pi-ai";
@@ -4124,7 +4124,13 @@ export class DesktopService {
 		const codex = config.enabled && (await this.externalExecutors()).find(item => item.id === "codex" && item.enabled && item.available);
 		// Keep the provider registered for old sessions, even offline. A missing
 		// login must never resolve to Pi's default API provider on resume.
-		env.PI_DESKTOP_CHATGPT = JSON.stringify({ ...config, executable: codex ? codex.executable : undefined });
+		// Upgrade existing connections on the next engine start without login or quota polling.
+		const current = this.subscriptionCache.peek()?.models;
+		const models = codex ? await resolveSubscriptionWindows(config.models.map(m => {
+			const live = current?.find(candidate => candidate.id === m.id);
+			return live?.contextWindow ? live : m;
+		}), this.externalDiscoveryOptions().env) : config.models;
+		env.PI_DESKTOP_CHATGPT = JSON.stringify({ ...config, models, executable: codex ? codex.executable : undefined });
 	}
 
 	async externalExecutors(options?: { verifyCompatibility?: boolean }) { return (await this.external.executors(options)).filter(item => item.id !== "pi-model"); }
