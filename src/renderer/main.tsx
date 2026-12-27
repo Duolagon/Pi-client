@@ -1,3 +1,4 @@
+import { suggestConversationTitle } from "../conversation-title.ts";
 import { useExitGuard } from "./useExitGuard.ts";
 import { CHATGPT_PROVIDER } from "../chatgpt-types.ts";
 import { SubscriptionStrip, useSubscriptionAccount } from "./SubscriptionUsage.tsx";
@@ -3852,6 +3853,10 @@ function Desktop({ api }: { api: DesktopAPI }) {
 							/>
 						</label>
 						<div className="dialog-actions">
+							{rename.trim() && suggestConversationTitle(rename) !== rename.trim() && (
+								<button type="button" className="secondary-button" title={suggestConversationTitle(rename)}
+									onClick={() => setRename(suggestConversationTitle(rename))}>精简标题</button>
+							)}
 							<button className="primary-button" disabled={!rename.trim()}>
 								保存名称
 							</button>

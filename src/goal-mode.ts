@@ -223,6 +223,4 @@ export function goalEnvelope(text: string): { objective: string; continuation: b
 	if (objective) return { objective, continuation: Boolean(more) };
 }
 
-export function goalTitle(objective: string) {
-	return objective.trim().split("\n")[0].slice(0, 60);
-}
+export { suggestConversationTitle as goalTitle } from "./conversation-title.ts";
