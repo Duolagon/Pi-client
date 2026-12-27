@@ -1,3 +1,4 @@
+import { verifySidebar } from "./verify-sidebar.mjs";
 import { verifyExecutionChain } from "./verify-execution-chain.mjs";
 import { verifyProcessQuery } from "./verify-process-query.mjs";
 import { firstTestWindow } from "./test-window.mjs";
@@ -258,6 +259,11 @@ async function verifyClient() {
 		assert.deepEqual(pageErrors, []);
 		return;
 	}
+	if (process.argv.includes("--sidebar")) {
+		await verifySidebar({ page, project, root, openMore, submit, idle, restartClient, screenshots: workspaceScreenshots });
+		assert.deepEqual(pageErrors, []);
+		return;
+	}
 	if (process.argv.includes("--ui-v2")) {
 		await verifyDesktopLayout({ application, page, root, openMore, selectValue, selectControl, screenshots: workspaceScreenshots });
 		assert.deepEqual(pageErrors, []);
@@ -291,8 +297,10 @@ async function verifyClient() {
 		await openMore("刷新会话");
 		const list = page.getByRole("region", { name: "会话历史", exact: true });
 		const item = id => list.locator('[data-conv-id="' + id + '"]');
+		const options = list.getByRole("button", { name: "会话列表选项", exact: true });
 		const multi = list.getByRole("button", { name: "多选", exact: true });
 		await item(last).waitFor();
+		await options.click();
 		await multi.click();
 		const remove = list.getByRole("button", { name: "删除", exact: true });
 		assert.ok(await remove.isDisabled());
@@ -318,15 +326,18 @@ async function verifyClient() {
 		assert.equal((await snapshot()).conversations.length, 4);
 		await remove.click();
 		await dialog.getByRole("button", { name: "移到废纸篓", exact: true }).click();
-		await multi.waitFor();
+		await options.waitFor();
 		await until(async () => (await snapshot()).active?.id === original, "restore remaining non-archived conversation");
 		assert.deepEqual((await snapshot()).conversations.map(c => c.id).sort(), [saved, original].sort());
+		await options.click();
 		await multi.click();
 		await page.keyboard.press("Escape");
-		await multi.waitFor();
+		await options.waitFor();
 		await page.evaluate(id => window.pi.removeConversation(id), saved);
 		await openMore("刷新会话");
+		await options.click();
 		await list.getByRole("button", { name: /^已归档/ }).waitFor({ state: "hidden" });
+		await page.keyboard.press("Escape");
 		checks.push("sidebar selection, collapsed archives, Shift range, safe cancellation and batch deletion");
 	}
 	assert.ok((await snapshot()).models.length >= 2);
@@ -435,9 +446,9 @@ async function verifyClient() {
 		assert.equal(metered.cost, 0);
 		assert.equal(metered.equivalent, 0.000112);
 		const strip = button("查看订阅用量");
-		await strip.getByText("API 等值 $0.000112", { exact: true }).waitFor();
+		assert.match(await strip.getAttribute("title"), /本会话订阅用量 · 45 Token · API 等值 \$0.000112/);
 		assert.match(await strip.innerText(), /周额度剩余 76%/);
-		assert.match(await strip.innerText(), /本会话 45 Token/);
+		assert.doesNotMatch(await strip.innerText(), /Token|API 等值/);
 		await page.locator(".cl-side-foot .pi-sub-strip").waitFor();
 		await button("收起侧栏").click();
 		await page.locator(".cl-composer > .pi-sub-strip").getByText("API 等值 $0.000112", { exact: true }).waitFor();
@@ -2016,12 +2027,16 @@ async function verifyClient() {
 	const secondSession = (await page.evaluate((dir) => window.pi.selectProject(dir), secondProject)).active;
 	await openMore("刷新会话");
 	await until(async () => (await page.locator(".pi-project:has(.cl-conv.selected) .cl-workspace-row").innerText()).includes("parallel-project"), "the other project");
-	await page.locator(".cl-workspace-row.active").click();
+	const historyOptions = page.getByRole("button", { name: "会话列表选项", exact: true });
+	await historyOptions.click();
+	await page.locator(".history-scope").getByText("本项目", { exact: true }).click();
+	await historyOptions.click();
 	assert.equal(await page.locator(".history-scope").getByText("本项目", { exact: true }).getAttribute("aria-pressed"), "true");
 	await page.locator(".cl-side-history").getByRole("button", { name: "多选", exact: true }).click();
 	await page.locator(".cl-side-history").getByRole("button", { name: /^全选/ }).click();
 	assert.equal(await page.locator(".cl-side-history").getByRole("checkbox", { checked: true }).count(), 1);
 	await page.locator(".cl-side-history").getByRole("button", { name: "取消", exact: true }).click();
+	await historyOptions.click();
 	await page.locator(".history-scope").getByText("全部", { exact: true }).click();
 	// Verify Claude Code topbar workspace picker can switch between opened projects
 	await page.getByRole("button", { name: "切换工作目录", exact: true }).click();
@@ -2187,6 +2202,7 @@ async function verifyClient() {
 	await idle();
 	await page.evaluate(() => window.pi.permissions.remove("e2e-allow-agent"));
 	const parentRow = page.locator(`[data-conv-id=${JSON.stringify(sidebarParentId)}]`);
+	await historyOptions.click();
 	await page.locator(".cl-side-history").getByRole("button", { name: "多选", exact: true }).click();
 	assert.ok(await parentRow.isDisabled(), "keep parents with subagents out of bulk deletion");
 	await page.locator(".cl-side-history").getByRole("button", { name: "取消", exact: true }).click();
