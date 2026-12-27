@@ -26,6 +26,10 @@ export class QueuedPrompts {
 	private input?: HeldPrompt;
 	private nativeDirty = false;
 	private clearing?: Entries;
+	// A timed-out RPC can still publish queue_update. Do not let another
+	// prompt cross the boundary until Pi confirms ownership or clears it.
+	private lateInput?: HeldPrompt;
+	private clearUnconfirmed = false;
 	private operation: Promise<unknown> = Promise.resolve();
 	private held: HeldPrompt[] = [];
 	private storage?: HoldingArea;
@@ -40,8 +44,22 @@ export class QueuedPrompts {
 		return this.entries.steering.length + this.entries.followUp.length + this.held.length;
 	}
 
+	get isolated() {
+		return this.clearUnconfirmed || !!this.lateInput;
+	}
+
 	get paused() {
-		return this.held.some(item => item.paused);
+		return this.isolated || this.held.some(item => item.paused);
+	}
+
+	assertReady() {
+		if (this.isolated || this.clearing) throw new Error("引擎排队状态未确认，请先撤回全部指令并核对。");
+	}
+
+	private rememberUnconfirmed(error: unknown) {
+		if (!this.input || !(error instanceof Error) ||
+			(!["PiTransportError", "AbortError", "TimeoutError"].includes(error.name) && !/请求超时|timed? ?out|timeout/i.test(error.message))) return;
+		this.lateInput = { ...this.input, paused: true };
 	}
 
 	// Pi owns live native entries. Their on-disk copies are recovery-only and
@@ -75,12 +93,14 @@ export class QueuedPrompts {
 
 	hold(lane: Lane, draft: ComposerDraft, id: string = randomUUID()) {
 		return this.serialize(async () => {
+			this.assertReady();
 			if (!this.held.some(item => item.id === id)) await this.replace([...this.held, { id, lane, draft }]);
 		});
 	}
 
 	change(request: QueueItemAction): Promise<ComposerDraft[]> {
 		return this.serialize(async () => {
+			this.assertReady();
 			const items = [...this.held];
 			const index = items.findIndex(item => item.id === request.id);
 			const item = items[index];
@@ -109,6 +129,7 @@ export class QueuedPrompts {
 	 * during the handoff sees the item as gone. Never clear and rebuild Pi's queue. */
 	deliver(allowFollowUp: boolean, submit: (item: HeldPrompt) => Promise<void>): Promise<void> {
 		return this.serialize(async () => {
+			if (this.isolated) return;
 			const item = this.held.find(entry => !entry.paused && entry.lane === "steering")
 				?? (allowFollowUp ? this.held.find(entry => !entry.paused && entry.lane === "followUp") : undefined);
 			if (!item) return;
@@ -120,6 +141,7 @@ export class QueuedPrompts {
 			} catch (error) {
 				// A queue_update may have confirmed native ownership before the RPC
 				// acknowledgement was lost. Never create a second copy in that case.
+				this.rememberUnconfirmed(error);
 				if (this.input) this.held = previous.map(entry => entry === item ? { ...entry, paused: true } : entry);
 				throw error;
 			} finally {
@@ -138,9 +160,18 @@ export class QueuedPrompts {
 
 	async send<T>(lane: Lane, draft: ComposerDraft, submit: () => Promise<T>): Promise<T> {
 		return this.serialize(async () => {
+			this.assertReady();
 			this.input = { lane, draft, id: randomUUID() };
 			try {
 				return await submit();
+			} catch (error) {
+				this.rememberUnconfirmed(error);
+				if (this.lateInput) {
+					this.held = [...this.held, this.lateInput];
+					this.nativeDirty = true;
+					this.storage?.changed();
+				}
+				throw error;
 			} finally {
 				this.input = undefined;
 				// Commit the recovery copy before the caller acknowledges admission.
@@ -160,6 +191,11 @@ export class QueuedPrompts {
 			this.clearing = this.entries;
 		const previous = this.nativeDrafts();
 		this.entries = { steering: this.updateLane("steering", queue.steering), followUp: this.updateLane("followUp", queue.followUp) };
+		if (this.clearUnconfirmed && !this.clearing && !queue.steering.length && !queue.followUp.length) {
+			this.held = [...previous, ...this.held];
+			this.clearUnconfirmed = false;
+			this.lateInput = undefined;
+		}
 		const current = this.nativeDrafts();
 		if (this.storage && (previous.length !== current.length || previous.some((item, index) => item !== current[index]))) {
 			this.nativeDirty = true;
@@ -174,7 +210,12 @@ export class QueuedPrompts {
 		// Pi emits the new queue before it acknowledges the corresponding RPC input.
 		// Its event contains expanded text, while the input holds the original draft and images.
 		if (next.length === previous.length + 1 && previous.every((entry, index) => entry.text === next[index])) {
-			const recovery = this.input?.lane === lane ? { ...this.input, paused: true } : undefined;
+			const input = this.input ?? this.lateInput;
+			const recovery = input?.lane === lane ? { ...input, paused: true } : undefined;
+			if (recovery && this.lateInput) {
+				this.held = this.held.filter(item => item.id !== recovery.id);
+				this.lateInput = undefined;
+			}
 			if (recovery) this.input = undefined;
 			return [...previous, { text: next[next.length - 1], recovery }];
 		}
@@ -188,23 +229,31 @@ export class QueuedPrompts {
 	}
 
 	private async drainNative(clear: () => Promise<NativeQueue>): Promise<HeldPrompt[]> {
-		if (!this.entries.steering.length && !this.entries.followUp.length) return [];
+		if (!this.entries.steering.length && !this.entries.followUp.length && !this.isolated) return [];
 		this.clearing = this.entries;
 		try {
 			const result = await clear();
 			const cleared = this.clearing;
+			const retry = this.clearUnconfirmed;
+			this.clearUnconfirmed = false;
+			this.lateInput = undefined;
+			if (retry && !result.steering.length && !result.followUp.length) return this.nativeDrafts(cleared);
 			return (["steering", "followUp"] as const).flatMap(lane => result[lane].map((text, index) => {
 				const entry = cleared[lane][index];
 				return entry?.text === text && entry.recovery ? entry.recovery :
 					{ lane, id: randomUUID(), draft: { text, attachments: [] }, paused: true };
 			}));
 		} catch (error) {
-			// If the clear event arrived but the reply was lost, the engine
-			// no longer owns these entries. Preserve them for manual review.
-			if (!this.entries.steering.length && !this.entries.followUp.length) {
-				this.held = [...this.nativeDrafts(this.clearing), ...this.held];
-				this.storage?.changed();
-			}
+			// The empty event can arrive before OR after this timeout. In
+			// either order freeze all drafts and reclaim native copies once.
+			this.clearUnconfirmed = !!(this.entries.steering.length || this.entries.followUp.length || this.lateInput);
+			const recovered = this.clearUnconfirmed ? [] : this.nativeDrafts(this.clearing);
+			// A late event can arrive during the recovery write below. Switch
+			// ownership synchronously so update() will reclaim it in that window.
+			this.clearing = undefined;
+			this.held = [...recovered, ...this.held.map(item => ({ ...item, paused: true }))];
+			this.storage?.changed();
+			await this.persist();
 			throw error;
 		} finally {
 			this.clearing = undefined;
@@ -216,8 +265,9 @@ export class QueuedPrompts {
 	pause(clear: () => Promise<NativeQueue>) {
 		return this.serialize(async () => {
 			if (!this.count) return;
+			this.held = this.held.map(item => ({ ...item, paused: true }));
 			const native = await this.drainNative(clear);
-			this.held = [...native, ...this.held.map(item => ({ ...item, paused: true }))];
+			this.held = [...native, ...this.held];
 			this.storage?.changed();
 			await this.persist();
 		});

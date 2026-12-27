@@ -104,7 +104,7 @@ test("a real Pi boundary delivers only reordered and edited drafts, exactly once
 	assert.deepEqual((await service.actOnQueue(id, "withdraw")).drafts, [draft("recovered")]);
 });
 
-for (const scenario of ["normal", "stopped", "path", "restart"] as const)
+for (const scenario of ["normal", "stopped", "path", "restart", "clear-timeout"] as const)
 test(`a background wakeup winning the idle-to-send race receives the composer draft exactly once (${scenario})`, { timeout: 20000 }, async t => {
 	const fixture = await createCoreFixture();
 	const options = {
@@ -132,12 +132,17 @@ test(`a background wakeup winning the idle-to-send race receives the composer dr
 	});
 	const request = agent.request.bind(agent);
 	const message = scenario === "path" ? "/tmp/project/README.md 请检查文档" : "sent from an idle composer";
-	const payload = scenario === "stopped" || scenario === "restart"
+	const payload = scenario === "stopped" || scenario === "restart" || scenario === "clear-timeout"
 		? { text: message, attachments: [{ name: "note.txt", text: "file contents" }] } : draft(message);
 	let requests = 0;
+	let failedClear = false;
 	// Both calls pass the host idle check. Let the notification start a real Pi
 	// turn, parked on its approval, just before the user's RPC reaches Pi.
 	t.mock.method(agent, "request", async (command: Parameters<typeof request>[0], signal?: AbortSignal) => {
+		if (command.type === "clear_queue" && scenario === "clear-timeout" && !failedClear) {
+			failedClear = true;
+			throw new Error("Pi 请求超时：clear_queue");
+		}
 		if (command.type === "prompt" && command.message?.startsWith("/" + controls.command + " ")) {
 			wakeReady.resolve();
 			await draftReady.promise;
@@ -159,6 +164,24 @@ test(`a background wakeup winning the idle-to-send race receives the composer dr
 	assert.equal(repeated.disposition, "queued");
 	assert.equal(requests, 1);
 	assert.deepEqual((await service.snapshot()).queuedPromptGroups?.followUp, [message]);
+	if (scenario === "clear-timeout") {
+		const held = draft("held while active");
+		await service.sendComposerPrompt(id, held, "followUp", "held");
+		await service.stopCurrentTurn(id, (await service.snapshot()).turn!.id);
+		await settled.promise;
+		assert.equal(failedClear, true);
+		assert.deepEqual((await service.snapshot()).queuedMessages, [message, held.text]);
+		await assert.rejects(service.sendComposerPrompt(id, draft("unrelated"), undefined, "blocked"), /撤回/);
+		assert.equal(await service.deliverToConversation(id, {
+			customType: "desktop_task_notification", content: "unrelated", details: {},
+		}), "deferred");
+		await assert.rejects(service.actOnQueue(id, "send"), /撤回/);
+		assert.deepEqual((await service.actOnQueue(id, "withdraw")).drafts, [payload, held]);
+		const empty = await service.snapshot();
+		assert.deepEqual(empty.queuedMessages, []);
+		assert.equal(empty.messages.filter(m => m.role === "user").length, 0);
+		return;
+	}
 	if (scenario === "stopped" || scenario === "restart") {
 		if (scenario === "stopped") {
 			await service.stopCurrentTurn(id, (await service.snapshot()).turn!.id);

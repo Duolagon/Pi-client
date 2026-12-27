@@ -4742,6 +4742,7 @@ export class DesktopService {
 			return this.abortForegroundRun(runtime, agent);
 		}
 		if (command.type === "prompt") {
+			runtime.userQueue?.assertReady();
 			if (runtime.workingTurn?.stopOperation) await runtime.workingTurn.stopOperation.catch(() => {});
 			if (runtime.aborting || this.taskCancellations.has(active.id)) throw new Error("本轮正在停止，请稍后重新发送。");
 			if (goal && !ownsGoalTurn(this.conversation(active.id).goal, goal)) return { disposition: "handled" };
@@ -7372,6 +7373,7 @@ export class DesktopService {
 			try {
 				await rm(responseFile, { force: true });
 				await this.atomicJson(requestFile, { requestId, ...body });
+				if (body.operation === "deliver" || body.operation === "wake") runtime.userQueue?.assertReady();
 				const response = await this.requireAgent(runtime).request<{ disposition: string }>({ type: "prompt", message: `/${bridge.command} ${bridge.token} ${requestId}` });
 				if (response.disposition !== "handled") throw new Error("工具管理命令未被处理。");
 				const data = JSON.parse(await readFile(responseFile, "utf8"));
@@ -7398,7 +7400,7 @@ export class DesktopService {
 		},
 	): Promise<NotificationDisposition | undefined> {
 		const deliver = async () => {
-			if (runtime.replacing || runtime.stopping) return "deferred" as const;
+			if (runtime.replacing || runtime.stopping || runtime.userQueue?.isolated) return "deferred" as const;
 			const data = await this.controlCall(runtime, {
 				operation: "deliver",
 				customType: params.customType,
@@ -8994,7 +8996,7 @@ export class DesktopService {
 		const runningTier = runtime.runningTier;
 		runtime.runningTier = undefined;
 		runtime.runningMulti = undefined;
-		if ((aborted || turn?.stopRequested) && runtime.agent && !runtime.stopping && !this.closed) {
+		if ((aborted || turn?.stopRequested || runtime.userQueue?.isolated) && runtime.agent && !runtime.stopping && !this.closed) {
 			const agent = runtime.agent;
 			await runtime.userQueue?.pause(() => agent.request<NativeQueue>({ type: "clear_queue" }))
 				.catch(error => this.diagnostic("warn", "queue.pause.failed", runtime.conversationId, String(error)));
