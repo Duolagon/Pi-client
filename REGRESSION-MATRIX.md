@@ -34,5 +34,8 @@
 | PI-028 | test/verification-observation.test.ts | 注入退出码为零且看似通过的输出，叠加失败、不确定及损坏的执行记录 | 保留原始退出码，冲突时不得认证通过，支持旧回执 |
 | PI-029 | test/external-delegation-integration.test.ts | 沙箱前后生成包含合成 .env 的检查点，访问旧任务并发起独立审查，另运行 test/grail-integration.test.ts | 模型收不到受保护差异，不完整的鉴定明确停止，本地手动回滚保留 |
 | PI-030 | test/auxiliary-rpc.test.ts | 暂存环境文件、重命名原来的环境文件、在长差异末尾加入受保护路径，再换成模板对照 | 受保护暂存项在模型调用前拒绝，模板仍能起草 |
-| PI-031 | test/sidebar-navigation.test.ts | 切换目录、移动项目、模拟过期顺序及损坏的设置，另运行 --sidebar 和 --ui-v2 | 顺序稳定，重启后保留手动排序和折叠状态，隐藏会话不进入删除预览 |
-| PI-032 | test/sidebar-navigation.test.ts | 提问附比赛链接，重命名旧标题后取消，另运行 --sidebar 和 --ui-v2 | 自动标题去掉网址参数，不覆盖历史手动标题，三档宽度下日期对齐 |
+| PI-031 | test/sidebar-navigation.test.ts | 切换目录、移动项目、模拟过期顺序及损坏的设置，运行 test/sidebar-pinned.test.ts 和 --sidebar 组合全置顶、切换、折叠、归档、临时项目 | 全置顶目录不移入其他项目，会话不重复，重启保留排序与折叠，隐藏会话不进入删除预览 |
+| PI-032 | test/sidebar-navigation.test.ts | 提问附比赛链接，重命名旧标题后取消，运行 --sidebar 发送同一网址后紧跟访问权限或计费明细的两条消息 | 去掉网址参数，保留不同任务，重启后仍可区分，取消不会覆盖普通手动标题 |
+| PI-033 | test/session-lifecycle.test.ts | 运行 --sidebar、test/sidebar-navigation.test.ts、test/session-search.test.ts 和 test/session-history.test.ts，覆盖虚构密码、旧登录标题、重命名、搜索切片和 CLI 导入 | 标题和属性中无样例值，重启后仍脱敏，正文与导入源文件不变 |
+| PI-034 | test/sidebar-navigation.test.ts | --ui-v2 拖动侧栏到 196、232、233、256、364 像素，悬停、键盘打开并关闭会话菜单 | 调整窄窗口布局七字完整可见，日期对齐，菜单可点且标题不跳动 |
+| PI-035 | test/subscription-controller.test.ts | 实际 CLI 替身结合虚拟时钟，运行 test/subscription-wait.test.ts 与 --subscription-smoke，覆盖静默、进展、断网、继承管道、重载、停止与重试 | 跨过 600 秒后可继续；连续 30 分钟无进展才超时；手动停止能回收进程，已有用量只记一次，错误分类不暴露原文，不自动重发或切 API |

@@ -20,4 +20,5 @@
 - 修改源代码后重新打包，记录构建标识、命令、退出结果和剩余风险。只重载窗口不能证明进程重启后状态仍正确。单独运行打包版测试时，确认实际可执行文件路径。
 - 执行链使用 `npm run verify:client -- --background --execution-chain --workspace-screenshots`，覆盖真实 macOS 命令沙箱、Git 边界、前台与手动结果、后台通知、BashOutput、键盘展开与整进程重启。检查 `execution-chain.png` 中失败和待核实的标签与原始码。用 `--process-query` 检查 `process-recovery.png` 的纠正提示、焦点及复制操作。两项已列入 `verify:ui`。
 - 沙箱开启后复核历史任务差异与新检查点。使用合成凭据标记，运行 `node --test test/external-delegation-integration.test.ts test/grail-integration.test.ts test/sandbox-credentials.test.ts`。核对模型回执、独立审查和圣杯请求没有携带受保护的差异。
-- 侧栏使用 `npm run verify:client -- --background --sidebar --workspace-screenshots` 检查本地演示模型的初始标题、重命名取消、独立置顶、拖动排序、重启、临时项目与批量删除。再运行 `--ui-v2 --workspace-screenshots` 核对 196、256、364 像素下的缩进、标题、时间列、键盘顺序及切换范围。
+- 侧栏使用 `npm run verify:client -- --background --sidebar --workspace-screenshots` 检查本地演示模型的初始标题、重命名取消、登录信息脱敏、同站点不同任务标题、全置顶后切换项目、拖动排序、重启、临时项目与批量删除。再运行 `--ui-v2 --workspace-screenshots` 核对 196、232、233、256、364 像素下的缩进、七字标题实际溢出、时间列、菜单命中、键盘顺序及切换范围。
+- 订阅等待执行 `node --test test/subscription-controller.test.ts test/subscription-wait.test.ts test/chatgpt.test.ts`，再用打包版执行 `npm run verify:client -- --background --subscription-smoke --workspace-screenshots`。本地演示模型停驻期间重载窗口，检查等待时长、停止后进程退出、断网提示与手动恢复。自动化只模拟时间和本地 CLI，不连接真实订阅。
