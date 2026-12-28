@@ -80,8 +80,16 @@ export async function verifyReviewRegressions({ application, page, project, snap
 	await page.locator(".cl-working three-body-loader[active]").waitFor();
 	await meter.click();
 	await hud.waitFor();
+	// Streaming hides Compact, and the request disclosure is present only after
+	// metrics arrive. Check each actual stop instead of assuming three Tab keys.
+	assert.ok(await focused(meter));
+	const history = hud.locator(".cc-request-history > summary");
+	if (await history.isVisible()) {
+		await key("Tab");
+		assert.ok(await focused(history));
+	}
 	await key("Tab");
-	await key("Tab");
+	assert.ok(await focused(button("上下文分析")));
 	await key("Tab");
 	assert.ok(await focused(button("30 天统计")));
 	await shot("tab-out");
