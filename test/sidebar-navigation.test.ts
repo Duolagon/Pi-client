@@ -1,3 +1,4 @@
+import { safeConversationTitle } from "../src/conversation-title.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { goalTitle } from "../src/goal-mode.ts";
@@ -42,4 +43,46 @@ test("time column stays short across year boundaries", () => {
 	assert.equal(historyTime(now - 3 * 3600_000, now), "3 小时");
 	assert.equal(historyTime(now - 86400_000, now), "1 天");
 	assert.equal(historyTime(new Date(2025, 3, 5).getTime(), now), "2025/4");
+});
+
+test("titles never copy login values or credentials, including secrets cut by the display limit", () => {
+	for (const input of [
+		"登录 密码 DEMO123", "登陆到192.0.2.1 ll 246813579", "登录 192.0.2.1 admin DEMO123",
+		"账号：demo 密码是DEMO123", "API_KEY=DEMO123", "Authorization: Bearer DEMO123",
+		'{"password":"DEMO123"}', "请查看令牌：DEMO123", "password: 'DEMO123 extra'",
+		"检查 sk-DEMOKEY123456", "临时验证码 246813579", "登录密码：DEMO123，记住",
+		"请检查这个项目是否可以设置这个新的密码 DEMO123",
+	]) {
+		const title = goalTitle(input);
+		assert.ok(title && !/DEMO|extra|192\.0\.2|24681/.test(title), input);
+	}
+	for (const topic of ["修复密码输入框", "检查登录状态", "分析 token 用量", "调整 API Key 设置", "实现密码重置功能"])
+		assert.equal(goalTitle(topic), topic);
+});
+
+test("adjacent Chinese after the same URL keeps the distinguishing task, not its query or credentials", () => {
+	for (const subject of ["访问权限", "计费明细"]) {
+		for (const url of ["https://example.org/dashboard?project=demo", "https://example.org/page", "https://user:demo@example.org/page#section"]) {
+			for (const gap of ["", " "]) {
+				assert.equal(goalTitle("请你查看" + gap + url + gap + "的" + subject), "查看" + subject + " · example.org");
+			}
+		}
+	}
+	assert.equal(goalTitle("请你查看https://example.org/dashboard?key=demo我的配额，我没看到限制"), "查看我的配额，我没看到限制");
+	assert.equal(goalTitle("查看https://example.org/页面的访问权限"), "查看页面的访问权限 · example.org");
+});
+
+test("topic exemptions never override a later credential, an explicit assignment or URL userinfo", () => {
+	for (const value of [
+		"token 统计，密码 DEMO123", "Token usage API_KEY=DEMO123", "密码=统计DEMO123",
+		"登录https://user:中文秘密@example.org/path", "https://example.org/path中文?auth=DEMO123",
+		"https://example.org/path?token=中文秘密", "https://example.org/path?token=abc我的秘密",
+		"密码：DEMO123", "密码=DEMO123", "API key is DEMO123", "凭据 ghp_DEMO123456789",
+	]) for (const transform of [safeConversationTitle, goalTitle]) {
+		const title = transform(value);
+		assert.doesNotMatch(title, /DEMO|秘密/, value);
+		assert.equal(safeConversationTitle(title), title);
+	}
+	for (const value of ["分析 token 用量", "token 价格换算", "统计 Token 数量", "修复 API key 不生效", "login page tests"])
+		assert.equal(safeConversationTitle(value), value);
 });

@@ -1,3 +1,4 @@
+import { safeConversationTitle } from "./conversation-title.ts";
 import { budgetStop, findModel, loadMeters, meterView, parseBudgets, type MeterEvent, type ModelBudget } from "./model-budget.ts";
 import { calendarUsage, latestTaskUsage, catalogRates, priceSubscriptions, subscriptionRates } from "./subscription-pricing.ts";
 import { compareTestRuns } from "./grail-evidence.ts";
@@ -2581,7 +2582,7 @@ export class DesktopService {
 		await this.operation;
 		const conversation = this.store.conversations.find((item) => item.id === id);
 		if (!conversation) throw new Error("会话不存在。");
-		conversation.title = title.trim().slice(0, 160) || "新会话";
+		conversation.title = safeConversationTitle(title.trim()).slice(0, 160) || "新会话";
 		const agent = this.runtimes.get(id)?.agent;
 		if (agent) await agent.request({ type: "set_session_name", name: conversation.title });
 		const runtime = this.runtimes.get(id);
@@ -3064,7 +3065,7 @@ export class DesktopService {
 			if (!conversation) {
 				conversation = {
 					id: imported.conversationId,
-					title: imported.title,
+					title: safeConversationTitle(imported.title),
 					project: imported.project,
 					sessionFile: imported.sessionFile,
 					origin: "cli",
@@ -3104,7 +3105,7 @@ export class DesktopService {
 		const agent = this.requireAgent(runtime);
 		const parentFile = parent.sessionFile;
 		await this.saveSessionLeaf(runtime);
-		const title = input.title?.trim().slice(0, 160) || `${parent.title} · ${entryId === undefined ? "克隆" : "分支"}`;
+		const title = safeConversationTitle(input.title?.trim() ?? "").slice(0, 160) || `${parent.title} · ${entryId === undefined ? "克隆" : "分支"}`;
 		runtime.replacing = true;
 		try {
 			const result = await agent.request<{ cancelled: boolean; text?: string }>(
@@ -3113,7 +3114,7 @@ export class DesktopService {
 			if (parentFile && this.historyAvailable) {
 				const inspection = await this.history.inspect({ sessionFile: parentFile, leafId: parent.sessionLeafId });
 				const info = inspection.entries.findLast((entry) => entry.type === "session_info");
-				if (info?.type === "session_info") parent.title = info.name?.trim() || "新会话";
+				if (info?.type === "session_info") parent.title = safeConversationTitle(info.name?.trim() ?? "") || "新会话";
 			}
 			if (result.cancelled) {
 				runtime.replacing = false;
@@ -7800,7 +7801,7 @@ export class DesktopService {
 				? { id: agentId, title: "新会话", project: directory, updatedAt: Date.now() }
 				: this.createConversation(directory);
 			if (agentId) this.store.conversations.unshift(conversation);
-			conversation.title = input.title?.trim().slice(0, 160) || input.message.trim().split("\n")[0].slice(0, 60);
+			conversation.title = safeConversationTitle(input.title?.trim() ?? "").slice(0, 160) || safeConversationTitle(input.message.trim().split("\n", 1)[0]).slice(0, 60);
 			if (input.forkParentConversationId) {
 				// A requested fork must inherit the parent's history or fail visibly. Silently
 				// starting a fresh child would contradict what the caller asked for.
@@ -10283,7 +10284,11 @@ export class DesktopService {
 		}
 		if (event.type === "session_info_changed") {
 			const conversation = this.conversation(conversationId);
-			if (conversation && event.name) conversation.title = event.name;
+			if (event.name) {
+				const name = safeConversationTitle(event.name);
+				event = { ...event, name };
+				if (conversation) conversation.title = name;
+			}
 		}
 		this.emit({ conversationId, event, sequence, ...(event.type === "auto_retry_start" ? { retryWait: runtime.retryWait } : {}),
 			...(queuedPromptGroups ? { queuedPromptGroups } : {}) });
@@ -10714,6 +10719,7 @@ function validateStore(input: unknown, promptDir?: string): { state: StoredState
 		})),
 		conversations: value.conversations.map((conversation) => ({
 			...conversation,
+			title: safeConversationTitle(conversation.title),
 			modelMeters: loadMeters(conversation.modelMeters),
 			permissionMode: permissionModes.has(conversation.permissionMode) ? conversation.permissionMode : undefined,
 			codingTier: conversation.codingTier === "ultracode" || conversation.codingTier === "multi" ? conversation.codingTier : undefined,
@@ -10839,6 +10845,7 @@ function summarizeToolActivity(toolName: string, args: unknown): string | undefi
 }
 
 function safeState(state: RpcSessionState, previous?: RpcSessionState): RpcSessionState {
+	if (state.sessionName) state = { ...state, sessionName: safeConversationTitle(state.sessionName) };
 	if (!state.model) return state;
 	// The temporary router exists in the foreground worker only. Keep the user's
 	// selection for children, /btw, independent reviews, and the model picker.

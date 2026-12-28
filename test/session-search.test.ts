@@ -135,3 +135,12 @@ setInterval(() => {}, 1000);
 		}
 	} finally { if (!closed) await desktop.close(); await data.cleanup(); }
 });
+
+test("search keeps matches beyond a credential without disclosing it after snippet cropping", async () => {
+	const data = await fixture();
+	try {
+		const file = await data.writeSession("masked", [message("one", null, "密码 " + "X".repeat(48) + "DEMO123 项目构建")]);
+		const results = await data.service.searchSessions({ query: "项目构建", sessions: [file] });
+		assert.deepEqual(results.matches, [{ conversationId: "masked", snippet: "匹配内容已隐藏" }]);
+	} finally { await data.cleanup(); }
+});

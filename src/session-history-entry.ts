@@ -1,3 +1,4 @@
+import { safeConversationTitle } from "./conversation-title.ts";
 import { constants } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
@@ -154,9 +155,13 @@ function branchSearchSnippet(entries: SessionEntry[], needle: string): string | 
 		if (entry.type !== "message" || (entry.message.role !== "user" && entry.message.role !== "assistant")) continue;
 		const replacement = edits.get(entry.id);
 		if (replacement === null) continue;
-		const clean = searchText(extractSearchableMessageText(entry.message.role, replacement?.content ?? entry.message.content));
+		const original = searchText(extractSearchableMessageText(entry.message.role, replacement?.content ?? entry.message.content));
+		if (!original.toLowerCase().includes(needle)) continue;
+		// Match the same material as before, but only expose a sanitized preview.
+		// Never slice first: the credential label could be outside the preview.
+		const clean = safeConversationTitle(original);
 		const at = clean.toLowerCase().indexOf(needle);
-		if (at < 0) continue;
+		if (at < 0) return "匹配内容已隐藏";
 		const start = Math.max(0, at - 28);
 		const end = Math.min(clean.length, at + needle.length + 56);
 		return `${start > 0 ? "…" : ""}${clean.slice(start, end)}${end < clean.length ? "…" : ""}`;
@@ -242,7 +247,7 @@ function discover(content: string): SessionHistorySourceInspection {
 	const header = manager.getHeader()!;
 	const entries = manager.getEntries();
 	const forkMessages = userMessages(entries);
-	const name = manager.getSessionName()?.trim() || undefined;
+	const name = safeConversationTitle(manager.getSessionName()?.trim() ?? "") || undefined;
 	let updatedAt = Date.parse(header.timestamp);
 	let messageCount = 0;
 	for (const entry of entries) {
@@ -262,7 +267,7 @@ function discover(content: string): SessionHistorySourceInspection {
 	return {
 		sourceSessionId: header.id,
 		project: header.cwd,
-		title: (name ?? forkMessages[0]?.text ?? "未命名 Pi 会话").replace(/\s+/g, " ").slice(0, 100),
+		title: safeConversationTitle(name ?? forkMessages[0]?.text ?? "未命名 Pi 会话").replace(/\s+/g, " ").slice(0, 100),
 		name,
 		createdAt: Date.parse(header.timestamp),
 		updatedAt,

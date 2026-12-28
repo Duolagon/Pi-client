@@ -1,3 +1,4 @@
+import { safeConversationTitle } from "./conversation-title.ts";
 import { isAbsolute, join } from "node:path";
 import {
 	AGENT_CALL_NAME_PATTERN,
@@ -169,7 +170,7 @@ export function validateTask(value: unknown, conversationIds: ReadonlySet<string
 		conversationId,
 		project: absolute(input.project, "project"),
 		workingDirectory: absolute(input.workingDirectory, "workingDirectory"),
-		title: displayText(input.title, MAX_TASK_TITLE) ?? "",
+		title: safeConversationTitle(displayText(input.title, MAX_TASK_TITLE) ?? ""),
 		prompt: displayText(input.prompt, MAX_TASK_MESSAGE) ?? "",
 		status: input.status as DesktopTask["status"],
 		createdAt: finite(input.createdAt, "createdAt"),
@@ -348,7 +349,7 @@ function quarantineTask(
 		conversationId: input.id,
 		project,
 		workingDirectory: valid(() => absolute(input.workingDirectory, "workingDirectory")) ?? project,
-		title: displayText(input.title, MAX_TASK_TITLE) ?? "",
+		title: safeConversationTitle(displayText(input.title, MAX_TASK_TITLE) ?? ""),
 		prompt: "",
 		status: terminal ? status : "interrupted",
 		createdAt: valid(() => finite(input.createdAt, "createdAt")) ?? now,

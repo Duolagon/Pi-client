@@ -288,3 +288,37 @@ test("a shared session file reaches Trash once, only after its final reference i
 		await data.fixture.cleanup();
 	}
 });
+
+test("conversation metadata masks credentials on rename, search and loading an older profile without changing the prompt", { timeout: 45000 }, async () => {
+	const data = await setup();
+	let service = data.service;
+	try {
+		const raw = "登录 密码 DEMO123";
+		await prompt(service, data.events, data.id, raw);
+		const active = await service.snapshot();
+		assert.deepEqual(users(active), [raw]);
+		assert.doesNotMatch(active.active!.title, /DEMO123/);
+		const search = await service.searchConversations("登录");
+		assert.ok(search.matches.some(row => row.conversationId === data.id));
+		assert.doesNotMatch(JSON.stringify(search.matches), /DEMO123/);
+		const renamed = await service.renameConversation(data.id, "部署 密码：DEMO456");
+		assert.doesNotMatch(renamed.active!.title, /DEMO456/);
+		assert.doesNotMatch(JSON.stringify(data.events.filter(p => p.event.type === "session_info_changed")), /DEMO/);
+		await service.close();
+		const file = join(data.fixture.dataDir, "desktop.json");
+		const stored = JSON.parse(await readFile(file, "utf8"));
+		const row = stored.conversations.find((item: { id: string }) => item.id === data.id);
+		assert.doesNotMatch(row.title, /DEMO/);
+		row.title = "登陆到192.0.2.1 ll 246813579";
+		await writeFile(file, JSON.stringify(stored));
+		service = new DesktopService({ ...data.options, initialProject: undefined });
+		const restored = await service.initialize();
+		assert.equal(restored.active?.id, data.id);
+		assert.doesNotMatch(restored.active!.title, /192\.0|24681/);
+		assert.doesNotMatch(JSON.stringify(restored.conversations), /192\.0\.2\.1|246813579/);
+		assert.deepEqual(users(restored), [raw]);
+	} finally {
+		await service.close();
+		await data.fixture.cleanup();
+	}
+});

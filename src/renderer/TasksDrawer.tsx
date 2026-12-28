@@ -1,3 +1,4 @@
+import { safeConversationTitle } from "../conversation-title.ts";
 import { executionNotice } from "./execution-notice.ts";
 import { useExitGuard } from "./useExitGuard.ts";
 import { cancellationTargets, isActiveTask as isActive, taskDescendants } from "../task-scope.ts";
@@ -747,7 +748,7 @@ export function TasksDrawer({
 										<div key={task.id} className="cc-tool-ctrl-row">
 											<div className="cc-tool-ctrl-info">
 												<div className="cc-tool-ctrl-name">
-													<strong>{task.name ? `${task.name} · ${task.title || task.prompt.slice(0, 60)}` : task.title || task.prompt.slice(0, 60)}</strong>
+													<strong>{(task.name ? task.name + " · " : "") + (task.title || safeConversationTitle(task.prompt).slice(0, 60))}</strong>
 													{task.subagentType && <span className="cc-source-tag">{task.subagentType}</span>}
 													<span className={`cc-action-badge ${task.status === "completed" ? "allow" : task.status === "failed" || task.status === "cancelled" || task.status === "interrupted" ? "deny" : "ask"}`} title={task.status}>
 														{taskStopLabel(task.cancelState) ?? formatStatusBadge(task.status)}

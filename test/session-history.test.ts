@@ -240,3 +240,21 @@ test("configured root ancestors may use system-style aliases while inspected app
 		assert.equal((await service.inspect({ sessionFile: imported.sessionFile })).leafId, "info");
 	} finally { await rm(alias, { force: true }); await data.cleanup(); }
 });
+
+test("CLI names and fallback first messages are masked in discovery and imports without editing the source", async () => {
+	const data = await fixture();
+	try {
+		const old = session(data.project, "named-cli", "登录 密码 DEMO123");
+		await writeFile(data.source, old);
+		await writeFile(join(data.sourceDir, "blank.jsonl"), session(data.project, "empty-cli", "").replace("first question", "密码 DEMO456"));
+		const { sessions } = await data.service.discover({ agentDir: data.agentDir });
+		assert.equal(sessions.length, 2);
+		for (const item of sessions) {
+			assert.doesNotMatch(JSON.stringify(item), /DEMO/);
+			assert.match(item.title, /已隐藏/);
+			const imported = await data.service.importSession({ token: item.token });
+			assert.equal(imported.title, item.title);
+		}
+		assert.equal(await readFile(data.source, "utf8"), old);
+	} finally { await data.cleanup(); }
+});
