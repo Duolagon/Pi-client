@@ -319,7 +319,7 @@ export async function verifyDesktopLayout({ application, page, root, openMore, s
 		assert.deepEqual(await names(), [...initial.slice(0, 2), initial[3], initial[2]]);
 		await bottom.press("Alt+ArrowDown");
 		assert.deepEqual(await names(), initial);
-		for (const width of [256, 364, 196]) {
+		for (const width of [256, 364, 232, 233, 196]) {
 			const box = await separator.boundingBox();
 			await page.mouse.move(box.x + box.width / 2, box.y + 120);
 			await page.mouse.down();
@@ -336,6 +336,25 @@ export async function verifyDesktopLayout({ application, page, root, openMore, s
 			}));
 			assert.ok(metrics.every(m => m.indent >= 4 && m.width >= 54 && m.end === metrics[0].end), JSON.stringify(metrics));
 			if (screenshots) await sidebar.screenshot({ path: join(screenshots, "sidebar-" + width + ".png"), scale: "css" });
+			const activeRow = history.locator(".cl-conv-row").filter({ hasText: "调整窄窗口布局" });
+			const fullTitle = activeRow.locator(".cl-conv-title");
+			const titleBounds = await fullTitle.boundingBox();
+			const clock = activeRow.locator("time");
+			assert.ok(await clock.isVisible());
+			assert.ok(titleBounds.x + titleBounds.width <= (await clock.boundingBox()).x);
+			assert.ok(await fullTitle.evaluate(el => el.scrollWidth <= el.clientWidth),
+				`调整窄窗口布局 clipped at ${width}px (available ${titleBounds.width}px)`);
+			await fullTitle.hover();
+			const menu = activeRow.locator(".cl-conv-more");
+			await menu.click({ trial: true });
+			assert.deepEqual(await fullTitle.boundingBox(), titleBounds);
+			const target = await menu.boundingBox();
+			assert.ok(target.width >= 27 && target.height >= 24 && target.x >= titleBounds.x + titleBounds.width);
+			if (width !== 196) continue;
+			await menu.press("Enter");
+			await page.getByRole("menuitem", { name: "重命名", exact: true }).waitFor();
+			await page.keyboard.press("Escape");
+			await page.getByRole("menuitem", { name: "重命名", exact: true }).waitFor({ state: "hidden" });
 		}
 		await separator.dblclick();
 		await settle();

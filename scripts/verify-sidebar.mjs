@@ -1,3 +1,4 @@
+import { verifySidebarPinned } from "./verify-sidebar-pinned.mjs";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -91,6 +92,38 @@ export async function verifySidebar({ page, project, root, openMore, submit, idl
 		await shot("options");
 		await page.keyboard.press("Escape");
 		assert.ok(await options().evaluate(el => document.activeElement === el));
+		await verifySidebarPinned({ page, ids, side, button, headings, row, shot, openMore });
+		// Use actual first prompts, never a mocked rename. Verify the stored title and
+		// every sidebar label (including title/aria attributes) again after a full restart.
+		const cases = [
+			["请你查看https://example.org/dashboard?project=demo的访问权限", "查看访问权限 · example.org"],
+			["请你查看https://example.org/dashboard?project=demo的计费明细", "查看计费明细 · example.org"],
+			["登录 密码 DEMO123", "登录 密码 [已隐藏]"],
+			["登陆到192.0.2.1 ll 246813579", "登录 [已隐藏]"],
+		];
+		const created = new Map();
+		const verifyTitles = async () => {
+			const snapshot = await page.evaluate(() => window.pi.snapshot());
+			for (const [id, expected] of created) {
+				assert.equal(snapshot.conversations.find(item => item.id === id)?.title, expected);
+				assert.equal(await row(id).locator(".cl-conv-title").innerText(), expected);
+			}
+			assert.doesNotMatch(await side().innerHTML(), /DEMO123|192\.0\.2\.1|246813579|project=demo/);
+		};
+		for (const [message, expected] of cases) {
+			await button("新建会话").click();
+			await side().locator('[aria-current="page"] .cl-conv-title').filter({ hasText: /^新会话$/ }).waitFor();
+			const id = await page.evaluate(async () => (await window.pi.snapshot()).active.id);
+			await submit(message);
+			await page.waitForFunction(async () => (await window.pi.snapshot()).active.title !== "新会话");
+			await idle();
+			created.set(id, expected);
+		}
+		assert.equal(created.size, cases.length);
+		await verifyTitles();
+		({ page } = await restartClient());
+		await verifyTitles();
+		await shot("titles");
 		console.log("✓ Sidebar titles, rename cancellation, pinning, drag, restart, audit isolation and deletion scope");
 	} finally {
 		await rm(archive, { recursive: true, force: true });

@@ -181,6 +181,9 @@
 	.history-tail:has(button) time { display: none; }
 }
 @container navigation (max-width: 270px) {
+	/* Share the menu hit target with the actual date, including longer year/month
+	   labels. Hidden dates keep their width while hovering or using the keyboard. */
+	.history-tail { width: max-content; min-width: 32px; }
 	.pi-project-heading .cl-workspace-row { gap: 5px; padding-inline-start: 0; }
 	.cl-side-history .pi-project .cl-conv:not(.cl-conv-child, [role="checkbox"]) { padding-inline-start: 53px; }
 	.cl-side-history .pi-project .cl-conv[role="checkbox"] { padding-inline-start: 30px; }
@@ -188,6 +191,8 @@
 	.cl-side-history .cl-conv-actions button { padding-inline: 2px; }
 }
 @container navigation (max-width: 231px) {
+	.cl-side .cl-side-scroll { padding-inline: 8px; }
+	.cl-side-history .cl-conv-actions { padding-inline-end: 4px; }
 	.pi-project-heading .cl-workspace-row > svg { display: none; }
 	.cl-side-history .pi-project .cl-conv:not(.cl-conv-child, [role="checkbox"]) { padding-inline-start: 32px; }
 	.cl-side-history .pi-project .cl-conv[role="checkbox"] { padding-inline-start: 9px; }

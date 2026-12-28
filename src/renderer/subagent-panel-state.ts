@@ -1,3 +1,4 @@
+import { isVerificationProject } from "./sidebar-navigation.ts";
 import type { ChildApprovalRequest, Conversation, DesktopTask, ExternalTask, TaskProgress } from "../shared.ts";
 
 /** Duration (ms) to keep failed/stopped rows and completed hints visible in SubagentPanel. */
@@ -374,6 +375,22 @@ export function organizeProjectHistory(groups: SidebarConversationGroups["groups
 		else otherProjects.push(project.path);
 	}
 	return { tree, otherProjects };
+}
+
+export function sidebarProjectHistory(
+	groups: SidebarConversationGroups["groups"], orderedPaths: string[], currentPath: string | undefined, scope: "all" | "project",
+) {
+	// Membership depends on all unarchived conversations. Hoist pinned rows
+	// only after assigning projects, so the last pin cannot move its folder.
+	const paths = orderedPaths.filter(path => scope === "all" || path === currentPath);
+	const { tree: projects, otherProjects } = organizeProjectHistory(groups, paths, currentPath);
+	const separate = (path: string) => scope === "all" && isVerificationProject(path);
+	const tree = projects.filter(p => !separate(p.path)).map(({ path, sections }) => ({
+		path, sections: sections.filter(group => group.kind !== "pinned"),
+	}));
+	// Keep the global recency order, but never promote a hidden audit row.
+	const pinned = groups.filter(g => g.kind === "pinned").flatMap(g => g.items).filter(item => !separate(item.project));
+	return { tree, pinned, audits: projects.filter(p => separate(p.path)), otherProjects };
 }
 
 /** Disambiguate matching folder names, including worktrees such as a/src/app and b/src/app. */

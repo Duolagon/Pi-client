@@ -3,7 +3,7 @@ import { Check, Folder, ChevronRight, CornerDownRight, ListChecks, LockKeyhole, 
 import { Modal } from "../prototype/ui.tsx";
 import type { Conversation, DesktopAPI, DesktopTask, SessionActivity } from "../shared.ts";
 import { runLabels, type RunPhase } from "./run-status.ts";
-import { organizeProjectHistory, projectLabels, type SidebarConversationGroups } from "./subagent-panel-state.ts";
+import { sidebarProjectHistory, projectLabels, type SidebarConversationGroups } from "./subagent-panel-state.ts";
 import { SmoothCollapse } from "./SmoothCollapse.tsx";
 import { useSidebarLayout } from "./useSidebarLayout.ts";
 import { historyTime, isVerificationProject } from "./sidebar-navigation.ts";
@@ -85,19 +85,10 @@ export function ConversationHistory({
 	}, [options]);
 	const [foldAll, setFoldAll] = useState(false);
 	const [otherOpen, setOtherOpen] = useState(false);
-	const { tree, audits, pinned, otherProjects } = useMemo(() => {
-		const regular = groups.filter(g => g.kind !== "pinned");
-		const pinned = groups.filter(g => g.kind === "pinned").flatMap(g => g.items);
-		const paths = layout.paths.filter(path => scope === "all" || path === currentPath);
-		const result = organizeProjectHistory(regular, paths, currentPath);
-		const separate = (path: string) => scope === "all" && isVerificationProject(path);
-		return {
-			tree: result.tree.filter(p => !separate(p.path)),
-			audits: result.tree.filter(p => separate(p.path)),
-			otherProjects: result.otherProjects,
-			pinned,
-		};
-	}, [groups, layout.paths, scope, currentPath]);
+	const { tree, audits, pinned, otherProjects } = useMemo(
+		() => sidebarProjectHistory(groups, layout.paths, currentPath, scope),
+		[groups, layout.paths, currentPath, scope],
+	);
 	const knownPaths = new Set(layout.paths);
 	const order = tree.map(p => p.path).filter(path => knownPaths.has(path));
 	const visibleTree = auditOpen ? tree.concat(audits) : tree;
