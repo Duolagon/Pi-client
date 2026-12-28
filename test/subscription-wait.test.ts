@@ -1,0 +1,41 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { CHATGPT_PROVIDER } from "../src/chatgpt-types.ts";
+import { subscriptionWait, subscriptionWaitStart } from "../src/renderer/run-status.ts";
+import { applyEvent, transcript } from "../src/transcript.ts";
+
+const start = 1_700_000_000_000;
+const request = { ...fauxAssistantMessage(""), provider: CHATGPT_PROVIDER, content: [], timestamp: start };
+
+test("subscription wait uses the live request time across reload, not the total task age", () => {
+	const live = applyEvent(transcript([]), { type: "message_start", message: request });
+	const restored = transcript([], { assistant: request, tools: {} });
+	for (const state of [live, restored]) {
+		const at = subscriptionWaitStart(state, "running");
+		assert.equal(at, start);
+		assert.deepEqual(subscriptionWait(at, start + 29_999), { label: "等待订阅回复", seconds: 29 });
+		assert.deepEqual(subscriptionWait(at, start + 30_000), { label: "等待订阅回复，可停止", seconds: 30 });
+		assert.equal(subscriptionWait(at, start + 603_000)?.seconds, 603);
+		assert.equal(subscriptionWait(at, start - 1_000)?.seconds, 0);
+	}
+	const ended = applyEvent(live, { type: "message_end", message: { ...request, stopReason: "aborted" } });
+	assert.equal(subscriptionWaitStart(ended, "running"), undefined);
+	const next = applyEvent(ended, { type: "message_start", message: { ...request, timestamp: start + 604_000 } });
+	assert.equal(subscriptionWait(subscriptionWaitStart(next, "running"), start + 605_000)?.seconds, 1);
+});
+
+test("a finished reply, ordinary API, tool use, approval or retry never claims to wait on the subscription", () => {
+	const live = transcript([], { assistant: request, tools: {} });
+	for (const phase of ["approval", "compacting", "editing", "testing", "retrying", "failed", "stopped", "completed"] as const)
+		assert.equal(subscriptionWaitStart(live, phase), undefined);
+	assert.equal(subscriptionWait(undefined, start), undefined);
+	assert.equal(subscriptionWaitStart(transcript([request]), "running"), undefined);
+	for (const assistant of [
+		{ ...request, provider: "openai" },
+		{ ...request, timestamp: NaN },
+		{ ...request, content: [{ type: "text" as const, text: "reply" }] },
+	]) assert.equal(subscriptionWaitStart(transcript([], { assistant, tools: {} }), "running"), undefined);
+	const busy = applyEvent(live, { type: "tool_execution_start", toolCallId: "read", toolName: "read", args: {} });
+	assert.equal(subscriptionWaitStart(busy, "running"), undefined);
+});

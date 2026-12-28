@@ -49,7 +49,17 @@ else if (args[0] === "login") {
 	for await (const part of process.stdin) input += part;
 	const { messages, tools } = JSON.parse(input.slice(input.indexOf("\n") + 1));
 	const last = messages.at(-1);
-	if (JSON.stringify(last).includes("EXHAUSTED")) {
+	if (JSON.stringify(last).includes("SUB_WAIT")) {
+		console.log(JSON.stringify({type: "turn.started"}));
+		writeFileSync(join(root, "wait-cli"), String(process.pid));
+		await new Promise(resolve => setTimeout(resolve, 75000));
+	}
+	if (JSON.stringify(last).includes("SUB_OFFLINE")) {
+		await new Promise(resolve => process.stdout.write(JSON.stringify({
+			type: "turn.failed", error: { message: "stream disconnected private@example.invalid" },
+		}) + "\n", resolve));
+		process.exit(1);
+	} else if (JSON.stringify(last).includes("EXHAUSTED")) {
 		console.error("usage limit private@example.invalid");
 		process.exit(1);
 	}

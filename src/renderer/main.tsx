@@ -124,7 +124,7 @@ import "./grail-theme.css";
 import "./task-flow.css";
 import "./motion-and-polish.css";
 import { checkpointByEntry, checkpointSummary, checkpointTitle, completionCheckpoint, displayTurnHistory, submittedPlan } from "./turn-state.ts";
-import { runLabels } from "./run-status.ts";
+import { runLabels, subscriptionWaitStart } from "./run-status.ts";
 import { TaskAttention, type AttentionItem } from "./TaskAttention.tsx";
 import { fileReferences, formatFileReference } from "../file-references.ts";
 import { useSessionWorkspace } from "./session-workspace.ts";
@@ -3337,11 +3337,13 @@ function Desktop({ api }: { api: DesktopAPI }) {
 										return { active: false, label: "草稿可编辑，连接模型后可发送" };
 									if (!snapshot.active) return { active: false, label: "选择项目后可发送" };
 								}
+								const subscriptionStart = running && !snapshot.retryWait ? subscriptionWaitStart(history, activePhase) : undefined;
 								if (activeTodo && pinnedTodoState.live) {
 									return {
 										active: running || activeChildren > 0,
 										stepBadge: `步骤 ${Math.min(doneTodos + 1, latestTodos.length)}/${latestTodos.length}`,
 										label: todoLabel(activeTodo),
+										subscriptionStart,
 										detail: childSuffix,
 									};
 								}
@@ -3349,6 +3351,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 									return {
 										active: true,
 										label: activePhase && activePhase !== "completed" ? runLabels[activePhase] : "正在处理任务",
+										subscriptionStart,
 										detail: childSuffix,
 									};
 								}

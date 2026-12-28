@@ -13,6 +13,7 @@ import { CommandSealIcon } from "./GrailIcons.tsx";
 import { ThreeBodyLoader } from "./ThreeBodyLoader.tsx";
 import { StarterActions } from "./Welcome.tsx";
 import { StatusLine } from "./StatusLine.tsx";
+import { subscriptionWait } from "./run-status.ts";
 import type { SessionUsage } from "../session-usage.ts";
 import { fileReferences, insertFileReference, isDesktopWorkspaceContext, referenceQuery, removeFileReference, visiblePromptText } from "../file-references.ts";
 import "./composer-controls.css";
@@ -207,6 +208,7 @@ export function LiveComposer({
 	dockStatus?: {
 		active: boolean;
 		stepBadge?: string;
+		subscriptionStart?: number;
 		label: string;
 		detail?: string;
 	};
@@ -219,16 +221,16 @@ export function LiveComposer({
 	const [launching, setLaunching] = useState(false);
 	const [draggingFiles, setDraggingFiles] = useState(false);
 	const dragDepth = useRef(0);
-	const [runElapsedSec, setRunElapsedSec] = useState(0);
+	const [clock, setClock] = useState<{ now: number; startedAt: number }>();
 	useEffect(() => {
 		if (!running) {
-			setRunElapsedSec(0);
+			setClock(undefined);
 			return;
 		}
 		const startedAt = Date.now();
-		setRunElapsedSec(0);
+		setClock({ now: startedAt, startedAt });
 		const timer = window.setInterval(() => {
-			setRunElapsedSec(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+			setClock({ now: Date.now(), startedAt });
 		}, 1000);
 		return () => window.clearInterval(timer);
 	}, [running]);
@@ -736,6 +738,10 @@ export function LiveComposer({
 	);
 	const showStatus = !inlineUsage || snapshot.active?.codingTier === "multi" || snapshot.active?.codingTier === "ultracode" ||
 		snapshot.active?.turnTier === "ultracode" || (backgroundWork && backgroundWork.agents + backgroundWork.workflows + backgroundWork.shells > 0);
+	const wait = clock && subscriptionWait(dockStatus?.subscriptionStart, clock.now);
+	const dockLabel = !wait ? dockStatus?.label : stopping ? "正在停止"
+		: dockStatus?.stepBadge ? (wait.seconds >= 30 ? wait.label + " · " : "") + dockStatus.label : wait.label;
+	const runElapsedSec = wait?.seconds ?? (clock ? Math.max(0, Math.floor((clock.now - clock.startedAt) / 1000)) : 0);
 	const status = snapshot.active && showStatus && (
 		<div className={`cc-dock-header ${dockStatus?.active ? "is-live" : ""}`}>
 			<div className="cc-dock-header-left">
@@ -757,7 +763,7 @@ export function LiveComposer({
 					<span className="cc-multi-badge" title="本会话为 multi 档位：主控模型拆分任务，交给 Codex / Claude Code / Kimi Code 执行">multi{snapshot.settings.multiProfiles?.active ? " · " + snapshot.settings.multiProfiles.active : ""}</span>
 				)}
 				{dockStatus?.stepBadge && <span className="cc-dock-step">{dockStatus.stepBadge}</span>}
-				{dockStatus && <span role="status" className="cc-dock-state-label" title={dockStatus.label}>{dockStatus.label}</span>}
+				{dockStatus && <span role="status" className="cc-dock-state-label" title={dockLabel}>{dockLabel}</span>}
 				{dockStatus?.detail && <span className="cc-dock-state-detail">· {dockStatus.detail}</span>}
 				{running && !waitingForInput && (
 					<span className="cc-dock-timer" aria-hidden="true">

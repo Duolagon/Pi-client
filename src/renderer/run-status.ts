@@ -1,3 +1,5 @@
+import { CHATGPT_PROVIDER } from "../chatgpt-types.ts";
+import type { Transcript } from "../transcript.ts";
 import type { DesktopEvent, Message } from "../shared.ts";
 import type { ToolProgress } from "./messages.ts";
 import { isVerifyCommand } from "./quality-verdict.ts";
@@ -14,6 +16,23 @@ export const runLabels: Record<RunPhase, string> = {
 	failed: "失败",
 	stopped: "已停止",
 };
+
+// The CLI emits an empty live assistant while waiting for its structured reply.
+// A selected model or a running task alone does not prove a request is active.
+export function subscriptionWaitStart(history: Transcript, phase: RunPhase | undefined) {
+	if (history.streamingIndex === null || phase !== "running") return;
+	const message = history.messages[history.streamingIndex];
+	if (message?.role !== "assistant" || message.provider !== CHATGPT_PROVIDER || message.content.length ||
+		!Number.isFinite(message.timestamp) || message.timestamp <= 0) return;
+	if (Object.values(history.tools).some(tool => tool.status === "running")) return;
+	return message.timestamp;
+}
+
+export function subscriptionWait(startedAt: number | undefined, now: number) {
+	if (startedAt === undefined) return;
+	const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));
+	return { label: seconds >= 30 ? "等待订阅回复，可停止" : "等待订阅回复", seconds };
+}
 
 export function desktopErrorMessage(cause: unknown): string {
 	const raw = cause instanceof Error ? cause.message : String(cause);
