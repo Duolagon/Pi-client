@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { Message } from "../src/shared.ts";
 import type { WerewolfReview } from "../src/werewolf-types.ts";
 import { wrapDesktopWorkspaceContext } from "../src/file-references.ts";
-import { answerTime, findTranscript, reviewRow, transcriptRows, updateReadingMark } from "../src/renderer/transcript-index.ts";
+import { answerTime, findTranscript, reviewRow, subscriptionHistory, transcriptRows, updateReadingMark } from "../src/renderer/transcript-index.ts";
 
 const assistant = (timestamp: number, text: string): Message => ({
 	role: "assistant", stopReason: "stop", content: [{ type: "text", text }], timestamp,
@@ -72,4 +72,26 @@ test("reading marks advance only on final answers and never regress after stale 
 	assert.equal(updateReadingMark(read, 4, false), read);
 	assert.equal(updateReadingMark(read, 1, true), read);
 	assert.equal(updateReadingMark(read, NaN, true), read);
+});
+
+test("only later completed subscription text confirms recovery, across reloads and outside the viewport", () => {
+	const failed = { ...assistant(23, ""), provider: "desktop-chatgpt", stopReason: "error", errorMessage: "订阅请求失败" } as Message;
+	const retry = { role: "user", timestamp: 24, content: "重试" } as Message;
+	const ok = { ...assistant(25, "成功"), provider: "desktop-chatgpt" } as Message;
+	const state = (messages: Message[], streaming: number | null = null) =>
+		subscriptionHistory(transcriptRows(messages), streaming).get(0);
+	assert.equal(state([failed]), undefined);
+	assert.equal(state([failed, retry, ok], 2), undefined);
+	assert.equal(state([failed, retry, ok]), "recovered");
+	assert.equal(state([failed, retry, assistant(25, "API")]), "previous");
+	for (const stopReason of ["aborted", "length", "error"]) {
+		assert.equal(state([failed, retry, { ...ok, stopReason } as Message]), "previous");
+	}
+	assert.equal(state([failed, retry, { ...ok, content: [] } as Message]), "previous");
+	assert.equal(state([failed, retry, { ...ok, stopReason: "toolUse" } as Message]), undefined);
+	const long = [failed, retry, ok, ...Array.from({length:200}, () => retry), failed];
+	const result = subscriptionHistory(transcriptRows(structuredClone(long)), null);
+	assert.equal(result.get(0), "recovered");
+	assert.equal(result.get(long.length - 1), undefined);
+	assert.equal(state([{ ...failed, provider: "other" } as Message, retry, ok]), undefined);
 });

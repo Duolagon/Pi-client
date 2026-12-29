@@ -1,3 +1,4 @@
+import { CHATGPT_PROVIDER } from "../chatgpt-types.ts";
 import type { Message } from "../shared.ts";
 import type { WerewolfReview } from "../werewolf-types.ts";
 import { promptText } from "./transcript-presentation.ts";
@@ -33,6 +34,25 @@ export function transcriptRows(messages: readonly Message[]): TranscriptRow[] {
 		}
 	}
 	return rows;
+}
+
+/** Older failures stay inspectable. A partial stream, tool call or unrelated
+ * provider cannot establish that a later subscription request succeeded. */
+export function subscriptionHistory(rows: readonly TranscriptRow[], streamingIndex: number | null) {
+	const history = new Map<number, "previous" | "recovered">();
+	let later = false, recovered = false;
+	for (let i = rows.length - 1; i >= 0; i--) {
+		const row = rows[i];
+		if (row.kind !== "turn" || row.lastIndex === streamingIndex) continue;
+		const last = row.messages.at(-1)!;
+		if (last.stopReason === "toolUse") continue;
+		if (last.provider === CHATGPT_PROVIDER) {
+			if (later && last.stopReason === "error") history.set(row.lastIndex, recovered ? "recovered" : "previous");
+			if (answerTime(last) !== undefined) recovered = true;
+		}
+		later = true;
+	}
+	return history;
 }
 
 export function reviewRow(rows: readonly TranscriptRow[], entries: Record<number, string> | undefined,

@@ -427,3 +427,30 @@
 	margin-left: auto;
 	flex: none;
 }
+
+.cl-transcript .pi-sub-history {
+	max-width: 100%;
+	min-width: 0;
+	color: var(--cl-3);
+}
+.cl-transcript .pi-sub-history summary {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	min-height: 26px;
+	cursor: pointer;
+	list-style: none;
+}
+.cl-transcript .pi-sub-history summary:hover,
+.cl-transcript .pi-sub-history summary:focus-visible {
+	color: var(--cl-1);
+}
+.cl-transcript .pi-sub-history[open] summary svg {
+	transform: rotate(90deg);
+}
+.cl-transcript .pi-sub-history p {
+	margin: 2px 0 6px 17px;
+	color: var(--cl-2);
+	line-height: var(--lh-body);
+	overflow-wrap: anywhere;
+}

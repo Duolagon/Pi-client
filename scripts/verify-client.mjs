@@ -684,6 +684,8 @@ async function verifyClient() {
 		assert.equal((await snapshot()).messages.at(-1).stopReason, "error");
 		assert.doesNotMatch(await page.locator("body").innerText(), /private@example|请检查 Codex 登录/);
 		if (workspaceScreenshots) await page.screenshot({ path: join(workspaceScreenshots, "subscription-error.png"), scale: "css" });
+		const activeError = page.locator(".cl-msg-error[role=alert]");
+		assert.equal(await activeError.count(), 1);
 		await submit("retry subscription manually");
 		await until(async () => await calls() === count + 4, "manual retry started exactly once");
 		await idle();
@@ -691,6 +693,27 @@ async function verifyClient() {
 		assert.equal(recovered.stopReason, "stop");
 		assert.equal(recovered.provider, "desktop-chatgpt");
 		assert.match(JSON.stringify(recovered.content), /SUB_REPLY_OK/);
+		assert.equal(await calls(), count + 4);
+		assert.equal(await activeError.count(), 0, "successful subscription reply should retire the previous alert");
+		const prior = page.locator(".pi-sub-history");
+		await prior.waitFor();
+		assert.equal(await page.locator(".cc-omen-problem").count(), 0);
+		assert.doesNotMatch(await prior.innerText(), /Codex 网络连接失败或中断|用量未确认/);
+		assert.match(await prior.innerText(), /后续订阅请求已成功/);
+		if (workspaceScreenshots) await page.screenshot({ path: join(workspaceScreenshots, "subscription-recovered.png"), scale: "css" });
+		const summary = prior.locator("summary");
+		assert.ok(await summary.evaluate(el => {
+			const r = el.getBoundingClientRect();
+			return r.height >= 24 && el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+		}));
+		await summary.focus();
+		await page.keyboard.press("Enter");
+		assert.match(await prior.innerText(), /Codex 网络连接失败或中断/);
+		await page.keyboard.press("Space");
+		await page.reload();
+		await prior.waitFor();
+		assert.equal(await activeError.count(), 0);
+		assert.equal(await prior.getAttribute("open"), null);
 		assert.equal(await calls(), count + 4);
 		checks.push("long subscription wait survives reload, stop reaps the CLI, network errors stay private and manual retry succeeds once");
 		await button("设置").click();

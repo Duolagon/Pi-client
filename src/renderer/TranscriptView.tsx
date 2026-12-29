@@ -11,7 +11,7 @@ import {
 	approvalToolId, backgroundRead, isExecutionStep, outputLimitNotice, promptText, stepDuration, summarizeSteps, summarizeTurn, toolBodyFallback, toolOutcome,
 	type ExecutionStep, type ToolOutcome,
 } from "./transcript-presentation.ts";
-import { answerTime, transcriptRows, type TranscriptRow } from "./transcript-index.ts";
+import { answerTime, subscriptionHistory, transcriptRows, type TranscriptRow } from "./transcript-index.ts";
 import { TranscriptWindow, useDisclosure, type TranscriptNavigation } from "./TranscriptWindow.tsx";
 import "./transcript.css";
 import ReactMarkdown, { type Components } from "react-markdown";
@@ -598,6 +598,7 @@ export function TranscriptView({
 	}, [workflows]);
 	const waitingToolId = approvalToolId(state, approvalTool);
 	const allUnits = useMemo(() => rows ?? transcriptRows(state.messages), [rows, state.messages]);
+	const pastErrors = useMemo(() => subscriptionHistory(allUnits, state.streamingIndex), [allUnits, state.streamingIndex]);
 	return (
 		<div className="cl-transcript">
 			<TranscriptWindow rows={allUnits} navigation={navigation}>
@@ -776,6 +777,7 @@ export function TranscriptView({
 				const usage = summarizeTurn(unit.messages, message => retryUsage?.get(messageIndices.get(message) ?? -1));
 				const outputLimit = isStreaming ? undefined : outputLimitNotice(last);
 				const { error: errorMessage, aborted } = usage;
+				const pastError = pastErrors.get(lastIndex);
 				const unconfirmed = !isStreaming && unit.messages.some(unconfirmedSubscriptionUsage);
 				const receipt = isStreaming ? undefined : subscriptionReceiptDetails(unit.messages);
 				const reviewCost = werewolfReview?.costUsd ?? 0;
@@ -841,13 +843,13 @@ export function TranscriptView({
 								)}
 							</div>
 						)}
-						{errorMessage && !aborted && (
+						{errorMessage && !aborted && !pastError && (
 							<div className="cl-msg-error" role="alert">
 								<CircleAlert size={15} />
 								<span>{errorMessage}</span>
 							</div>
 						)}
-						{(aborted || unconfirmed) && (
+						{(aborted || unconfirmed) && !pastError && (
 							<p className="cl-stopped">{aborted && "本次回复已停止。"}{unconfirmed && "订阅用量未确认。"}</p>
 						)}
 						{outputLimit && (
@@ -869,7 +871,7 @@ export function TranscriptView({
 								onConfront={onConfrontWerewolf}
 							/>
 						)}
-						{!isStreaming && (last.model || werewolfReview || turnText.trim() || Boolean(verdict?.checks.length)) && (
+						{!isStreaming && (pastError || last.model || werewolfReview || turnText.trim() || Boolean(verdict?.checks.length)) && (
 							<footer className="cl-ai-meta" data-answer-time={answerTime(last)}
 								data-pending-receipt={pendingReceipt ? turnText.trim() ? "with-copy" : "only" : undefined}>
 								{Boolean(verdict?.checks.length) && (
@@ -895,7 +897,15 @@ export function TranscriptView({
 										</ul>
 									</AnimatedDetails>
 								)}
-								{verdict && verdict.omen !== "none" && verdict.omen !== "verified" && (
+								{pastError && (
+									<details className="pi-sub-history">
+										<summary><ChevronRight size={13} aria-hidden="true" />
+											{pastError === "recovered" ? "本轮未完成 · 后续订阅请求已成功" : "本轮订阅请求失败"}
+										</summary>
+										<p>{errorMessage || "本次订阅请求未完成。"}{unconfirmed && "该次订阅用量未确认。"}</p>
+									</details>
+								)}
+								{verdict && !(verdict.signals.modelError && (pastError || (errorMessage && last.provider === CHATGPT_PROVIDER))) && verdict.omen !== "none" && verdict.omen !== "verified" && (
 									<span className={`cc-omen cc-omen-${verdict.omen}`} title={`${verdict.label}：${verdict.reason}`} tabIndex={0} role="img" aria-label={`${verdict.label}：${verdict.reason}`}>
 										<OmenGlyph omen={verdict.omen} width={13} height={13} />
 										<span className="cc-omen-label">{verdict.label}</span>

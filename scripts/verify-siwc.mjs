@@ -176,7 +176,12 @@ export async function verifySiwc({ application, page, root, project, submit, idl
 	await exact("独立授权首段").last().waitFor();
 	await button("停止任务").click();
 	await idle();
-	await page.getByText(/用量未确认/).first().waitFor();
+	const stopped = page.locator(".cl-msg-ai").last();
+	await stopped.locator(".cl-stopped").filter({hasText: /本次回复已停止。订阅用量未确认/}).waitFor();
+	assert.equal(await page.locator(".cl-msg-error[role=alert]").count(), 0);
+	const previous = page.locator(".pi-sub-history");
+	assert.match(await previous.innerText(), /本轮订阅请求失败/);
+	assert.doesNotMatch(await previous.innerText(), /后续订阅请求已成功/);
 	assert.deepEqual(await application.evaluate(() => [globalThis.planTest.calls, globalThis.planTest.aborted]), [5,true]);
 	if (screenshots) await page.screenshot({ path: join(screenshots, "siwc-stopped.png"), scale:"css" });
 	const privateText = /mock-access|mock-refresh|offline-code|PRIVATE_SENTINEL|synthetic-reasoning/;
