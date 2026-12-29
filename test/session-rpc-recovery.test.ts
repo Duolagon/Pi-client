@@ -216,3 +216,28 @@ test("continuous finalized messages cannot starve the approval snapshot", async 
 	runtime.agent.beforeRequest = () => {};
 	assert.equal((await service.snapshot()).snapshotWarning, undefined);
 });
+
+for (const key of ["projectTrustState","auxiliaryCosts"]) test("a queued user turn settling during "+key+" cannot leave idle state with stale messages", async () => {
+	const { service, runtime } = fixture();
+	const final = { ...prompt, content: "last queued user message" };
+	let settled = false;
+	const request = runtime.agent.request.bind(runtime.agent);
+	Object.assign(runtime.agent, { request(command: Command) {
+		if (command.type === "get_state") return Promise.resolve({ isStreaming: !settled });
+		if (command.type === "get_messages") return Promise.resolve({ messages: settled ? [prompt, final] : [prompt] });
+		return request(command);
+	}});
+	Object.assign(service, { [key]: async () => {
+		settled = true;
+		runtime.transcriptRevision++;
+		runtime.eventSequence++;
+		runtime.state = {isStreaming:false};
+		runtime.busy = false;
+		runtime.pendingUI.clear();
+		return undefined;
+	}});
+	const result = await service.snapshot();
+	assert.equal(result.state?.isStreaming, false);
+	assert.equal(result.eventSequence, runtime.eventSequence);
+	assert.deepEqual(result.messages,[prompt,final]);
+});

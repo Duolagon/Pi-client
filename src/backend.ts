@@ -10494,6 +10494,14 @@ export class DesktopService {
 		let missingMessages = false;
 		const conversation = conversationId ? this.conversation(conversationId) : undefined;
 		const archived = Boolean(conversation && !(await this.projectAvailable(conversation)));
+		// Complete disk lookups before reading the versioned transcript. Awaiting
+		// them afterwards could combine a settled queue with pre-delivery messages.
+		const trust = conversation ? await this.projectTrustState(conversation.project) : undefined;
+		const auxiliaryCosts = conversationId ? await this.auxiliaryCosts(conversationId).catch(error => {
+			this.diagnostic("warn", "auxiliary.read.failed", conversationId, String(error));
+			partialSnapshot = true;
+			return undefined;
+		}) : undefined;
 		if (runtime && runtime.agent && runtime.engineStatus === "ready") {
 			const agent = runtime.agent;
 			// Individual RPC failures (e.g. a stats timeout) do not mean the process died.
@@ -10581,7 +10589,6 @@ export class DesktopService {
 			if (!Array.isArray(storedMessages)) throw new Error("会话存档返回格式无效。");
 			messages = storedMessages as Message[];
 		}
-		const trust = conversation ? await this.projectTrustState(conversation.project) : undefined;
 		const delegatedParents = new Map<string, string>();
 		for (const item of this.store.tasks) {
 			if (item.parentConversationId) delegatedParents.set(item.conversationId, item.parentConversationId);
@@ -10633,11 +10640,7 @@ export class DesktopService {
 			...(pendingTaskUsage && (pendingTaskUsage.cost || pendingTaskUsage.tokens.total)
 				? { pendingTaskUsage: { cost: pendingTaskUsage.cost, tokens: pendingTaskUsage.tokens } } : {}),
 			...(pendingTaskUsage?.reserved ? { reservedCostUsd: pendingTaskUsage.reserved } : {}),
-			auxiliaryCosts: conversationId ? await this.auxiliaryCosts(conversationId).catch(error => {
-				this.diagnostic("warn", "auxiliary.read.failed", conversationId, String(error));
-				partialSnapshot = true;
-				return undefined;
-			}) : undefined,
+			auxiliaryCosts,
 			engineStatus: runtime ? runtime.engineStatus : "ready",
 			engineError: runtime ? runtime.engineError : this.engineError,
 			snapshotWarning: partialSnapshot && runtime?.engineStatus === "ready" ? (missingMessages ? "messages" : "metadata") : undefined,
