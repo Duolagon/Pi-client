@@ -3345,6 +3345,8 @@ function Desktop({ api }: { api: DesktopAPI }) {
 										active: running || activeChildren > 0,
 										stepBadge: `步骤 ${Math.min(doneTodos + 1, latestTodos.length)}/${latestTodos.length}`,
 										label: todoLabel(activeTodo),
+										subscriptionId: history.subscription?.id,
+										runStartedAt: history.runStartedAt,
 										subscriptionStart,
 										subscriptionStage: history.subscription?.stage,
 										detail: childSuffix,
@@ -3354,6 +3356,8 @@ function Desktop({ api }: { api: DesktopAPI }) {
 									return {
 										active: true,
 										label: activePhase && activePhase !== "completed" ? runLabels[activePhase] : "正在处理任务",
+										subscriptionId: history.subscription?.id,
+										runStartedAt: history.runStartedAt,
 										subscriptionStart,
 										subscriptionStage: history.subscription?.stage,
 										detail: childSuffix,

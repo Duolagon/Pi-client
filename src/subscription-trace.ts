@@ -1,5 +1,8 @@
 export const SUBSCRIPTION_TRACE = "pi-desktop.subscription.v1";
-const stages = ["spawn", "started", "item", "retry", "completed", "file", "parsed", "cleanup", "exit", "close",
+export const planStages = ["directExtended", "directStream", "directReasoning", "directTool", "directSocket", "directReuse", "directFallback"] as const;
+export type PlanStage = typeof planStages[number];
+export const isPlanStage = (value: unknown): value is PlanStage => planStages.some(stage => value === stage);
+const stages = [...planStages, "spawn", "started", "item", "retry", "completed", "file", "parsed", "cleanup", "exit", "close",
 	"direct", "directLimited", "directIncomplete", "legacyUnsupported", "legacyMethod", "confirming", "partial",
 	"rerouted", "buffering", "buffered", "verification", "interruptConfirmed", "interruptUnconfirmed", "unconfirmed",
 	"graceful", "terminate", "kill", "native", "reuse", "legacy", "firstText", "cancel", "timeout", "protocol", "failed", "metered", "deliver", "rejected"] as const;

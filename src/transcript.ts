@@ -17,6 +17,7 @@ export interface Transcript {
 	tools: Record<string, ToolProgress>;
 	batch?: ToolBatch;
 	subscription?: SubscriptionTrace;
+	runStartedAt?: number;
 }
 /** Only the current assistant, live tools and transient batch statuses are retained by the host. */
 export interface LiveTranscript {
@@ -24,6 +25,7 @@ export interface LiveTranscript {
 	tools: Record<string, ToolProgress>;
 	batch?: ToolBatch;
 	subscription?: SubscriptionTrace;
+	runStartedAt?: number;
 }
 type ToolBatch = Record<string, "queued" | "preparing" | "running" | "done" | "error">;
 
@@ -71,6 +73,7 @@ export function transcript(messages: Message[], live?: LiveTranscript): Transcri
 		streamingIndex: current ? (overlaps ? messages.length - 1 : messages.length) : null,
 		tools: live?.tools ?? {},
 		batch: live?.batch,
+		...(live?.runStartedAt ? { runStartedAt: live.runStartedAt } : {}),
 		...(live?.subscription ? { subscription: live.subscription } : {}),
 	};
 }
@@ -78,6 +81,7 @@ export function transcript(messages: Message[], live?: LiveTranscript): Transcri
 /** Project active output without caching finalized conversation history or raw events. */
 export function applyLiveEvent(state: LiveTranscript, event: DesktopEvent["event"]): LiveTranscript {
 	if (event.type === "agent_settled" || event.type === "desktop_error") return { tools: {} };
+	if (event.type === "agent_start") return { ...state, runStartedAt: Date.now() };
 	const batch = nextBatch(state.batch, event);
 	if (batch !== state.batch) state = { ...state, batch };
 	if (event.type === "message_start" && event.message.role === "assistant")
@@ -112,12 +116,13 @@ export function applyLiveEvent(state: LiveTranscript, event: DesktopEvent["event
 export function settleTranscript(state: Transcript): Transcript {
 	const tools = Object.fromEntries(Object.entries(state.tools).filter(([, tool]) => tool.status !== "running"));
 	const completed = Object.entries(state.batch ?? {}).filter(([, status]) => status === "done" || status === "error");
-	return { ...state, streamingIndex: null, subscription: undefined, tools, batch: completed.length ? Object.fromEntries(completed) : undefined };
+	return { ...state, streamingIndex: null, subscription: undefined, runStartedAt: undefined, tools, batch: completed.length ? Object.fromEntries(completed) : undefined };
 }
 
 /** Reconstruct delta-only RPC messages; message_end is authoritative. */
 export function applyEvent(state: Transcript, event: DesktopEvent["event"]): Transcript {
 	if (event.type === "desktop_error" || event.type === "agent_settled") return settleTranscript(state);
+	if (event.type === "agent_start") return { ...state, runStartedAt: Date.now() };
 	const batch = nextBatch(state.batch, event);
 	if (batch !== state.batch) state = { ...state, batch };
 	if (event.type === "message_start" && event.message.role === "assistant") {

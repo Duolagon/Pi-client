@@ -1,6 +1,7 @@
+import { connectPlanSocket } from "./siwc-socket.ts";
 import { planHandler, planStatus, type PlanAuth } from "./siwc-gateway.ts";
 import type { SubscriptionTransport } from "./chatgpt-types.ts";
-import { parseSubscriptionTrace, SUBSCRIPTION_TRACE } from "./subscription-trace.ts";
+import { isPlanStage, parseSubscriptionTrace, SUBSCRIPTION_TRACE } from "./subscription-trace.ts";
 import { safeConversationTitle } from "./conversation-title.ts";
 import { addModelUsage, budgetStop, findModel, loadMeters, meterView, parseBudgets, type MeterEvent, type ModelBudget } from "./model-budget.ts";
 import { calendarUsage, latestTaskUsage, catalogRates, priceSubscriptions, subscriptionRates } from "./subscription-pricing.ts";
@@ -4151,6 +4152,12 @@ export class DesktopService {
 		return summary;
 	}
 
+	extendSubscriptionWait(id: string) {
+		const conversation = this.store.activeId;
+		if (!conversation || this.runtimes.get(conversation)?.liveTranscript.assistant?.responseId !== id) return false;
+		return this.toolHost.extendPlan(conversation, id);
+	}
+
 	async chatgptStatus(login = false, refresh = false, transport?: SubscriptionTransport, profile?: string): Promise<SubscriptionStatus> {
 		const config = this.store.settings.chatgpt;
 		const route = transport ?? (config?.enabled ? config.transport ?? "codex" : this.options.planAuth ? "direct" : "codex");
@@ -4215,7 +4222,12 @@ export class DesktopService {
 				this.toolHost.bindPlan(env, planHandler(auth, account, config.models, () =>
 					this.store.planAccount === account && this.store.settings.chatgpt?.transport === "direct" &&
 					this.store.settings.chatgpt.enabled && !this.closed, this.options.planFetch ?? this.planNetwork,
-					() => { this.planPause = { account, when: Date.now() }; }));
+					() => { this.planPause = { account, when: Date.now() }; },
+					this.options.planFetch ? undefined : async (token, signal) => {
+						const dispatcher = await this.networkDispatcher();
+						try { return await connectPlanSocket(token, signal, dispatcher); }
+						catch (error) { void dispatcher?.destroy().catch(() => {}); throw error; }
+					}));
 			}
 			return;
 		}
@@ -10160,7 +10172,7 @@ export class DesktopService {
 			try { this.options.onDiagnostic?.("info", "subscription.turn", details); } catch { /* Diagnostics are optional. */ }
 			const active = runtime.liveTranscript.assistant;
 			if (active?.provider !== CHATGPT_PROVIDER || active.responseId !== sample.id) return;
-			if (!["spawn", "started", "item", "completed", "file", "retry", "direct", "confirming", "partial", "rerouted", "buffering", "buffered", "verification", "legacy"].includes(sample.stage)) return;
+			if (!isPlanStage(sample.stage) && !["spawn", "started", "item", "completed", "file", "retry", "direct", "confirming", "partial", "rerouted", "buffering", "buffered", "verification", "legacy"].includes(sample.stage)) return;
 			event = { type: "subscription_progress", sample };
 		}
 		if (event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === REQUEST_SHAPE_KEY) {

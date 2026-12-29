@@ -208,6 +208,8 @@ export function LiveComposer({
 	dockStatus?: {
 		active: boolean;
 		stepBadge?: string;
+		subscriptionId?: string;
+		runStartedAt?: number;
 		subscriptionStart?: number;
 		subscriptionStage?: import("../subscription-trace.ts").SubscriptionStage;
 		label: string;
@@ -228,13 +230,13 @@ export function LiveComposer({
 			setClock(undefined);
 			return;
 		}
-		const startedAt = Date.now();
-		setClock({ now: startedAt, startedAt });
+		const startedAt = dockStatus?.runStartedAt ?? Date.now();
+		setClock({ now: Date.now(), startedAt });
 		const timer = window.setInterval(() => {
 			setClock({ now: Date.now(), startedAt });
 		}, 1000);
 		return () => window.clearInterval(timer);
-	}, [running]);
+	}, [running, dockStatus?.runStartedAt, snapshot.active?.id]);
 	const [slashIndex, setSlashIndex] = useState(0);
 	const [slashDismissed, setSlashDismissed] = useState(false);
 	const [atIndex, setAtIndex] = useState(0);
@@ -739,10 +741,12 @@ export function LiveComposer({
 	);
 	const showStatus = !inlineUsage || snapshot.active?.codingTier === "multi" || snapshot.active?.codingTier === "ultracode" ||
 		snapshot.active?.turnTier === "ultracode" || (backgroundWork && backgroundWork.agents + backgroundWork.workflows + backgroundWork.shells > 0);
+	const [extendedId, setExtendedId] = useState<string>();
+	const waitId = dockStatus?.subscriptionId;
 	const wait = clock && subscriptionWait(dockStatus?.subscriptionStart, clock.now, dockStatus?.subscriptionStage);
 	const dockLabel = !wait ? dockStatus?.label : stopping ? "正在停止"
 		: dockStatus?.stepBadge ? (wait.seconds >= 30 ? wait.label + " · " : "") + dockStatus.label : wait.label;
-	const runElapsedSec = wait?.seconds ?? (clock ? Math.max(0, Math.floor((clock.now - clock.startedAt) / 1000)) : 0);
+	const runElapsedSec = clock ? Math.max(0, Math.floor((clock.now - clock.startedAt) / 1000)) : 0;
 	const status = snapshot.active && showStatus && (
 		<div className={`cc-dock-header ${dockStatus?.active ? "is-live" : ""}`}>
 			<div className="cc-dock-header-left">
@@ -844,6 +848,15 @@ export function LiveComposer({
 			{snapshot.settings.chatgpt?.enabled && snapshot.settings.chatgpt.transport === "direct" &&
 				snapshot.state?.model?.provider === CHATGPT_PROVIDER && <div className="pi-plan-note">
 					<span>{snapshot.subscriptionAccount?.blocked ? "ChatGPT 套餐已暂停 · 检查限额后请在订阅设置刷新" : "正在使用 ChatGPT 套餐"}</span>
+					{wait && wait.seconds >= 60 && waitId && !stopping && (
+						extendedId === waitId || dockStatus?.subscriptionStage === "directExtended"
+							? <span role="status">已延长等待 2 分钟</span>
+							: <button type="button" className="cc-mini-btn" onClick={() => {
+								void window.pi.extendSubscriptionWait(waitId).then(ok => {
+									if (ok) setExtendedId(waitId);
+								}).catch(fail);
+							}}>延长等待 2 分钟</button>
+					)}
 					<ManagePlanUsage />
 				</div>}
 			{subscriptionAccount && <SubscriptionStrip snapshot={snapshot} account={subscriptionAccount} open={() => onBuiltinSlash("stats")} />}

@@ -39,3 +39,10 @@ test("a finished reply, ordinary API, tool use, approval or retry never claims t
 	const busy = applyEvent(live, { type: "tool_execution_start", toolCallId: "read", toolName: "read", args: {} });
 	assert.equal(subscriptionWaitStart(busy, "running"), undefined);
 });
+
+test("a reloaded subscription continues the same elapsed clock through text and tools", () => {
+	const state = transcript([], { assistant: { ...request, content: [{type:"text",text:"first"}] }, tools: {}, runStartedAt: start - 6_000 });
+	assert.equal(state.runStartedAt, start - 6_000);
+	assert.equal(subscriptionWaitStart(state, "running"), undefined);
+	assert.equal(applyEvent(state, {type:"agent_settled",aborted:false}).runStartedAt, undefined);
+});

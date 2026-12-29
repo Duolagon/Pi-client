@@ -9,6 +9,7 @@ function listen<T>(channel: string, listener: (event: T) => void): () => void {
 
 const api: DesktopAPI = {
 	setExitState: (draft, work) => ipcRenderer.invoke("pi:exit-state", draft, work),
+	extendSubscriptionWait: id => ipcRenderer.invoke("pi:subscription:extend", id),
 	subscriptionRendered: id => ipcRenderer.invoke("pi:subscription:rendered", id),
 	cancelChatgptLogin: () => ipcRenderer.invoke("pi:chatgpt:cancel"),
 	chatgptStatus: (login, refresh, transport, profile) => ipcRenderer.invoke("pi:chatgpt:status", login, refresh, transport, profile),

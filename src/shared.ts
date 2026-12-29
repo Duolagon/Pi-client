@@ -899,6 +899,7 @@ export interface DesktopWorkflowAPI {
 export interface DesktopAPI {
 	setExitState(draft: boolean, work: boolean): Promise<void>;
 	externalAgents: DesktopExternalAgentsAPI;
+	extendSubscriptionWait(id: string): Promise<boolean>;
 	subscriptionRendered(id: string): Promise<void>;
 	cancelChatgptLogin(): Promise<void>;
 	chatgptStatus(login?: boolean, refresh?: boolean, transport?: import("./chatgpt-types.ts").SubscriptionTransport, profile?: string): Promise<import("./chatgpt-types.ts").SubscriptionStatus>;

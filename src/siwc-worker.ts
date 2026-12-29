@@ -2,7 +2,7 @@ import { secretEnv } from "./env-secrets.ts";
 import { postLoopbackNdjson } from "./loopback-request.ts";
 import type { SubscriptionHooks } from "./multi-controller-provider.ts";
 import type { PlanOutcome } from "./siwc-responses.ts";
-import type { SubscriptionStage } from "./subscription-trace.ts";
+import { isPlanStage, type SubscriptionStage } from "./subscription-trace.ts";
 
 export async function runPlanRequest(body: Record<string, unknown>, hooks: SubscriptionHooks,
 	signal?: AbortSignal, report?: (stage: SubscriptionStage) => void) {
@@ -12,7 +12,9 @@ export async function runPlanRequest(body: Record<string, unknown>, hooks: Subsc
 		throw new Error("订阅请求缺少本机授权，已暂停。");
 	report?.("direct");
 	let first = true;
-	const result = await postLoopbackNdjson(url, "/plan-response", token, body, progress => {
+	const result = await postLoopbackNdjson(url, "/plan-response", token, { ...body, localId: hooks.id, priorId: hooks.previousId }, progress => {
+		if (progress && typeof progress === "object" && "stage" in progress && isPlanStage(progress.stage) && !signal?.aborted)
+			report?.(progress.stage);
 		if (typeof progress === "string" && progress && !signal?.aborted) {
 			if (first) report?.("firstText");
 			first = false;

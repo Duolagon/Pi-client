@@ -2,9 +2,10 @@ import type { MeterUsage } from "./model-budget.ts";
 import { isExternalModelId } from "./external-model-options.ts";
 import { createHash } from "node:crypto";
 
-export type PlanTurn = { model: string; effort?: string; projection: { system?: string; tools: unknown[]; messages: unknown[] } };
+import type { PlanStage } from "./subscription-trace.ts";
+export type PlanTurn = { localId?: string; priorId?: string; model: string; effort?: string; projection: { system?: string; tools: unknown[]; messages: unknown[] } };
 type Row = Record<string, unknown>;
-type PlanRequest = { model: string; instructions?: string; stream: true; store: false; include: string[]; input: Row[]; tools: { type: "namespace"; name: string; description: string; tools: Row[] }[]; reasoning?: { effort: string } };
+export type PlanRequest = { model: string; instructions?: string; stream: true; store: false; include: string[]; input: Row[]; tools: { type: "namespace"; name: string; description: string; tools: Row[] }[]; reasoning?: { effort: string } };
 type Call = { id: string; name: string; arguments: string };
 export type PlanOutcome = {
 	reply?: { text: string; calls: Call[] };
@@ -66,18 +67,19 @@ function recovery(status: number, code: unknown): PlanOutcome {
 }
 
 // Parse SSE frames across arbitrary UTF-8/CRLF boundaries. Pings are not model progress.
-async function* events(body: ReadableStream<Uint8Array>, signal: AbortSignal): AsyncGenerator<Row> {
+async function* events(body: ReadableStream<Uint8Array>, signal: AbortSignal, checkOpening: boolean): AsyncGenerator<Row> {
 	const reader = body.getReader();
 	const stop = () => { void reader.cancel().catch(() => {}); };
 	signal.addEventListener("abort", stop, { once: true });
 	const decoder = new TextDecoder("utf-8", { fatal: true });
-	let buffer = "", lines: string[] = [], size = 0;
+	let buffer = "", lines: string[] = [], size = 0, openingBytes = 0;
 	try {
 		for (;;) {
 			signal.throwIfAborted();
 			const { value, done } = await reader.read();
 			signal.throwIfAborted();
 			if (done) return;
+			if (checkOpening && (openingBytes += value.byteLength) > 512 * 1024) throw Error();
 			buffer += decoder.decode(value, { stream: true });
 			let i;
 			while ((i = buffer.indexOf("\n")) !== -1) {
@@ -89,7 +91,10 @@ async function* events(body: ReadableStream<Uint8Array>, signal: AbortSignal): A
 					if (text === "[DONE]") return;
 					const data: unknown = JSON.parse(text);
 					if (!row(data) || typeof data.type !== "string") throw Error();
+					checkOpening = false;
 					yield data;
+				} else if (checkOpening && line && !/^(?:data:|:|event: *response\.created$)/.test(line)) {
+					throw Error();
 				} else if (line.startsWith("data:")) {
 					size += line.length;
 					if (size > 16 * 1024 * 1024) throw Error();
@@ -116,6 +121,12 @@ const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(va
 // One instance per engine authorization. Only encrypted reasoning is retained, scoped
 // to the immediately preceding tool exchange. Never persist it in the Pi transcript.
 export class SiwcResponses {
+	private readonly waits = new Map<string, () => boolean>();
+
+	extend(id: string) {
+		return this.waits.get(id)?.() ?? false;
+	}
+
 	private replay = new Map<string, { key: string; items: Row[] }>();
 	private request({ model, effort, projection }: PlanTurn): PlanRequest {
 		const functions = projection.tools.map(t => {
@@ -201,27 +212,61 @@ export class SiwcResponses {
 	}
 
 	async run(turn: PlanTurn, dispatch: (request: PlanRequest, signal: AbortSignal) => Promise<Response>,
-		signal: AbortSignal, publish: (text: string) => void): Promise<PlanOutcome> {
+		signal: AbortSignal, publish: (text: string) => void, stage?: (value: PlanStage) => void): Promise<PlanOutcome> {
 		let request: PlanRequest;
 		try { request = this.request(turn); }
 		catch { return { error: "订阅输入或工具定义无效，请检查会话。", notSent: true }; }
 		const timeout = new AbortController();
 		const combined = AbortSignal.any([signal, timeout.signal]);
-		let timer: NodeJS.Timeout;
-		const renew = () => {
-			clearTimeout(timer);
-			timer = setTimeout(() => timeout.abort(), 120_000);
+		// Internal activity is not proof of user-visible progress. Bound both gaps,
+		// including the gap after a partial answer. Never restart a timed-out turn.
+		let timer: NodeJS.Timeout, visibleTimer: NodeJS.Timeout, silent = false;
+		let extended = false, published = false;
+		const visibleProgress = (elapsed = 0) => {
+			clearTimeout(visibleTimer);
+			visibleTimer = setTimeout(() => { silent = true; timeout.abort(); }, (extended && !published ? 300_000 : 180_000) - elapsed);
 		};
+		let phase: PlanStage | undefined;
+		const progress = (next: PlanStage) => {
+			if (phase !== next && phase !== "directExtended") { phase = next; stage?.(next); }
+		};
+		const renew = (elapsed = 0) => {
+			lastActivity = Date.now() - elapsed;
+			clearTimeout(timer);
+			timer = setTimeout(() => timeout.abort(), (extended && !published ? 240_000 : 120_000) - elapsed);
+		};
+		const extend = () => {
+			if (extended || published || combined.aborted) return false;
+			extended = true;
+			// Extend each existing deadline exactly two minutes (not from click time).
+			visibleProgress(Math.max(0, Date.now() - started));
+			renew(Math.max(0, Date.now() - lastActivity));
+			progress("directExtended");
+			return true;
+		};
+		const started = Date.now();
+		let lastActivity = started;
+		if (turn.localId) this.waits.set(turn.localId, extend);
 		renew();
+		visibleProgress();
+		let stop!: () => void;
+		const cancel = new Promise<never>((_, reject) => { stop = () => reject(combined.reason); });
+		combined.addEventListener("abort", stop, { once: true });
 		try {
 			combined.throwIfAborted();
-			const response = await dispatch(request, combined);
+			const response = await Promise.race([dispatch(request, combined), cancel]);
+			combined.throwIfAborted();
 			if (!response.ok) {
-				const failure = await response.json().catch(() => ({})) as { error?: { code?: string } };
+				const failure = await Promise.race([response.json().catch(() => ({})), cancel]) as { error?: { code?: string } };
 				return planFailure(response.status, failure?.error?.code, response.headers);
 			}
-			if (!response.body || !response.headers.get("content-type")?.toLowerCase().startsWith("text/event-stream")) {
-				await response.body?.cancel().catch(() => {});
+			const mime = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+			const missing = mime === undefined;
+			// Never sniff an explicitly different media type or an untrusted source.
+			if (!response.body || response.status !== 200 || (missing
+				? response.redirected || response.url !== "https://api.openai.com/v1/responses"
+				: mime !== "text/event-stream")) {
+				void response.body?.cancel().catch(() => {});
 				return { error: invalid };
 			}
 			let preview = "", responseId: string | undefined;
@@ -230,13 +275,20 @@ export class SiwcResponses {
 			const finishedItems = new Set<number>();
 			let inconsistent = false;
 			let sequence = -1;
-			for await (const event of events(response.body, combined)) {
+			let opening = missing;
+			for await (const event of events(response.body, combined, missing)) {
 				combined.throwIfAborted();
+				const data = row(event.response) ? event.response : {};
+				if (opening) {
+					if (event.type !== "response.created" || !validId(data.id) || data.status !== "in_progress" ||
+						data.model !== request.model || data.error) return { error: invalid };
+					opening = false;
+				} else if (missing && event.type === "response.created") return { error: invalid };
+				if (event.type === "response.created") progress("directStream");
 				if (count(event.sequence_number)) {
 					if (event.sequence_number <= sequence) continue;
 					sequence = event.sequence_number;
 				}
-				const data = row(event.response) ? event.response : {};
 				if (typeof data.id === "string") {
 					if (responseId && responseId !== data.id) return { error: invalid };
 					responseId = data.id;
@@ -260,13 +312,23 @@ export class SiwcResponses {
 					if (!count(event.output_index) || typeof event.item_id !== "string" || visible.get(event.item_id) !== event.output_index) continue;
 					preview += event.delta;
 					if (preview.length > 8 * 1024 * 1024) return { error: invalid };
+					if (/[^\s\p{Cf}\p{Cc}]/u.test(event.delta)) {
+						published = true;
+						visibleProgress();
+					}
 					renew();
 					publish(event.delta);
 				} else if ((event.type === "response.function_call_arguments.delta" || event.type === "response.reasoning_summary_text.delta") &&
-					typeof event.delta === "string" && event.delta.length > 0) renew();
+					typeof event.delta === "string" && event.delta.length > 0) {
+					renew();
+					progress(event.type === "response.function_call_arguments.delta" ? "directTool" : "directReasoning");
+				}
 				if (!["response.completed", "response.failed", "response.incomplete", "response.cancelled", "error"].includes(String(event.type))) continue;
+				if (missing && event.type !== "error" && data.id !== responseId) return { error: invalid };
 				const actualModel = data.model !== request.model && isExternalModelId(data.model, "codex") && !data.model.includes("@") ? data.model : undefined;
 				const measured = { usage: receipt(data.usage, actualModel), actualModel };
+				if (missing && event.type === "response.completed" && data.model !== request.model)
+					return { ...measured, error: invalid };
 				if (event.type === "response.incomplete") return { ...measured, error: "订阅输出未完成，请缩短输入或拆分任务。" };
 				if (event.type === "response.cancelled") return { ...measured, error: "订阅生成已中断。" };
 				if (event.type !== "response.completed" || data.status !== "completed" || data.error)
@@ -281,7 +343,14 @@ export class SiwcResponses {
 			}
 			return { error: interrupted };
 		} catch {
+			if (extended && !published && timeout.signal.aborted) return { error: "已延长等待，仍未收到正文。请缩短任务或降低推理强度后重试。" };
+			if (silent) return { error: "订阅连续三分钟没有可见正文，已停止等待。请缩短任务或降低推理强度后重试。" };
 			return { error: timeout.signal.aborted ? "订阅连续两分钟没有新进展，已停止等待。" : interrupted };
-		} finally { clearTimeout(timer!); }
+		} finally {
+			if (turn.localId && this.waits.get(turn.localId) === extend) this.waits.delete(turn.localId);
+			combined.removeEventListener("abort", stop);
+			clearTimeout(timer!);
+			clearTimeout(visibleTimer!);
+		}
 	}
 }

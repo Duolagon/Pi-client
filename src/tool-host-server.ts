@@ -100,7 +100,14 @@ export class ToolHostServer {
 		if (token && env.PI_DESKTOP_PERMIT_URL === this.baseUrl && this.permits.has(token)) this.plans.set(token, handler);
 	}
 
+	extendPlan(conversation: string, id: string) {
+		for (const [token, plan] of this.plans)
+			if (this.owners.get(token) === conversation && plan.extend?.(id)) return true;
+		return false;
+	}
+
 	revoke(token: string): void {
+		this.plans.get(token)?.close?.();
 		this.plans.delete(token);
 		this.owners.delete(token);
 		this.permits.delete(token);
@@ -179,6 +186,8 @@ export class ToolHostServer {
 					if (controller.signal.aborted) return;
 					for (let i = 0; i < text.length; i += 2048)
 						response.write(JSON.stringify({ type: "progress", progress: text.slice(i, i + 2048) }) + "\n");
+				}, stage => {
+					if (!controller.signal.aborted) response.write(JSON.stringify({ type: "planStage", stage }) + "\n");
 				});
 				if (!controller.signal.aborted) response.end(JSON.stringify({ type: "result", ok: true, data }) + "\n");
 				return;

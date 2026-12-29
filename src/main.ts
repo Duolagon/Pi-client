@@ -391,6 +391,7 @@ function installHandlers() {
 			await ready;
 			return action(...args);
 		});
+	handle("pi:subscription:extend", async id => subscriptionId(id) && service.extendSubscriptionWait(id));
 	handle("pi:subscription:rendered", async id => {
 		if (!subscriptionId(id)) return;
 		const start = pendingRender.get(id);
