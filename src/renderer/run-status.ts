@@ -28,10 +28,13 @@ export function subscriptionWaitStart(history: Transcript, phase: RunPhase | und
 	return message.timestamp;
 }
 
-export function subscriptionWait(startedAt: number | undefined, now: number) {
+export function subscriptionWait(startedAt: number | undefined, now: number, stage?: import("../subscription-trace.ts").SubscriptionStage) {
 	if (startedAt === undefined) return;
 	const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));
-	return { label: seconds >= 30 ? "等待订阅回复，可停止" : "等待订阅回复", seconds };
+	const label = stage === "spawn" ? "正在启动 Codex" : stage === "retry" ? "等待订阅恢复"
+		: stage === "completed" || stage === "file" ? "正在确认订阅回复"
+		: stage === "item" ? "订阅已返回进展" : "等待订阅回复";
+	return { label: seconds >= 30 ? label + "，可停止" : label, seconds };
 }
 
 export function desktopErrorMessage(cause: unknown): string {

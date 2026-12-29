@@ -1,3 +1,5 @@
+import { subscriptionId } from "./subscription-trace.ts";
+import { CHATGPT_PROVIDER } from "./chatgpt-types.ts";
 import { parseMultiAgentSettings } from "./multi-agent.ts";
 import { maximumImageDataLength, maximumPromptLength, type ComposerAttachment, type PromptImage } from "./composer-draft.ts";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, Notification, safeStorage, screen, shell } from "electron";
@@ -50,6 +52,7 @@ app.on("second-instance", () => {
 // Local diagnostic log only; nothing is uploaded. Records carry no prompts, model output or settings.
 const logDir = join(app.getPath("userData"), "logs");
 const log = new DesktopLog({ dir: logDir });
+const pendingRender = new Map<string, number>();
 const tracingEnvironment = takeLangfuseEnvironment(process.env);
 process.on("uncaughtExceptionMonitor", (error) => log.error("uncaughtException", { error: describeError(error) }));
 process.on("unhandledRejection", (reason) => log.error("unhandledRejection", { error: describeError(reason) }));
@@ -387,6 +390,13 @@ function installHandlers() {
 			await ready;
 			return action(...args);
 		});
+	handle("pi:subscription:rendered", async id => {
+		if (!subscriptionId(id)) return;
+		const start = pendingRender.get(id);
+		if (start === undefined) return;
+		pendingRender.delete(id);
+		log.info("subscription.rendered", { id, elapsedMs: Math.round(performance.now() - start) });
+	});
 	handle("pi:exit-state", async (draft, work) => {
 		if (typeof draft !== "boolean" || typeof work !== "boolean") throw new Error("退出状态无效。");
 		exitState = { draft, work };
@@ -870,6 +880,19 @@ void app.whenReady().then(async () => {
 		}).catch(() => {});
 	};
 	service.subscribe((packet) => {
+		const event = packet.event;
+		if ((event.type === "message_start" || event.type === "message_end") && event.message.role === "assistant" &&
+			event.message.provider === CHATGPT_PROVIDER && subscriptionId(event.message.responseId)) {
+			const id = event.message.responseId;
+			if (event.type === "message_start") {
+				if (pendingRender.size >= 128) pendingRender.delete(pendingRender.keys().next().value!);
+				pendingRender.set(id, performance.now());
+			} else {
+				const text = event.message.content.some(block => block.type === "text" && block.text.trim());
+				if (!text) pendingRender.delete(id);
+				log.info("subscription.received", { id, text });
+			}
+		}
 		if (window && !window.webContents.isDestroyed()) window.webContents.send("pi:event", packet);
 		if (packet.event.type === "extension_ui_request" && ["confirm", "select", "input", "editor"].includes(packet.event.method)) {
 			const reqTitle = "title" in packet.event ? packet.event.title : undefined;

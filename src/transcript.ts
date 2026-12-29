@@ -1,3 +1,4 @@
+import type { SubscriptionTrace } from "./subscription-trace.ts";
 import type { DesktopEvent, Message } from "./shared.ts";
 
 type Assistant = Extract<Message, { role: "assistant" }>;
@@ -15,12 +16,14 @@ export interface Transcript {
 	streamingIndex: number | null;
 	tools: Record<string, ToolProgress>;
 	batch?: ToolBatch;
+	subscription?: SubscriptionTrace;
 }
 /** Only the current assistant, live tools and transient batch statuses are retained by the host. */
 export interface LiveTranscript {
 	assistant?: Assistant;
 	tools: Record<string, ToolProgress>;
 	batch?: ToolBatch;
+	subscription?: SubscriptionTrace;
 }
 type ToolBatch = Record<string, "queued" | "preparing" | "running" | "done" | "error">;
 
@@ -68,6 +71,7 @@ export function transcript(messages: Message[], live?: LiveTranscript): Transcri
 		streamingIndex: current ? (overlaps ? messages.length - 1 : messages.length) : null,
 		tools: live?.tools ?? {},
 		batch: live?.batch,
+		...(live?.subscription ? { subscription: live.subscription } : {}),
 	};
 }
 
@@ -77,13 +81,15 @@ export function applyLiveEvent(state: LiveTranscript, event: DesktopEvent["event
 	const batch = nextBatch(state.batch, event);
 	if (batch !== state.batch) state = { ...state, batch };
 	if (event.type === "message_start" && event.message.role === "assistant")
-		return { ...state, assistant: event.message };
+		return { ...state, assistant: event.message, subscription: undefined };
+	if (event.type === "subscription_progress" && state.assistant?.responseId === event.sample.id)
+		return { ...state, subscription: event.sample };
 	if (event.type === "message_update" && state.assistant) {
 		const updated = applyEvent({ messages: [state.assistant], streamingIndex: 0, tools: {} }, event);
 		return { ...state, assistant: updated.messages[0] as Assistant };
 	}
 	if (event.type === "message_end") {
-		if (event.message.role === "assistant") return { ...state, assistant: undefined };
+		if (event.message.role === "assistant") return { ...state, assistant: undefined, subscription: undefined };
 		if (event.message.role === "toolResult") {
 			const tools = { ...state.tools };
 			delete tools[event.message.toolCallId];
@@ -106,7 +112,7 @@ export function applyLiveEvent(state: LiveTranscript, event: DesktopEvent["event
 export function settleTranscript(state: Transcript): Transcript {
 	const tools = Object.fromEntries(Object.entries(state.tools).filter(([, tool]) => tool.status !== "running"));
 	const completed = Object.entries(state.batch ?? {}).filter(([, status]) => status === "done" || status === "error");
-	return { ...state, streamingIndex: null, tools, batch: completed.length ? Object.fromEntries(completed) : undefined };
+	return { ...state, streamingIndex: null, subscription: undefined, tools, batch: completed.length ? Object.fromEntries(completed) : undefined };
 }
 
 /** Reconstruct delta-only RPC messages; message_end is authoritative. */
@@ -115,14 +121,19 @@ export function applyEvent(state: Transcript, event: DesktopEvent["event"]): Tra
 	const batch = nextBatch(state.batch, event);
 	if (batch !== state.batch) state = { ...state, batch };
 	if (event.type === "message_start" && event.message.role === "assistant") {
-		return { ...state, messages: [...state.messages, event.message], streamingIndex: state.messages.length };
+		return { ...state, messages: [...state.messages, event.message], streamingIndex: state.messages.length, subscription: undefined };
+	}
+	if (event.type === "subscription_progress" && state.streamingIndex !== null) {
+		const current = state.messages[state.streamingIndex];
+		if (current.role === "assistant" && current.responseId === event.sample.id) return { ...state, subscription: event.sample };
+		return state;
 	}
 	if (event.type === "message_end") {
 		const index = event.message.role === "assistant" ? state.streamingIndex : null;
 		const messages = [...state.messages];
 		if (index !== null) messages[index] = event.message;
 		else messages.push(event.message);
-		return { ...state, messages, streamingIndex: event.message.role === "assistant" ? null : state.streamingIndex };
+		return { ...state, messages, subscription: event.message.role === "assistant" ? undefined : state.subscription, streamingIndex: event.message.role === "assistant" ? null : state.streamingIndex };
 	}
 	if (event.type === "message_update" && state.streamingIndex !== null) {
 		const index = state.streamingIndex;

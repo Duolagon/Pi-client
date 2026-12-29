@@ -1,3 +1,4 @@
+import { SUBSCRIPTION_TRACE } from "./subscription-trace.ts";
 import { secretEnv } from "./env-secrets.ts";
 import { CHATGPT_PROVIDER, subscriptionSettings } from "./chatgpt-types.ts";
 import { runCodexController } from "./multi-codex-controller.ts";
@@ -877,7 +878,9 @@ export default function permissions(pi: ExtensionAPI) {
 	const subscription = subscriptionSettings(native);
 	if (!connectionTest && subscription) {
 		const registered = [...subscription.models, ...(subscription.retired ?? []).map(id => ({ id, efforts: [] }))];
-		pi.registerProvider(CHATGPT_PROVIDER, subscriptionProvider(registered, async (_path, body, signal) => {
+		let ui: ExtensionContext["ui"] | undefined;
+		pi.on("session_start", (_event, ctx) => { ui = ctx.ui; });
+		pi.registerProvider(CHATGPT_PROVIDER, subscriptionProvider(registered, async (_path, body, signal, report) => {
 			if (!subscription.enabled || !native.executable)
 				throw new Error("ChatGPT 订阅未连接，请在设置中重新连接或手动选择其他模型。");
 			const model = subscription.models.find(m => m.id === body.model);
@@ -886,12 +889,12 @@ export default function permissions(pi: ExtensionAPI) {
 			const ref = { provider: CHATGPT_PROVIDER, id: model.id };
 			try {
 				return await runCodexController(native.executable, model.id, effort, body.transcript, process.env,
-					signal ?? new AbortController().signal, true, usage => subscriptionPermit({ ...ref, usage }), model.windowOverride);
+					signal ?? new AbortController().signal, true, usage => subscriptionPermit({ ...ref, usage }), model.windowOverride, report);
 			} catch (error) {
 				if (!signal?.aborted) await subscriptionPermit(ref).catch(() => {});
 				throw error;
 			}
-		}));
+		}, sample => ui?.setStatus(SUBSCRIPTION_TRACE, JSON.stringify(sample))));
 	}
 	registerOutputStyle(pi, process.env.PI_DESKTOP_OUTPUT_STYLE_FILE);
 	const memoryRoot = process.env.PI_DESKTOP_MEMORY_ROOT;

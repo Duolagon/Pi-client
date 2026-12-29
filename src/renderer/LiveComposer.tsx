@@ -209,6 +209,7 @@ export function LiveComposer({
 		active: boolean;
 		stepBadge?: string;
 		subscriptionStart?: number;
+		subscriptionStage?: import("../subscription-trace.ts").SubscriptionStage;
 		label: string;
 		detail?: string;
 	};
@@ -738,7 +739,7 @@ export function LiveComposer({
 	);
 	const showStatus = !inlineUsage || snapshot.active?.codingTier === "multi" || snapshot.active?.codingTier === "ultracode" ||
 		snapshot.active?.turnTier === "ultracode" || (backgroundWork && backgroundWork.agents + backgroundWork.workflows + backgroundWork.shells > 0);
-	const wait = clock && subscriptionWait(dockStatus?.subscriptionStart, clock.now);
+	const wait = clock && subscriptionWait(dockStatus?.subscriptionStart, clock.now, dockStatus?.subscriptionStage);
 	const dockLabel = !wait ? dockStatus?.label : stopping ? "正在停止"
 		: dockStatus?.stepBadge ? (wait.seconds >= 30 ? wait.label + " · " : "") + dockStatus.label : wait.label;
 	const runElapsedSec = wait?.seconds ?? (clock ? Math.max(0, Math.floor((clock.now - clock.startedAt) / 1000)) : 0);

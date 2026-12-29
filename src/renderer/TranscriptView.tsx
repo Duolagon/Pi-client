@@ -1,3 +1,5 @@
+import { subscriptionId } from "../subscription-trace.ts";
+import { CHATGPT_PROVIDER } from "../chatgpt-types.ts";
 import { executionNotice, foregroundNotice, type ExecutionNotice } from "./execution-notice.ts";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { copyText } from "./clipboard.ts";
@@ -938,6 +940,15 @@ export function TranscriptView({
 	);
 }
 
+// Acknowledge the first committed non-empty reply in a mounted transcript.
+// Virtualized/offscreen history is not evidence that the reply was rendered.
+function SubscriptionRenderReceipt({ id }: { id: string }) {
+	useLayoutEffect(() => {
+		void window.pi?.subscriptionRendered?.(id).catch(() => {});
+	}, [id]);
+	return null;
+}
+
 type TurnBlock = Assistant["content"][number];
 type TurnItem = { key: string; block: TurnBlock; node: ReactNode; live?: boolean; step?: ExecutionStep };
 
@@ -1059,6 +1070,8 @@ function turnItems({
 					<div className={`cc-ai-text ${activeStreamText ? "is-streaming" : ""}`.trim()} key={key}>
 						<span className="cc-ai-bullet" aria-hidden="true" />
 						<div className="cc-ai-text-inner" data-ww-anchors={target?.positions.join(" ") || undefined}>
+							{part === 0 && message.provider === CHATGPT_PROVIDER && subscriptionId(message.responseId) &&
+								<SubscriptionRenderReceipt id={message.responseId} />}
 							<MarkdownContent text={block.text} reviewOffset={target?.positions.length ? target.start : undefined}
 								forceExpand={expandAll} onOpenPreview={onOpenPreview} onRunInTerminal={onRerunCheck} onOpenFile={onOpenFile} />
 						</div>

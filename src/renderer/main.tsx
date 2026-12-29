@@ -3344,6 +3344,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 										stepBadge: `步骤 ${Math.min(doneTodos + 1, latestTodos.length)}/${latestTodos.length}`,
 										label: todoLabel(activeTodo),
 										subscriptionStart,
+										subscriptionStage: history.subscription?.stage,
 										detail: childSuffix,
 									};
 								}
@@ -3352,6 +3353,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 										active: true,
 										label: activePhase && activePhase !== "completed" ? runLabels[activePhase] : "正在处理任务",
 										subscriptionStart,
+										subscriptionStage: history.subscription?.stage,
 										detail: childSuffix,
 									};
 								}

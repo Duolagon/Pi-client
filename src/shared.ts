@@ -818,6 +818,7 @@ export type DesktopEvent = {
 	turn?: TurnWorkState;
 	event:
 		| JsonAgentSessionEvent
+		| { type: "subscription_progress"; sample: import("./subscription-trace.ts").SubscriptionTrace }
 		| RpcExtensionUIRequest
 		| { type: "goal_stopped"; goal: GoalState; notice?: string }
 		| { type: "desktop_error"; message: string }
@@ -893,6 +894,7 @@ export interface DesktopWorkflowAPI {
 export interface DesktopAPI {
 	setExitState(draft: boolean, work: boolean): Promise<void>;
 	externalAgents: DesktopExternalAgentsAPI;
+	subscriptionRendered(id: string): Promise<void>;
 	chatgptStatus(login?: boolean, refresh?: boolean): Promise<import("./chatgpt-types.ts").SubscriptionStatus>;
 	multiCatalog(mode?: "auto" | "refresh"): Promise<import("./multi-profiles.ts").MultiCatalog>;
 	verifyMultiResource(key: string): Promise<import("./multi-profiles.ts").ModelAccess>;

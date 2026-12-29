@@ -1,3 +1,4 @@
+import { parseSubscriptionTrace, SUBSCRIPTION_TRACE } from "./subscription-trace.ts";
 import { safeConversationTitle } from "./conversation-title.ts";
 import { budgetStop, findModel, loadMeters, meterView, parseBudgets, type MeterEvent, type ModelBudget } from "./model-budget.ts";
 import { calendarUsage, latestTaskUsage, catalogRates, priceSubscriptions, subscriptionRates } from "./subscription-pricing.ts";
@@ -547,8 +548,8 @@ export interface ServiceOptions {
 	decrypt?: (value: string) => string;
 	/** Local log directory shown by /doctor; the main process owns the log file. */
 	logDir?: string;
-	/** Receives content-free engine failure records for the local diagnostic log. */
-	onDiagnostic?: (level: "warn" | "error", event: string, details: Record<string, string>) => void;
+	/** Receives content-free engine diagnostics for the local diagnostic log. */
+	onDiagnostic?: (level: "info" | "warn" | "error", event: string, details: Record<string, string>) => void;
 	/** The desktop confirms known remote mutations explicitly submitted through its command runner. */
 	confirmRemoteCommand?: (input: { command: string; reason: string }) => Promise<boolean>;
 }
@@ -10027,6 +10028,16 @@ export class DesktopService {
 	private onEvent(runtime: SessionRuntime, event: DesktopEvent["event"]): void {
 		const conversationId = runtime.conversationId;
 		if (event.type === "turn_start" || event.type === "agent_start" || event.type === "agent_settled") runtime.requestShape = undefined;
+		if (event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === SUBSCRIPTION_TRACE) {
+			const sample = parseSubscriptionTrace(event.statusText);
+			if (!sample) return;
+			const details = Object.fromEntries(Object.entries(sample).map(([key, value]) => [key, String(value)]));
+			try { this.options.onDiagnostic?.("info", "subscription.turn", details); } catch { /* Diagnostics are optional. */ }
+			const active = runtime.liveTranscript.assistant;
+			if (active?.provider !== CHATGPT_PROVIDER || active.responseId !== sample.id) return;
+			if (!["spawn", "started", "item", "completed", "file", "retry"].includes(sample.stage)) return;
+			event = { type: "subscription_progress", sample };
+		}
 		if (event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === REQUEST_SHAPE_KEY) {
 			runtime.requestShape = parseRequestShape(event.statusText);
 			this.options.tracing?.requestShape(conversationId, runtime.requestShape);
