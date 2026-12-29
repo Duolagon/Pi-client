@@ -38,4 +38,11 @@
 | PI-032 | test/sidebar-navigation.test.ts | 提问附比赛链接，重命名旧标题后取消，运行 --sidebar 发送同一网址后紧跟访问权限或计费明细的两条消息 | 去掉网址参数，保留不同任务，重启后仍可区分，取消不会覆盖普通手动标题 |
 | PI-033 | test/session-lifecycle.test.ts | 运行 --sidebar、test/sidebar-navigation.test.ts、test/session-search.test.ts 和 test/session-history.test.ts，覆盖虚构密码、旧登录标题、重命名、搜索切片和 CLI 导入 | 标题和属性中无样例值，重启后仍脱敏，正文与导入源文件不变 |
 | PI-034 | test/sidebar-navigation.test.ts | --ui-v2 拖动侧栏到 196、232、233、256、364 像素，悬停、键盘打开并关闭会话菜单 | 调整窄窗口布局七字完整可见，日期对齐，菜单可点且标题不跳动 |
-| PI-035 | test/subscription-controller.test.ts | 运行 test/subscription-delivery.test.ts、test/subscription-trace.test.ts、test/subscription-wait.test.ts 与 --subscription-smoke，覆盖 600 秒静默、交替重放、断网、继承管道、完成后进程停驻、文件先到、半写、失败、取消、重载与重试 | 有进展不按旧期限终止，30 分钟无进展停止。完成且结果合法时无需等待退出，残缺或矛盾结果不执行，停止能回收进程。已有用量只记一次，诊断可关联到正文渲染且无原文，不自动重发或切 API |
+| PI-035 | test/subscription-controller.test.ts | 运行 test/subscription-delivery.test.ts、test/subscription-trace.test.ts、test/subscription-wait.test.ts 与 --subscription-smoke，覆盖 600 秒静默、交替重放、断网、继承管道、完成后进程停驻、文件先到、半写、失败、取消、重载与重试 | 有进展不按旧期限终止，30 分钟无进展停止。完成且结果合法时无需等待退出，残缺或矛盾结果不执行，正常收尾有退出宽限期，停驻进程被回收，停止能回收进程。已有用量只记一次，诊断可关联到正文渲染且无原文，不自动重发或切 API |
+| PI-036 | test/subscription-stream.test.ts | 运行 test/subscription-session-errors.test.ts 和 --subscription-stream，阻塞回复尾段后重载，注入终止错误、错轮、工具矛盾、缺结束事件、修改历史与配置 | 首段提前显示，最终正文不重复，只有成功校验后允许调用工具。失败及时收尾，仅匹配的线程可发送增量 |
+| PI-037 | test/subscription-unconfirmed.test.ts | 运行 test/subscription-session-errors.test.ts 和 --subscription-smoke，覆盖取消重载、部分确认、回执重放、缺累计值、完成前后旧基线及延迟回执 | 未确认用量单独标识，已确认部分保留，各轮只记新增量，无累计基线不复用线程 |
+| PI-038 | test/siwc-integration.test.ts | 联跑 test/siwc-auth.test.ts 和 --siwc，切换账号、重启、并发刷新、撤销未应用的授权，模拟模型目录异常与代理拒绝 | 注册和凭据隔离，旧连接保留，重启重新查目录，代理连接头无令牌，退出后无法继续调用 |
+| PI-039 | test/siwc-adversarial.test.ts | 联跑 test/siwc-responses.test.ts、test/siwc-integration.test.ts 和 --siwc，注入令牌失效、同一数据包内撤销、提前断流、空增量、10001 帧和多轮工具 | 无完成确认不交付工具，只有有效进展延长等待，预览连续，已确认回执保留，取消后不转付费 API |
+| PI-040 | test/subscription-session-errors.test.ts | 关闭线程但保持管道，延迟成功 3.3 秒和回执 250 毫秒，注入部分答案、未知阶段、模型改派和空中断回执 | 关闭即结束，核实所属轮次，完整答案只交付一次，中断确认须有事件，显式不兼容才可选择旧模式 |
+| PI-041 | test/subscription-pricing.test.ts | 联跑 test/chatgpt-rate-limits.test.ts 和 test/subscription-unconfirmed.test.ts，重放 272000 与 272001 输入、两档缓存、改派、多个额度组和缺失用量 | 逐笔计价，重启后限额一致，额度更新按组隔离，未知消耗不冒充零消耗 |
+| PI-042 | test/siwc-responses.test.ts | 同跑 test/siwc-integration.test.ts 和 --siwc，检查函数分组、外部命名空间、HTTP 429、流内到限、503 与不支持能力 | 仅交付 pi 分组的函数，错误区分处理，额度暂停期间不增加请求，手动刷新后才恢复，管理用量指向 ChatGPT |

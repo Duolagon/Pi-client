@@ -33,16 +33,27 @@
 
 ## ChatGPT 订阅如何交付
 
-[订阅适配器](src/multi-controller-provider.ts) 为一次助手回复建立本地随机编号。工具参数纠正调用共用编号，按 attempt 区分。每次调用都有独立的工作目录、CLI 进程组、超时和计量回执。[事件处理](src/codex-turn.ts) 同时观察标准输出、结果文件、退出和管道关闭。收到完成事件后允许结果文件稍晚到达。程序正常退出仍能兼容没有完成事件的旧 CLI。
+[订阅适配器](src/multi-controller-provider.ts) 为一次助手回复建立本地随机编号。工具参数纠正调用共用编号，按 attempt 区分。每次调用独立计时和结算。仅通过校验的完整回复才能提交到下一轮历史。
+
+新连接采用[独立授权](src/siwc-auth.ts)。主进程打开系统浏览器，在回环地址验证 OAuth 回调、PKCE 和签名身份，按主机、注册和身份保存加密凭据。模型目录和推理共用这一授权及代理、证书配置。工作进程拿到模型列表和引擎专用的本机调用权限。渲染进程按需读取状态和账户标签。两者都拿不到 OpenAI 令牌。
+
+[本机网关](src/siwc-gateway.ts) 绑定当前引擎和账号。每次发送前复核账户、模型和预算。仅首次 HTTP 401 允许刷新后重新检查并发送一次。[Responses 适配器](src/siwc-responses.ts) 使用流式无存储模式，在内存中按历史摘要匹配加密推理和原始调用编号。函数工具集中在 `pi` 命名空间。流式正文可预览，只有成功终态与已完成工具项的命名空间、编号、名称和参数一致才允许后续校验执行。回执在宿主结算后交还 Pi，使用同一份数据展示用量。停止、失效或撤销会切断流，未收到回执时标明用量未确认。明确到限会暂停该账号在当前进程中的新调用，用户核对额度后可主动刷新解除暂停。暂停前发起的刷新不能解除此后的暂停。
+
+兼容模式的[订阅会话](src/subscription-session.ts) 属于当前 Pi 引擎。启动 app-server 后核对 ChatGPT 登录、临时线程、模型、只读沙箱、禁用网络、指令来源与工具隔离。仅在发送 turn/start 前确认接口或隔离字段不兼容时可改用 exec。通知按线程、轮次和消息编号过滤。[增量解码器](src/subscription-output.ts) 只预览顶层第一个 text 字符串。完整 JSON 必须匹配已收到的原始增量并通过结构、工具名与参数校验。
+
+空闲线程最多保留五分钟。复用需要前次助手编号、历史投影摘要、模型和推理设置完全匹配，历史未裁剪且累计用量可用。任何失败或中断都释放该线程。兼容模式由[事件处理](src/codex-turn.ts) 同时观察标准输出、结果文件、退出和管道关闭。程序正常退出仍能兼容没有完成事件的旧 CLI。
 
 [诊断](src/subscription-trace.ts) 通过引擎的 setStatus 通道传递，宿主按允许的字段重建记录。item 和 retry 只传计数与相对时间，首个事件立即报告，后续限频。普通会话可在本机 pi-desktop.log 按编号核对阶段。
 
 | 记录 | 排查范围 |
 | --- | --- |
+| direct、directLimited、directIncomplete | 独立授权、额度受限、流未成功结束 |
+| native、reuse、legacy | 原生线程、复用已有线程或兼容执行 |
+| firstText | 首次从原生增量中解析出可显示的正文 |
 | spawn 到 started | CLI 启动、建立请求、首次回合事件 |
 | started 到 completed | 上游等待、进展和重连。事件间隔无法说明实际网络流量或模型内部行为 |
 | file、completed 到 parsed | 结果文件是否可解析，完成事件与文件可以任意顺序到达 |
-| cleanup、exit、close | 是否需要主动清理，进程退出与管道关闭是否分离 |
+| cleanup、graceful、terminate、kill、exit、close | 是否需要主动清理，进程退出与管道关闭是否分离 |
 | metered、deliver 到 subscription.received | 用量回执、适配器校验、引擎消息交付 |
 | subscription.received 到 subscription.rendered | 主进程收到最终消息与窗口挂载首个非空文本块。两者可交错，未打开的会话、未挂载的历史或纯工具调用可能没有渲染回执 |
 
