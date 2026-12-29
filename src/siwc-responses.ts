@@ -1,13 +1,15 @@
+import { SubscriptionWatch, visibleDelta } from "./subscription-watch.ts";
 import type { MeterUsage } from "./model-budget.ts";
 import { isExternalModelId } from "./external-model-options.ts";
 import { createHash } from "node:crypto";
 
-import type { PlanStage } from "./subscription-trace.ts";
+import { publicTool, type PlanStage, type SubscriptionProgress } from "./subscription-trace.ts";
 export type PlanTurn = { localId?: string; priorId?: string; model: string; effort?: string; projection: { system?: string; tools: unknown[]; messages: unknown[] } };
 type Row = Record<string, unknown>;
 export type PlanRequest = { model: string; instructions?: string; stream: true; store: false; include: string[]; input: Row[]; tools: { type: "namespace"; name: string; description: string; tools: Row[] }[]; reasoning?: { effort: string } };
 type Call = { id: string; name: string; arguments: string };
 export type PlanOutcome = {
+	timeout?: SubscriptionProgress;
 	reply?: { text: string; calls: Call[] };
 	usage?: MeterUsage;
 	actualModel?: string;
@@ -212,43 +214,31 @@ export class SiwcResponses {
 	}
 
 	async run(turn: PlanTurn, dispatch: (request: PlanRequest, signal: AbortSignal) => Promise<Response>,
-		signal: AbortSignal, publish: (text: string) => void, stage?: (value: PlanStage) => void): Promise<PlanOutcome> {
+		signal: AbortSignal, publish: (text: string) => void, stage?: (value: PlanStage, progress?: SubscriptionProgress) => void): Promise<PlanOutcome> {
 		let request: PlanRequest;
 		try { request = this.request(turn); }
 		catch { return { error: "订阅输入或工具定义无效，请检查会话。", notSent: true }; }
 		const timeout = new AbortController();
 		const combined = AbortSignal.any([signal, timeout.signal]);
-		// Internal activity is not proof of user-visible progress. Bound both gaps,
-		// including the gap after a partial answer. Never restart a timed-out turn.
-		let timer: NodeJS.Timeout, visibleTimer: NodeJS.Timeout, silent = false;
-		let extended = false, published = false;
-		const visibleProgress = (elapsed = 0) => {
-			clearTimeout(visibleTimer);
-			visibleTimer = setTimeout(() => { silent = true; timeout.abort(); }, (extended && !published ? 300_000 : 180_000) - elapsed);
-		};
+		let timeoutMessage: string | undefined;
+		const watch = new SubscriptionWatch(reason => {
+			timeoutMessage = reason;
+			timeout.abort();
+		});
 		let phase: PlanStage | undefined;
+		let lastReport = 0;
 		const progress = (next: PlanStage) => {
-			if (phase !== next && phase !== "directExtended") { phase = next; stage?.(next); }
-		};
-		const renew = (elapsed = 0) => {
-			lastActivity = Date.now() - elapsed;
-			clearTimeout(timer);
-			timer = setTimeout(() => timeout.abort(), (extended && !published ? 240_000 : 120_000) - elapsed);
+			if (phase === next && Date.now() - lastReport < 3000) return;
+			phase = next;
+			lastReport = Date.now();
+			stage?.(next,watch.progress);
 		};
 		const extend = () => {
-			if (extended || published || combined.aborted) return false;
-			extended = true;
-			// Extend each existing deadline exactly two minutes (not from click time).
-			visibleProgress(Math.max(0, Date.now() - started));
-			renew(Math.max(0, Date.now() - lastActivity));
+			if (combined.aborted || !watch.extend()) return false;
 			progress("directExtended");
 			return true;
 		};
-		const started = Date.now();
-		let lastActivity = started;
 		if (turn.localId) this.waits.set(turn.localId, extend);
-		renew();
-		visibleProgress();
 		let stop!: () => void;
 		const cancel = new Promise<never>((_, reject) => { stop = () => reject(combined.reason); });
 		combined.addEventListener("abort", stop, { once: true });
@@ -271,6 +261,7 @@ export class SiwcResponses {
 			}
 			let preview = "", responseId: string | undefined;
 			const visible = new Map<string, number>();
+			const toolNames = new Map<number, string>();
 			const finalized = new Map<number, Row>();
 			const finishedItems = new Set<number>();
 			let inconsistent = false;
@@ -284,11 +275,15 @@ export class SiwcResponses {
 						data.model !== request.model || data.error) return { error: invalid };
 					opening = false;
 				} else if (missing && event.type === "response.created") return { error: invalid };
-				if (event.type === "response.created") progress("directStream");
+				watch.packet();
 				if (count(event.sequence_number)) {
 					if (event.sequence_number <= sequence) continue;
 					sequence = event.sequence_number;
 				}
+				if (event.type === "response.created") progress("directStream");
+				if (event.type === "response.output_item.added" && row(event.item) && count(event.output_index) &&
+					event.item.type === "function_call" && typeof event.item.name === "string")
+					toolNames.set(event.output_index, publicTool(event.item.name) ?? "");
 				if (typeof data.id === "string") {
 					if (responseId && responseId !== data.id) return { error: invalid };
 					responseId = data.id;
@@ -300,7 +295,7 @@ export class SiwcResponses {
 				if (event.type === "response.output_item.done" && row(event.item) && count(event.output_index)) {
 					if (!finishedItems.has(event.output_index) && typeof event.item.type === "string") {
 						finishedItems.add(event.output_index);
-						renew();
+						watch.activity();
 					}
 					if (event.item.type === "function_call") {
 						if (finalized.has(event.output_index)) inconsistent = true;
@@ -312,17 +307,15 @@ export class SiwcResponses {
 					if (!count(event.output_index) || typeof event.item_id !== "string" || visible.get(event.item_id) !== event.output_index) continue;
 					preview += event.delta;
 					if (preview.length > 8 * 1024 * 1024) return { error: invalid };
-					if (/[^\s\p{Cf}\p{Cc}]/u.test(event.delta)) {
-						published = true;
-						if (phase === "directTool" || phase === "directReasoning") progress("directStream");
-						visibleProgress();
-					}
-					renew();
+					watch.delta("body",event.delta);
+					if (visibleDelta(event.delta)) progress("directText");
 					publish(event.delta);
 				} else if ((event.type === "response.function_call_arguments.delta" || event.type === "response.reasoning_summary_text.delta") &&
 					typeof event.delta === "string" && event.delta.length > 0) {
-					renew();
-					progress(event.type === "response.function_call_arguments.delta" ? "directTool" : "directReasoning");
+					const tool = event.type === "response.function_call_arguments.delta";
+					if (tool && count(event.output_index) && finishedItems.has(event.output_index)) continue;
+					watch.delta(tool ? "tool" : "reasoning", event.delta, tool && count(event.output_index) ? toolNames.get(event.output_index) : undefined);
+					progress(tool ? "directTool" : "directReasoning");
 				}
 				if (!["response.completed", "response.failed", "response.incomplete", "response.cancelled", "error"].includes(String(event.type))) continue;
 				if (missing && event.type !== "error" && data.id !== responseId) return { error: invalid };
@@ -344,14 +337,11 @@ export class SiwcResponses {
 			}
 			return { error: interrupted };
 		} catch {
-			if (extended && !published && timeout.signal.aborted) return { error: "已延长等待，仍未收到正文。请缩短任务或降低推理强度后重试。" };
-			if (silent) return { error: "订阅连续三分钟没有可见正文，已停止等待。请缩短任务或降低推理强度后重试。" };
-			return { error: timeout.signal.aborted ? "订阅连续两分钟没有新进展，已停止等待。" : interrupted };
+			return timeoutMessage ? { error: timeoutMessage, timeout: watch.progress } : { error: interrupted };
 		} finally {
 			if (turn.localId && this.waits.get(turn.localId) === extend) this.waits.delete(turn.localId);
 			combined.removeEventListener("abort", stop);
-			clearTimeout(timer!);
-			clearTimeout(visibleTimer!);
+			watch.close();
 		}
 	}
 }

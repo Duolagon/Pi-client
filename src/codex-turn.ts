@@ -1,8 +1,10 @@
+import { SubscriptionWatch, type WaitBinding } from "./subscription-watch.ts";
+import type { SubscriptionReport } from "./subscription-trace.ts";
 import { createHash } from "node:crypto";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { dirname } from "node:path";
 import { readFile } from "node:fs/promises";
-import { watch, type FSWatcher } from "node:fs";
+import { watch as watchFileChanges, type FSWatcher } from "node:fs";
 import { createInterface } from "node:readline";
 import { killProcessGroup } from "./host-guard.ts";
 import { subscriptionFailure, subscriptionFailureKind } from "./subscription-failure.ts";
@@ -48,8 +50,8 @@ async function readReply(path: string): Promise<Reply | undefined> {
 // older versions which do not send turn.completed.
 export async function collectCodexTurn(proc: ChildProcessWithoutNullStreams, output: string, env: NodeJS.ProcessEnv,
 	signal: AbortSignal, subscription: boolean, record?: (usage: MeterUsage) => Promise<void>,
-	report?: (stage: SubscriptionStage) => void, deferCleanup?: (drained: Promise<void>) => void) {
-	const trace = (stage: SubscriptionStage) => { try { report?.(stage); } catch { /* Diagnostic only. */ } };
+	report?: SubscriptionReport, deferCleanup?: (drained: Promise<void>) => void, bindWait?: WaitBinding) {
+	const trace = (stage: SubscriptionStage) => { try { report?.(stage, watch?.progress); } catch { /* Diagnostic only. */ } };
 	let input = 0, cached = 0, cacheWrite = 0, generated = 0, hasReceipt = false;
 	let tail = "", lastError: Failure | undefined, failed: Failure | undefined;
 	let completed = false, started = false, exited = false, closed = false, settled = false;
@@ -57,7 +59,13 @@ export async function collectCodexTurn(proc: ChildProcessWithoutNullStreams, out
 	let idle: Timer, finalize: Timer | undefined, drain: Timer | undefined, confirm: Timer | undefined;
 	let watcher: FSWatcher | undefined;
 	let poll: ReturnType<typeof setInterval> | undefined;
-	const minutes = subscription ? 30 : 10;
+	const watch = subscription ? new SubscriptionWatch(reason =>
+		stop("timeout", new DOMException(reason + "未切换至 API。","TimeoutError")),
+		bindWait && (extend => bindWait(() => {
+			if (!extend()) return false;
+			trace("nativeExtended");
+			return true;
+		}))) : undefined;
 	const lines = createInterface({ input: proc.stdout });
 	let resolve!: (reply: Reply) => void, reject!: (error: unknown) => void;
 	const promise = new Promise<Reply>((ok, fail) => { resolve = ok; reject = fail; });
@@ -111,7 +119,7 @@ export async function collectCodexTurn(proc: ChildProcessWithoutNullStreams, out
 	function finish(outcome: {reply: Reply} | {error: unknown}) {
 		if (settled) return;
 		settled = true;
-		clearTimeout(idle);
+		watch?.close(); clearTimeout(idle);
 		clearTimeout(finalize);
 		clearTimeout(drain);
 		clearTimeout(confirm);
@@ -138,10 +146,9 @@ export async function collectCodexTurn(proc: ChildProcessWithoutNullStreams, out
 	const cancel = () => stop("cancel", signal.reason);
 	const invalid = () => stop("protocol", subscription ? subscriptionFailure("protocol") : new Error("Codex 主控回复缺失或无效。"));
 	function renew() {
+		if (watch) return watch.activity();
 		clearTimeout(idle);
-		idle = setTimeout(() => stop("timeout", new DOMException(subscription
-			? `ChatGPT 订阅请求超时，连续 ${minutes} 分钟未收到新进展，已停止本次等待。请检查任务状态后手动重试。未切换至 API。`
-			: "Codex 主控调用超过 10 分钟，已停止。", "TimeoutError")), minutes * 60_000);
+		idle = setTimeout(() => stop("timeout", new DOMException("Codex 主控调用超过 10 分钟，已停止。","TimeoutError")), 600_000);
 	}
 	// A watch notification can precede the final bytes. Re-read after close or
 	// a short settling interval, including when the file predates completion.
@@ -160,6 +167,7 @@ export async function collectCodexTurn(proc: ChildProcessWithoutNullStreams, out
 		}
 		if (!fileSeen) {
 			fileSeen = true;
+			watch?.close();
 			trace("file");
 			// A file without a terminal event is not authority to run tools.
 			if (subscription && !completed && !closed) finalize = setTimeout(invalid, 10_000);
@@ -182,7 +190,7 @@ export async function collectCodexTurn(proc: ChildProcessWithoutNullStreams, out
 		// Check the one private result path at low frequency until completion.
 		poll = setInterval(() => { if (!reading && !fileSeen) void inspect(); }, 2000);
 		try {
-			watcher = watch(dirname(output), (_, name) => {
+			watcher = watchFileChanges(dirname(output), (_, name) => {
 				if (name === "response.json" || !name) void inspect();
 			});
 			watcher.on("error", () => watcher?.close());
@@ -193,7 +201,7 @@ export async function collectCodexTurn(proc: ChildProcessWithoutNullStreams, out
 		exited = true;
 		trace("exit");
 		if (settled) return;
-		clearTimeout(idle);
+		watch?.close(); clearTimeout(idle);
 		// A descendant may keep stdout open after the leader has exited.
 		drain = setTimeout(release, 1000);
 	});
@@ -252,7 +260,7 @@ export async function collectCodexTurn(proc: ChildProcessWithoutNullStreams, out
 				generated += output;
 			}
 			if (subscription) {
-				clearTimeout(idle);
+				watch?.close(); clearTimeout(idle);
 				trace("completed");
 				clearTimeout(finalize);
 				finalize = setTimeout(invalid, 3000);
@@ -262,8 +270,8 @@ export async function collectCodexTurn(proc: ChildProcessWithoutNullStreams, out
 			}
 		} else if (subscription && !exited && event.type === "turn.started" && !started) {
 			started = true;
-			trace("started");
 			renew();
+			trace("started");
 		} else if (subscription && !exited && typeof event.item?.id === "string" && event.item.id &&
 			/^item\.(?:started|updated|completed)$/.test(event.type) && event.item.id.length <= 256) {
 			if (completedItems.has(event.item.id)) return;
@@ -278,8 +286,8 @@ export async function collectCodexTurn(proc: ChildProcessWithoutNullStreams, out
 				if (completedItems.size >= 8192) completedItems.delete(completedItems.values().next().value!);
 				completedItems.add(event.item.id);
 			}
-			trace("item");
 			renew();
+			trace("item");
 		}
 	});
 	const removeGuard = onCodexHostExit(kill);

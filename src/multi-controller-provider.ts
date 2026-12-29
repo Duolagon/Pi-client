@@ -1,5 +1,5 @@
 import type { MeterUsage } from "./model-budget.ts";
-import { subscriptionReporter, type SubscriptionStage, type SubscriptionTrace } from "./subscription-trace.ts";
+import { subscriptionReporter, type SubscriptionReport, type SubscriptionTrace } from "./subscription-trace.ts";
 import { randomUUID } from "node:crypto";
 import {
 	createAssistantMessageEventStream,
@@ -27,7 +27,7 @@ type Invoke = (
 	path: string,
 	body: Record<string, unknown>,
 	signal?: AbortSignal,
-	report?: (stage: SubscriptionStage) => void,
+	report?: SubscriptionReport,
 	hooks?: SubscriptionHooks,
 ) => Promise<Record<string, unknown> | undefined>;
 
@@ -74,7 +74,7 @@ function cliProvider(models: SubscriptionModel[], nativeEffort: string | undefin
 			const effort = subscription ? (levels.includes(requested) ? requested : undefined) : nativeEffort;
 			const id = subscription ? "sub:" + randomUUID() : undefined;
 			let attempt = 0;
-			let report: ((stage: SubscriptionStage) => void) | undefined;
+			let report: (SubscriptionReport) | undefined;
 			let hooks: SubscriptionHooks | undefined;
 			let pendingUsage = false, missingUsage = false;
 			let preview = "";

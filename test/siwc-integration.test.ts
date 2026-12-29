@@ -137,3 +137,31 @@ test("plan traffic uses the configured proxy without exposing the token in the C
 	assert.equal(tunnel, "fixture.invalid:443");
 	assert.doesNotMatch(headers, /mock-private/);
 });
+
+test("native extension is single-use, bound to its request and owning permit, and revoked on shutdown", async t => {
+	const { ToolHostServer } = await import("../src/tool-host-server.ts");
+	const { postLoopbackJson } = await import("../src/loopback-request.ts");
+	const server = new ToolHostServer({ handle: async () => assert.fail() });
+	t.after(() => server.close());
+	const env: NodeJS.ProcessEnv = {};
+	const release = await server.bindPermit(env, "owned", async () => undefined);
+	const origin = env.PI_DESKTOP_PERMIT_URL!;
+	const token = env.PI_DESKTOP_PERMIT_TOKEN!;
+	const id = "sub:10000000-1000-4000-a000-000000000023";
+	const other = server.register("owned");
+	const post = (key: string, value: string) => postLoopbackJson(origin, "/subscription-wait", key, { id: value });
+	assert.equal((await post(other.token, id)).status, 403);
+	assert.equal((await post(token, "unknown")).status, 409);
+	const first = post(token, id);
+	await post(token, "barrier");
+	assert.equal(server.extendPlan("other", id), false);
+	assert.equal(server.extendPlan("owned", id.slice(0,-1) + "4"), false);
+	assert.equal(server.extendPlan("owned", id), true);
+	assert.equal((await first).status, 200);
+	assert.equal(server.extendPlan("owned", id), false);
+	const closed = assert.rejects(post(token, id));
+	await post(token, "barrier");
+	release();
+	await closed;
+	assert.equal(server.extendPlan("owned", id), false);
+});

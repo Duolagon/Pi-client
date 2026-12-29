@@ -1,3 +1,4 @@
+import { subscriptionId } from "./subscription-trace.ts";
 import type { PlanHandler } from "./siwc-gateway.ts";
 import { parsePermit, type Permit } from "./request-authorization.ts";
 import { controllerMaxChars } from "./multi-controller-input.ts";
@@ -51,6 +52,7 @@ export class ToolHostServer {
 	private baseUrl?: string;
 	private closed = false;
 	private owners = new Map<string, string>();
+	private waiting = new Map<string, { id: string; extend: () => void; discard: () => void }>();
 	private plans = new Map<string, PlanHandler>();
 	private permits = new Map<string, Permit>();
 	private inflight = new Map<string, Set<AbortController>>();
@@ -101,6 +103,13 @@ export class ToolHostServer {
 	}
 
 	extendPlan(conversation: string, id: string) {
+		for (const [token, wait] of this.waiting) {
+			if (this.owners.get(token) === conversation && wait.id === id) {
+				this.waiting.delete(token);
+				wait.extend();
+				return true;
+			}
+		}
 		for (const [token, plan] of this.plans)
 			if (this.owners.get(token) === conversation && plan.extend?.(id)) return true;
 		return false;
@@ -109,6 +118,7 @@ export class ToolHostServer {
 	revoke(token: string): void {
 		this.plans.get(token)?.close?.();
 		this.plans.delete(token);
+		this.waiting.delete(token);
 		this.owners.delete(token);
 		this.permits.delete(token);
 		for (const controller of this.inflight.get(token) ?? []) controller.abort(new Error("Session bridge revoked"));
@@ -136,7 +146,7 @@ export class ToolHostServer {
 		if (this.closed) return reply(503, { ok: false, error: "Tool host is closed" });
 		if (request.headers.origin !== undefined || request.headers.host !== new URL(this.baseUrl!).host)
 			return reply(403, { ok: false, error: "Browser requests are not allowed" });
-		if (request.method !== "POST" || (request.url !== "/plan-response" && request.url !== "/invoke" && request.url !== "/hook" && request.url !== "/plan-exit" && request.url !== "/multi-controller" && request.url !== "/permit" && request.url !== "/queue-boundary"))
+		if (request.method !== "POST" || (request.url !== "/subscription-wait" && request.url !== "/plan-response" && request.url !== "/invoke" && request.url !== "/hook" && request.url !== "/plan-exit" && request.url !== "/multi-controller" && request.url !== "/permit" && request.url !== "/queue-boundary"))
 			return reply(404, { ok: false, error: "Not found" });
 		if (request.headers["content-type"]?.split(";")[0].trim() !== "application/json")
 			return reply(415, { ok: false, error: "Expected application/json" });
@@ -145,8 +155,9 @@ export class ToolHostServer {
 		const conversationId = known && this.owners.get(known);
 		if (!known || !conversationId) return reply(401, { ok: false, error: "Unauthorized tool session" });
 		const permit = this.permits.get(known);
+		const waiting = request.url === "/subscription-wait";
 		const plan = request.url === "/plan-response" && this.plans.get(known);
-		if ((request.url === "/plan-response" && !plan) || (request.url === "/permit" || !!plan) !== !!permit) return reply(403, { ok: false, error: "Invalid session scope" });
+		if ((request.url === "/plan-response" && !plan) || (waiting || request.url === "/permit" || !!plan) !== !!permit) return reply(403, { ok: false, error: "Invalid session scope" });
 		const calls = this.inflight.get(known) ?? new Set<AbortController>();
 		if (calls.size >= MAX_CONCURRENT_TOOL_CALLS_PER_TOKEN) {
 			return reply(429, { ok: false, error: "Too many concurrent tool calls" });
@@ -178,6 +189,27 @@ export class ToolHostServer {
 			}
 			if (controller.signal.aborted || this.owners.get(known) !== conversationId) return;
 			const parsedBody: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+			if (waiting && permit) {
+				const id = (parsedBody as {id?:unknown} | null)?.id;
+				if (!subscriptionId(id) || this.plans.has(known)) return reply(409, { ok: false });
+				// A correction can start before the previous socket's close event arrives.
+				this.waiting.get(known)?.discard();
+				// A single session-bound long poll. Only a user action can release it.
+				await new Promise<void>(done => {
+					const finish = () => {
+						controller.signal.removeEventListener("abort", finish);
+						if (this.waiting.get(known)?.id === id) this.waiting.delete(known);
+						done();
+					};
+					controller.signal.addEventListener("abort", finish, { once: true });
+					this.waiting.set(known, {
+						id,
+						extend: () => { reply(200, { ok: true }); finish(); },
+						discard: () => { reply(409, { ok: false }); finish(); },
+					});
+				});
+				return;
+			}
 			if (plan && permit) {
 				if (!acceptsNdjson(request.headers.accept)) return reply(400, { ok: false });
 				streamed = true;
@@ -186,8 +218,8 @@ export class ToolHostServer {
 					if (controller.signal.aborted) return;
 					for (let i = 0; i < text.length; i += 2048)
 						response.write(JSON.stringify({ type: "progress", progress: text.slice(i, i + 2048) }) + "\n");
-				}, stage => {
-					if (!controller.signal.aborted) response.write(JSON.stringify({ type: "planStage", stage }) + "\n");
+				}, (stage,progress) => {
+					if (!controller.signal.aborted) response.write(JSON.stringify({ type: "planStage", stage, progress }) + "\n");
 				});
 				if (!controller.signal.aborted) response.end(JSON.stringify({ type: "result", ok: true, data }) + "\n");
 				return;

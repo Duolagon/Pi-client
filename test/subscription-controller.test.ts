@@ -79,18 +79,18 @@ function clock(t: TestContext) {
 	return (minutes: number) => t.mock.timers.tick(minutes * minute);
 }
 
-test("silent reasoning survives the old 600s cutoff and progress renews the idle limit", { timeout: 15000 }, async t => {
+test("legacy reasoning with real progress completes within the silence limit", { timeout: 15000 }, async t => {
 	const { run, marker, root, receipts } = await fixture(t);
 	const tick = clock(t);
 	const result = run("wait");
 	result.catch(() => {});
 	await marker("ready");
 	for (let i = 0; i < 2; i++) {
-		tick(20);
+		tick(0.7);
 		await writeFile(join(root, "step"+i), "");
 		await marker("seen"+i);
 	}
-	tick(20);
+	tick(0.7);
 	await writeFile(join(root, "finish"), "");
 	assert.equal((await result).reply.text, "ok");
 	assert.deepEqual(receipts, [{ input: 15, cacheRead: 5, output: 3, cacheWrite: 0, cost: 0 }]);
@@ -101,15 +101,15 @@ test("error chatter cannot renew a stalled request, its process exits and manual
 	const tick = clock(t);
 	const result = assert.rejects(run("noise"), (e: Error) => {
 		assert.equal(e.name, "TimeoutError");
-		assert.match(e.message, /30 分钟.*未切换至 API/);
+		assert.match(e.message, /两分钟.*未切换至 API/);
 		assert.equal(isRetryableAssistantError({ stopReason: "error", errorMessage: e.message }), false);
 		return true;
 	});
 	const pid = await marker("ready");
-	tick(9);
+	tick(1);
 	await writeFile(join(root, "step0"), "");
 	await marker("seen0");
-	tick(21);
+	tick(1);
 	await result;
 	assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
 	assert.equal(receipts.length, 0);
@@ -194,10 +194,10 @@ test("alternating completed items cannot renew a stalled subscription forever", 
 	const result = assert.rejects(run("replay"), {name:"TimeoutError"});
 	await marker("ready");
 	for (let i=0; i<3; i++) {
-		tick(20);
+		tick(0.7);
 		await writeFile(join(root,"step"+i),"");
 		await marker("seen"+i);
 	}
-	tick(11);
+	tick(1);
 	await result;
 });

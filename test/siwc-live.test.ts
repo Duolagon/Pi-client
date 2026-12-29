@@ -147,6 +147,7 @@ test("an explicit extension adds two minutes once, does not replay, and expires 
 		.finally(() => {
 			ended = true;
 		});
+	assert.equal(bridge.extend(localId), false);
 	t.mock.timers.tick(65_000);
 	assert.equal(bridge.extend("other"), false);
 	assert.equal(bridge.extend(localId), true);
@@ -181,12 +182,13 @@ test("useful visible text continues through long generations, not just the first
 	ch.enqueue(packet(added));
 	for (let i = 0; i < 9; i++) {
 		t.mock.timers.tick(70_000);
-		ch.enqueue(packet(delta));
+		ch.enqueue(packet({ ...delta, delta: String(i) }));
 		await flush();
 		assert.equal(bridge.extend("reply"), false);
 	}
-	ch.enqueue(packet(done));
-	assert.equal((await task).reply?.text, "好".repeat(9));
+	const text = "012345678";
+	ch.enqueue(packet({ ...done, response: { ...done.response, output: [{type:"message",content:[{type:"output_text",text}]}] } }));
+	assert.equal((await task).reply?.text, text);
 });
 
 test("bare HTML, JSON and an oversized opening are rejected even before a valid event sequence", async () => {
@@ -203,3 +205,45 @@ test("bare HTML, JSON and an oversized opening are rejected even before a valid 
 		assert.equal(out.usage, undefined);
 	}
 });
+
+for (const kind of ["repeat", "blank", "tool", "reasoning", "alternating"]) {
+	test("direct stream bounds silence after visible text: " + kind, async (t) => {
+		t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+		let source!: ReadableStreamDefaultController<Uint8Array>;
+		const stream = new ReadableStream<Uint8Array>({ start(c) { source = c; } });
+		let sends = 0;
+		const phases: unknown[] = [];
+		const bridge = new SiwcResponses();
+		const task = bridge.run({ ...turn, localId: "wait" }, async () => {
+			sends++;
+			return new Response(stream, { headers: { "content-type": "text/event-stream" } });
+		}, new AbortController().signal, () => {}, (stage, progress) => phases.push({stage, progress}));
+		for (const event of [created, added, delta]) source.enqueue(packet(event));
+		if (kind === "tool") source.enqueue(packet({ ...added, output_index: 1, item: { type: "function_call", id: "f", name: "write" } }));
+		await flush();
+		let settled = false;
+		void task.then(() => { settled = true; });
+		const active = kind === "tool" || kind === "reasoning";
+		const limit = active ? 180_000 : kind === "alternating" ? 130_000 : 120_000;
+		for (let elapsed = 10000; elapsed < limit; elapsed += 10000) {
+			t.mock.timers.tick(10000);
+			source.enqueue(packet(active ? {
+				type: kind === "tool" ? "response.function_call_arguments.delta" : "response.reasoning_summary_text.delta",
+				output_index: 1, delta: "PRIVATE" + elapsed,
+			} : { ...delta, delta: kind === "blank" ? " \u200b" : kind === "alternating" && elapsed % 20000 ? "再" : "好" }));
+			await flush();
+		}
+		t.mock.timers.tick(9999);
+		await flush();
+		assert.equal(settled, false);
+		t.mock.timers.tick(1);
+		const result = await task;
+		assert.equal(result.timeout?.bodyAt, kind === "alternating" ? 10000 : 0);
+		assert.match(result.error!, active ? /三分钟/ : /两分钟/);
+		assert.equal(sends, 1);
+		assert.equal(result.reply, undefined);
+		assert.equal(bridge.extend("wait"), false);
+		assert.doesNotMatch(JSON.stringify(phases), /PRIVATE/);
+		if (kind === "tool") assert.match(JSON.stringify(phases), /"tool":"write"/);
+	});
+}

@@ -13,7 +13,7 @@ import { CommandSealIcon } from "./GrailIcons.tsx";
 import { ThreeBodyLoader } from "./ThreeBodyLoader.tsx";
 import { StarterActions } from "./Welcome.tsx";
 import { StatusLine } from "./StatusLine.tsx";
-import { subscriptionWait } from "./run-status.ts";
+import { subscriptionCountdown, subscriptionWait } from "./run-status.ts";
 import type { SessionUsage } from "../session-usage.ts";
 import { fileReferences, insertFileReference, isDesktopWorkspaceContext, referenceQuery, removeFileReference, visiblePromptText } from "../file-references.ts";
 import "./composer-controls.css";
@@ -212,6 +212,7 @@ export function LiveComposer({
 		runStartedAt?: number;
 		subscriptionStart?: number;
 		subscriptionElapsedMs?: number;
+		subscriptionProgress?: import("../subscription-trace.ts").SubscriptionProgress;
 		subscriptionStage?: import("../subscription-trace.ts").SubscriptionStage;
 		label: string;
 		detail?: string;
@@ -742,10 +743,11 @@ export function LiveComposer({
 	);
 	const showStatus = !inlineUsage || snapshot.active?.codingTier === "multi" || snapshot.active?.codingTier === "ultracode" ||
 		snapshot.active?.turnTier === "ultracode" || (backgroundWork && backgroundWork.agents + backgroundWork.workflows + backgroundWork.shells > 0);
-	const [extendedId, setExtendedId] = useState<string>();
 	const waitId = dockStatus?.subscriptionId;
-	const pendingReply = messages.at(-1);
-	const wait = clock && subscriptionWait(dockStatus?.subscriptionStart, clock.now, dockStatus?.subscriptionStage, dockStatus?.subscriptionElapsedMs);
+	const [extending, setExtending] = useState<string>();
+	const progress = dockStatus?.subscriptionProgress;
+	const wait = clock && subscriptionWait(dockStatus?.subscriptionStart, clock.now, dockStatus?.subscriptionStage, dockStatus?.subscriptionElapsedMs, progress);
+	const remaining = clock ? subscriptionCountdown(progress, clock.now) : undefined;
 	const dockLabel = !wait ? dockStatus?.label : stopping ? "正在停止"
 		: dockStatus?.stepBadge ? (wait.seconds >= 30 ? wait.label + " · " : "") + dockStatus.label : wait.label;
 	const runElapsedSec = clock ? Math.max(0, Math.floor((clock.now - clock.startedAt) / 1000)) : 0;
@@ -847,18 +849,23 @@ export function LiveComposer({
 					</div>
 				)}
 			</SurfacePresence>
+			{wait && waitId && !stopping && remaining !== undefined && !["confirming", "file", "completed"].includes(dockStatus?.subscriptionStage ?? "") && (
+				<div className="pi-plan-note">
+					<span>{remaining ? `若无新进展，约 ${remaining} 秒后自动停止` : "正在确认订阅状态"}</span>
+					{progress?.extension === "active"
+						? <span role="status">已延长等待 2 分钟</span>
+						: progress?.extension === "spent" ? <span>本次延长已用完</span>
+						: <button type="button" className="cc-mini-btn" disabled={!remaining || extending === waitId} onClick={() => {
+							setExtending(waitId);
+							void window.pi.extendSubscriptionWait(waitId).then(ok => {
+								if (!ok) fail(new Error("本次等待已结束或状态已更新。"));
+							}).catch(fail).finally(() => setExtending(undefined));
+						}}>延长等待 2 分钟</button>}
+				</div>
+			)}
 			{snapshot.settings.chatgpt?.enabled && snapshot.settings.chatgpt.transport === "direct" &&
 				snapshot.state?.model?.provider === CHATGPT_PROVIDER && <div className="pi-plan-note">
 					<span>{snapshot.subscriptionAccount?.blocked ? "ChatGPT 套餐已暂停 · 检查限额后请在订阅设置刷新" : "正在使用 ChatGPT 套餐"}</span>
-					{wait && wait.seconds >= 60 && waitId && !stopping && pendingReply?.role === "assistant" && !pendingReply.content.length && (
-						extendedId === waitId || dockStatus?.subscriptionStage === "directExtended"
-							? <span role="status">已延长等待 2 分钟</span>
-							: <button type="button" className="cc-mini-btn" onClick={() => {
-								void window.pi.extendSubscriptionWait(waitId).then(ok => {
-									if (ok) setExtendedId(waitId);
-								}).catch(fail);
-							}}>延长等待 2 分钟</button>
-					)}
 					<ManagePlanUsage />
 				</div>}
 			{subscriptionAccount && <SubscriptionStrip snapshot={snapshot} account={subscriptionAccount} open={() => onBuiltinSlash("stats")} />}

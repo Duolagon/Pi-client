@@ -1,6 +1,6 @@
 import { request as httpRequest } from "node:http";
 import { StringDecoder } from "node:string_decoder";
-import { isPlanStage } from "./subscription-trace.ts";
+import { isPlanStage, parseProgress } from "./subscription-trace.ts";
 import { MAX_PROGRESS_LINE_BYTES } from "./delegation-limits.ts";
 
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
@@ -86,7 +86,7 @@ export function postLoopbackNdjson(
 						if (!parsed || typeof parsed !== "object") throw new Error("Invalid desktop tool stream payload");
 						const record = parsed as Record<string, unknown>;
 						if (path === "/plan-response" && record.type === "planStage" && isPlanStage(record.stage)) {
-							onProgress?.({ stage: record.stage });
+							onProgress?.({ stage: record.stage, ...(record.progress ? {progress:parseProgress(record.progress)} : {}) });
 							return;
 						}
 						if (record.type === "progress") {

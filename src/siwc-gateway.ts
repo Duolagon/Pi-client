@@ -17,7 +17,7 @@ export async function planStatus(auth: PlanAuth, login: boolean, signal?: AbortS
 }
 
 export type PlanHandler = ((input: unknown, permit: Permit, signal: AbortSignal, emit: (text: string) => void,
-	stage?: (value: PlanStage) => void) => Promise<PlanOutcome>) & { close?(): void; extend?(id: string): boolean };
+	stage?: (value: PlanStage, progress?: import("./subscription-trace.ts").SubscriptionProgress) => void) => Promise<PlanOutcome>) & { close?(): void; extend?(id: string): boolean };
 const disconnected = "Pi 的 ChatGPT 授权已变化，请在设置中重新连接。";
 export function planHandler(auth: PlanAuth, account: string, models: SubscriptionModel[], isActive: () => boolean,
 	network: typeof fetch = (...args) => fetch(...args), pause?: () => void, connect?: Connect): PlanHandler {

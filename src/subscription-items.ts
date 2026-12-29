@@ -17,6 +17,8 @@ export class SubscriptionItems {
 	private size = 0;
 	private compared = 0;
 
+	get toolName() { return this.decoder.toolName; }
+	get argumentDelta() { return this.decoder.argumentDelta; }
 	get preparingTool() { return this.decoder.preparingTool; }
 
 	// Expose validated intermediate text before the final item arrives.
@@ -63,6 +65,7 @@ export class SubscriptionItems {
 	}
 
 	delta(id: string, chunk: string) {
+		this.decoder.argumentDelta = "";
 		const record = this.messages.get(id);
 		if (!record || record.phase === "commentary" || record.complete !== undefined) return "";
 		this.size += chunk.length;

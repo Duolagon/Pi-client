@@ -1,3 +1,5 @@
+import { SubscriptionWatch, visibleDelta, type WaitBinding } from "./subscription-watch.ts";
+import type { SubscriptionReport } from "./subscription-trace.ts";
 import { createHash } from "node:crypto";
 import { rmSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -11,7 +13,6 @@ import { controllerInstructions, type ControllerMessage } from "./multi-controll
 import { runCodexController, schema } from "./multi-codex-controller.ts";
 import type { SubscriptionHooks } from "./multi-controller-provider.ts";
 import type { MeterUsage } from "./model-budget.ts";
-import type { SubscriptionStage } from "./subscription-trace.ts";
 import { SubscriptionItems } from "./subscription-items.ts";
 import { isExternalModelId } from "./external-model-options.ts";
 import { ExternalRpcError } from "./external-errors.ts";
@@ -19,7 +20,7 @@ import { ExternalRpcError } from "./external-errors.ts";
 type Request = {
 	executable: string; model: string; effort?: string; windowOverride?: number; transcript: string;
 	env: NodeJS.ProcessEnv; signal: AbortSignal; hooks: SubscriptionHooks;
-	record: (usage: MeterUsage) => Promise<void>; report?: (stage: SubscriptionStage) => void;
+	record: (usage: MeterUsage) => Promise<void>; report?: SubscriptionReport; bindWait?: WaitBinding;
 };
 type Projection = { system: string; tools: unknown[]; messages: ControllerMessage[]; historyNotice?: string };
 type Tokens = { input: number; cached: number; cacheWrite: number; generated: number };
@@ -151,7 +152,7 @@ export class SubscriptionSession {
 				return await runCodexController(executable, model, effort, transcript, env, signal, true, async usage => {
 					confirmed = true;
 					await record(usage);
-				}, windowOverride, report);
+				}, windowOverride, report, request.bindWait);
 			} finally {
 				if (!confirmed) {
 					hooks.unconfirmed = true;
@@ -283,7 +284,7 @@ export class SubscriptionSession {
 	}
 }
 
-async function nativeTurn(c: Connection, text: string, request: Request) {
+export async function nativeTurn(c: Connection, text: string, request: Request) {
 	const { signal, report, hooks } = request;
 	const items = new SubscriptionItems();
 	const seen = new Set<string>();
@@ -291,7 +292,7 @@ async function nativeTurn(c: Connection, text: string, request: Request) {
 	let cancelling = false, interrupted = false, requestedInterrupt = false;
 	let total: Tokens | undefined, last: Tokens | undefined;
 	const prior = c.total ?? { input: 0, cached: 0, cacheWrite: 0, generated: 0 };
-	let idle: NodeJS.Timeout | undefined, completion: NodeJS.Timeout | undefined, probe: NodeJS.Timeout | undefined;
+	let completion: NodeJS.Timeout | undefined, probe: NodeJS.Timeout | undefined;
 	let flush: (() => void) | undefined;
 	type Reply = NonNullable<ReturnType<typeof parseCodexReply>>;
 	let succeed!: (reply: Reply) => void;
@@ -308,13 +309,17 @@ async function nativeTurn(c: Connection, text: string, request: Request) {
 	const invalid = () => { report?.("protocol"); fail(subscriptionFailure("protocol")); };
 	const failedTurn = (error?: Packet) => fail(subscriptionFailure(
 		subscriptionFailureKind(typeof error?.message === "string" ? error.message : "", error?.codexErrorInfo)));
-	const renew = () => {
-		clearTimeout(idle);
-		idle = setTimeout(() => {
-			report?.("timeout");
-			fail(new DOMException("ChatGPT 订阅请求超时，连续 30 分钟未收到新进展，已停止本次等待。未切换至 API。", "TimeoutError"));
-		}, 30 * 60_000);
-	};
+	const watch = new SubscriptionWatch(reason => {
+		if (finished) return;
+		report?.("timeout", watch.progress);
+		cancelling = true;
+		interrupt();
+		fail(new DOMException(reason + "未切换至 API。","TimeoutError"));
+	}, request.bindWait && (extend => request.bindWait!(() => {
+		if (finished || !extend()) return false;
+		report?.("nativeExtended",watch.progress);
+		return true;
+	})));
 	function interrupt() {
 		if (!id || requestedInterrupt || disconnected) return;
 		requestedInterrupt = true;
@@ -329,15 +334,17 @@ async function nativeTurn(c: Connection, text: string, request: Request) {
 	};
 	function preview(piece: string) {
 		if (!piece || signal.aborted || finished) return;
-		if (!visible && /[^\s\p{Cf}\p{Cc}]/u.test(piece)) {
-			report?.("firstText");
+		watch.delta("body", piece);
+		if (!visible && visibleDelta(piece)) {
+			report?.("firstText",watch.progress);
 			visible = true;
 		}
 		hooks.text(piece);
 	}
 	function confirm() {
 		if (completion || finished) return;
-		report?.("confirming");
+		watch.close();
+		report?.("confirming",watch.progress);
 		// A complete item never authorizes tools. Reconcile a lost terminal
 		// notification from the latest turn on the same isolated connection.
 		probe = setTimeout(() => {
@@ -383,6 +390,7 @@ async function nativeTurn(c: Connection, text: string, request: Request) {
 			return;
 		}
 		if (finished || signal.aborted) return;
+		watch.packet();
 		if (method === "turn/started" && (p.turn.error || p.turn.status === "failed")) return failedTurn(p.turn.error);
 		if (method === "model/rerouted") {
 			if (isExternalModelId(p.toModel) && !p.toModel.includes("@")) hooks.actualModel = p.toModel;
@@ -400,10 +408,10 @@ async function nativeTurn(c: Connection, text: string, request: Request) {
 			const key = method + ":" + item.id;
 			if (!seen.has(key) && seen.size < 4096) {
 				seen.add(key);
-				report?.("item");
-				renew();
+				watch.activity();
+				report?.("item",watch.progress);
 			}
-			if (item.type === "reasoning" && method === "item/started") report?.("nativeReasoning");
+			if (item.type === "reasoning" && method === "item/started") report?.("nativeReasoning",watch.progress);
 			if (item.type !== "agentMessage") return;
 			const complete = method === "item/completed";
 			if (!items.item(item, complete)) return invalid();
@@ -412,14 +420,20 @@ async function nativeTurn(c: Connection, text: string, request: Request) {
 				if (complete) preview(items.takePartial());
 			}
 			if (complete && (item.phase === "final_answer" || (item.phase == null && parseCodexReply(item.text)))) confirm();
+		} else if (method === "item/reasoning/summaryTextDelta" || method === "item/reasoning/textDelta") {
+			if (typeof p.delta === "string" && p.delta) {
+				watch.delta("reasoning", p.delta);
+				report?.("nativeReasoning",watch.progress);
+			}
 		} else if (method === "item/agentMessage/delta") {
 			if (typeof p.delta !== "string" || !p.delta) return;
 			const piece = items.delta(p.itemId, p.delta);
 			if (piece === undefined) return invalid();
-			if (piece) { renew(); preview(piece); }
-			if (items.preparingTool) report?.("nativeTool");
-			else if (piece && visible) report?.("nativeText");
-			else if (!visible) report?.("nativeOutput");
+			if (piece) preview(piece);
+			if (items.argumentDelta) watch.delta("tool",items.argumentDelta,items.toolName);
+			if (items.preparingTool) report?.("nativeTool",watch.progress);
+			else if (piece && visible) report?.("nativeText",watch.progress);
+			else if (!visible) report?.("nativeOutput",watch.progress);
 		} else if (method === "turn/completed") {
 			const turn = p.turn;
 			if (turn.status === "interrupted") return fail(subscriptionFailure("interrupted"));
@@ -454,8 +468,7 @@ async function nativeTurn(c: Connection, text: string, request: Request) {
 		flush?.();
 	};
 	signal.addEventListener("abort", cancel, { once: true });
-	report?.("native");
-	renew();
+	report?.("native",watch.progress);
 	if (signal.aborted) cancel();
 	else void c.rpc.request<Packet>("turn/start", {
 		threadId: c.thread, input: [{ type: "text", text, text_elements: [] }],
@@ -465,7 +478,7 @@ async function nativeTurn(c: Connection, text: string, request: Request) {
 		if (!validId(response?.turn?.id)) return invalid();
 		id = response.turn.id;
 		if (cancelling) interrupt();
-		else { report?.("started"); renew(); }
+		else { watch.activity(); report?.("started",watch.progress); }
 		if (response.turn.status === "failed" || response.turn.status === "interrupted" || response.turn.error)
 			receive("turn/completed", { threadId: c.thread, turn: response.turn });
 		for (const [method, params] of early) receive(method, params);
@@ -481,7 +494,7 @@ async function nativeTurn(c: Connection, text: string, request: Request) {
 		if (!signal.aborted) report?.("failed");
 		throw error;
 	} finally {
-		clearTimeout(idle);
+		watch.close();
 		clearTimeout(completion);
 		clearTimeout(probe);
 		signal.removeEventListener("abort", cancel);

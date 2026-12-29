@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { CHATGPT_PROVIDER } from "../src/chatgpt-types.ts";
-import { subscriptionWait, subscriptionWaitStart } from "../src/renderer/run-status.ts";
+import { subscriptionCountdown, subscriptionWait, subscriptionWaitStart } from "../src/renderer/run-status.ts";
 import { applyEvent, transcript } from "../src/transcript.ts";
 
 const start = 1_700_000_000_000;
@@ -55,4 +55,19 @@ test("visible text does not hide subsequent tool preparation, and empty blocks n
 		assert.match(subscriptionWait(start, start + 3000, stage)!.label, /正在准备工具参数/);
 	}
 	assert.equal(subscriptionWaitStart(transcript([], {assistant:{...request, content:[{type:"text",text:"  "}]}, tools:{}}), "running"), start);
+});
+
+test("countdown follows the earliest execution deadline across reload, extension and fresh previews", () => {
+	const progress = { start, packetAt:start, bodyAt:start, activeAt:start, toolAt:start, toolChars:0, bodyChars:0, extension:"available" as const };
+	assert.equal(subscriptionCountdown(progress, start + 59999), undefined);
+	assert.equal(subscriptionCountdown(progress, start + 60000), 60);
+	assert.equal(subscriptionCountdown({ ...progress, extension:"active" }, start + 60000), 180);
+	const tool = {...progress, packetAt:start+99000, activeAt:start+90000, toolAt:start+90000};
+	assert.equal(subscriptionCountdown(tool, start + 100000), 80);
+	assert.equal(subscriptionCountdown({ ...tool, extension:"active" }, start + 100000), 200);
+	const resumed = {...tool, extension:"spent" as const, bodyAt:start+90000, bodyChars:13};
+	assert.equal(subscriptionCountdown(resumed, start + 100000), undefined);
+	assert.equal(subscriptionCountdown(resumed, start + 150000), 60);
+	assert.equal(subscriptionCountdown(resumed, start + 211000), 0);
+	assert.equal(subscriptionCountdown(undefined, start + 61000), undefined);
 });

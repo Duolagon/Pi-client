@@ -1,4 +1,4 @@
-import { runPlanRequest } from "./siwc-worker.ts";
+import { bindNativeWait, runPlanRequest } from "./siwc-worker.ts";
 import { SUBSCRIPTION_TRACE } from "./subscription-trace.ts";
 import { secretEnv } from "./env-secrets.ts";
 import { CHATGPT_PROVIDER, SUBSCRIPTION_LIMITS, subscriptionSettings } from "./chatgpt-types.ts";
@@ -898,6 +898,7 @@ export default function permissions(pi: ExtensionAPI) {
 				return await session.run({
 					executable: native.executable, model: model.id, effort, transcript: body.transcript, env: process.env,
 					signal: signal ?? new AbortController().signal, windowOverride: model.windowOverride, report, hooks,
+					bindWait: extend => bindNativeWait(hooks.id,extend),
 					record: async usage => { recorded = true; hooks.usage(usage); await subscriptionPermit({ ...ref, usage }); },
 				});
 			} catch (error) {

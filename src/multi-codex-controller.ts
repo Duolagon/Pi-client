@@ -1,3 +1,4 @@
+import type { SubscriptionReport } from "./subscription-trace.ts";
 import type { MeterUsage } from "./model-budget.ts";
 import { controllerPrompt } from "./multi-controller-input.ts";
 import { spawn } from "node:child_process";
@@ -38,7 +39,8 @@ export async function runCodexController(
 	subscription = false,
 	record?: (usage: MeterUsage) => Promise<void>,
 	windowOverride?: number,
-	report?: (stage: SubscriptionStage) => void,
+	report?: SubscriptionReport,
+	bindWait?: import("./subscription-watch.ts").WaitBinding,
 ) {
 	signal.throwIfAborted();
 	const prompt = controllerPrompt(transcript);
@@ -104,7 +106,7 @@ export async function runCodexController(
 			};
 			const removeGuard = onCodexHostExit(onExit);
 			void drained.then(removeWorkspace).catch(onExit).finally(removeGuard);
-		});
+		}, bindWait);
 		if (!signal.aborted) proc.stdin.end(prompt);
 		return await result;
 	} finally {

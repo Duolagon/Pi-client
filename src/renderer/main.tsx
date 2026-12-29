@@ -3350,6 +3350,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 										subscriptionStart,
 										subscriptionStage: history.subscription?.stage,
 										subscriptionElapsedMs: history.subscription?.elapsedMs,
+										subscriptionProgress: history.subscription?.progress,
 										detail: childSuffix,
 									};
 								}
@@ -3362,6 +3363,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 										subscriptionStart,
 										subscriptionStage: history.subscription?.stage,
 										subscriptionElapsedMs: history.subscription?.elapsedMs,
+										subscriptionProgress: history.subscription?.progress,
 										detail: childSuffix,
 									};
 								}
