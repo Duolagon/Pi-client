@@ -110,8 +110,24 @@ export class SubscriptionSession {
 			if (!conn.failed && conn.key === key && prior && hooks.previousId === prior.id && !projection.historyNotice &&
 				projection.messages.length > prior.size &&
 				fingerprint({ ...projection, messages: projection.messages.slice(0, prior.size) }) === prior.digest) {
-				text = JSON.stringify({ messages: projection.messages.slice(prior.size) });
-				report?.("reuse");
+				// A closure may be in the next stdout chunk after turn/completed.
+				// Synchronize with the owner before sending any incremental input.
+				this.active.add(conn);
+				const check = await conn.rpc.request<Packet>("thread/read",
+					{ threadId: conn.thread, includeTurns: false }, 2000).catch(() => undefined);
+				this.active.delete(conn);
+				if (signal.aborted || conn.authChanged || this.closed) {
+					void dispose(conn);
+					signal.throwIfAborted();
+					throw subscriptionFailure(conn.authChanged ? "auth" : "interrupted");
+				}
+				if (!conn.failed && check?.thread?.id === conn.thread && check.thread.ephemeral === true) {
+					text = JSON.stringify({ messages: projection.messages.slice(prior.size) });
+					report?.("reuse");
+				} else {
+					void dispose(conn);
+					conn = undefined;
+				}
 			} else {
 				void dispose(conn);
 				conn = undefined;

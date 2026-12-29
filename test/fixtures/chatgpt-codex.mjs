@@ -24,6 +24,10 @@ else if (args[0] === "login") {
 	for await (const line of createInterface({ input: process.stdin })) {
 		const { id, method, params } = JSON.parse(line);
 		if (id == null) continue;
+		if (stream && method === "thread/read") {
+			console.log(JSON.stringify({ id, result: { thread: { id: threadId, ephemeral: true } } }));
+			continue;
+		}
 		if (stream && method === "thread/start") {
 			assert.equal(mode, "chatgpt");
 			assert.equal(process.env.OPENAI_API_KEY, undefined);

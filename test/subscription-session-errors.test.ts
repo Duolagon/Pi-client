@@ -45,6 +45,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (id == null) continue;
     const reply = result => console.log(JSON.stringify({ id, result }));
     if (method === "account/read") reply({ account: { type: "chatgpt" } });
+    else if (method === "thread/read") {
+        if (active?.mode === "close-before-reuse") post("thread/closed", {});
+        reply({ thread:{ id: threadId, ephemeral:true } });
+    }
     else if (method === "thread/start") {
         log("thread");
         if (params.model === "malformed") { reply({ error }); continue; }
@@ -426,6 +430,13 @@ describe("native subscription compatibility boundaries", { concurrency: 6 }, () 
 		assert.equal(await f.run("after-close"), "ok");
 		assert.equal(await f.run("follow-up"), "ok");
 		assert.deepEqual(await f.events(), ["thread", "foreign-close full 1", "after-close delta 1", "thread", "follow-up full 5"]);
+	});
+
+	test("a queued close between delivery and reuse retires the thread before any new turn", async t => {
+		const f = await fixture(t);
+		assert.equal(await f.run("close-before-reuse"), "ok");
+		assert.equal(await f.run("follow-up"), "ok");
+		assert.deepEqual(await f.events(), ["thread", "close-before-reuse full 1", "thread", "follow-up full 3"]);
 	});
 
 	test("non-capability startup errors never downgrade to exec", async t => {
