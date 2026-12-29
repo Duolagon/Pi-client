@@ -55,3 +55,6 @@
 | PI-049 | test/session-rpc-recovery.test.ts | 在读取权限及费用期间分别完成排队请求，与 test/composer-submissions.test.ts 的重排、编辑、撤回和重复草稿交叉验证 | 空闲状态和消息取自一致的事件版本，最后一条不遗漏，重复文本仍按提交编号独立交付 |
 | PI-050 | test/transcript-window.test.ts | 失败后分别接收流式片段、取消、API 回复、完整订阅回复，再重载长会话 | 仅完整订阅正文能证明后续成功，旧失败保留详情，当前失败仍可见。打包版另跑 --subscription-smoke 和 --siwc |
 | PI-051 | test/subscription-stream.test.ts | 分段答案后分别返回累计前缀、独立文本与跨块工具参数，再用 --subscription-stream 挡住结束事件 | 校验后的分段能在结束前显示，无重复、无参数泄漏，重载后仍显示准备工具，取消后提示消失 |
+| PI-052 | test/subscription-silence.test.ts | 在 8.42 秒出现首段后断流或送入空白、不可见字符、重复片段、事件噪声和工具流，另测正常长回复、确认缺失和迟到回执 | 无进展 120 秒或无新正文 180 秒发出一次中断，确认独立限时，回执至多结算一次。另跑 --subscription-stream --subscription-stall 和 test/subscription-controller.test.ts |
+| PI-053 | test/siwc-live.test.ts | 直连在首段后持续返回空白、交替片段、工具和推理，另跑 --siwc --siwc-stall | 到期切断流，无自动重发，无未确认工具。正常长回复超过十分钟可完成 |
+| PI-054 | test/siwc-integration.test.ts | 交叉使用不同会话和编号，撤销授权。另跑 --subscription-stream --subscription-extend 和 --siwc | 仅当前请求可延长一次，重载保留确认，工具仅显示分类和字符数，停止后恢复空闲 |
