@@ -27,14 +27,14 @@ const reply = () => fs.writeFileSync(output,JSON.stringify({text:"ok",calls:[]})
 const usage = () => send({type:"turn.completed", usage:{input_tokens:20,cached_input_tokens:5,output_tokens:3}});
 const secret = "private@example.invalid";
 process.stdin.resume();
-if (mode==="wait" || mode==="noise" || mode==="late-exit") {
+if (mode==="replay" || mode==="wait" || mode==="noise" || mode==="late-exit") {
 	process.on("SIGTERM",()=>{});
 	send({type:"turn.started"}); if(mode==="late-exit") usage(); marker("ready");
 	let step = 0;
 	const poll = setInterval(()=>{
 		if(fs.existsSync(path.join(root, "step"+step))) {
 			if(mode==="noise") { console.error("reconnecting"); send({type:"error",message:"network"}); send({type:"turn.started"}); }
-			else send({type:"item.completed",item:{id:"r"+step,type:"reasoning"}});
+			else send({type:"item.completed",item:{id:"r"+(mode==="replay" ? step%2 : step),type:"reasoning"}});
 			marker("seen"+step++);
 		}
 		if(fs.existsSync(path.join(root, "finish"))) {clearInterval(poll);reply();usage();}
@@ -169,7 +169,7 @@ test("provider codes and credential renewal errors stay distinct", () => {
 test("a stalled process still records its completed usage once and never leaks timers to the next turn", { timeout: 15000 }, async t => {
 	const { run, marker, receipts, root } = await fixture(t);
 	const tick = clock(t);
-	const result = assert.rejects(run("late-exit"), { name: "TimeoutError" });
+	const result = assert.rejects(run("late-exit"), /回复缺失或无效/);
 	await marker("ready");
 	tick(31);
 	await result;
@@ -180,4 +180,18 @@ test("a stalled process still records its completed usage once and never leaks t
 	tick(31);
 	await assert.rejects(next, { name: "TimeoutError" });
 	assert.equal(receipts.length, 1);
+});
+
+test("alternating completed items cannot renew a stalled subscription forever", {timeout:10000}, async t => {
+	const {run,marker,root} = await fixture(t);
+	const tick = clock(t);
+	const result = assert.rejects(run("replay"), {name:"TimeoutError"});
+	await marker("ready");
+	for (let i=0; i<3; i++) {
+		tick(20);
+		await writeFile(join(root,"step"+i),"");
+		await marker("seen"+i);
+	}
+	tick(11);
+	await result;
 });

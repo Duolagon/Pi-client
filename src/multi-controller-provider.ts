@@ -1,3 +1,4 @@
+import { subscriptionReporter, type SubscriptionStage, type SubscriptionTrace } from "./subscription-trace.ts";
 import { randomUUID } from "node:crypto";
 import {
 	createAssistantMessageEventStream,
@@ -14,6 +15,7 @@ type Invoke = (
 	path: string,
 	body: Record<string, unknown>,
 	signal?: AbortSignal,
+	report?: (stage: SubscriptionStage) => void,
 ) => Promise<Record<string, unknown> | undefined>;
 
 function tokenCount(value: unknown): number {
@@ -24,11 +26,11 @@ export function nativeControllerProvider(id: string, nativeEffort: string | unde
 	return cliProvider([{ id, efforts: [] }], nativeEffort, invoke, false);
 }
 
-export function subscriptionProvider(models: SubscriptionModel[], invoke: Invoke): ProviderConfig {
-	return cliProvider(models, undefined, invoke, true);
+export function subscriptionProvider(models: SubscriptionModel[], invoke: Invoke, send?: (sample: SubscriptionTrace) => void): ProviderConfig {
+	return cliProvider(models, undefined, invoke, true, send);
 }
 
-function cliProvider(models: SubscriptionModel[], nativeEffort: string | undefined, invoke: Invoke, subscription: boolean): ProviderConfig {
+function cliProvider(models: SubscriptionModel[], nativeEffort: string | undefined, invoke: Invoke, subscription: boolean, send?: (sample: SubscriptionTrace) => void): ProviderConfig {
 	const api = subscription ? "pi-desktop-chatgpt" : "pi-desktop-codex-controller";
 	return {
 		api,
@@ -57,7 +59,11 @@ function cliProvider(models: SubscriptionModel[], nativeEffort: string | undefin
 			const levels = models.find(m => m.id === model.id)?.efforts ?? [];
 			const requested = options?.reasoning ?? "none";
 			const effort = subscription ? (levels.includes(requested) ? requested : undefined) : nativeEffort;
+			const id = subscription ? "sub:" + randomUUID() : undefined;
+			let attempt = 0;
+			let report: ((stage: SubscriptionStage) => void) | undefined;
 			const message: AssistantMessage = {
+				...(id ? { responseId: id } : {}),
 				role: "assistant",
 				api,
 				provider: subscription ? CHATGPT_PROVIDER : CODEX_CONTROLLER,
@@ -113,9 +119,11 @@ function cliProvider(models: SubscriptionModel[], nativeEffort: string | undefin
 					stream.push({ type: "start", partial: message });
 					const ask = async (history: ControllerMessage[]) => {
 						if (subscription) {
+							options?.signal?.throwIfAborted();
 							await options?.onPayload?.({ system: getCurrentSystemPrompt(context.messages), tools, messages: history }, model);
 							options?.signal?.throwIfAborted();
 						}
+						if (id && send) report = subscriptionReporter(id, ++attempt, send);
 						const result = await invoke(
 							subscription ? "/chatgpt" : "/multi-controller",
 							{
@@ -124,6 +132,7 @@ function cliProvider(models: SubscriptionModel[], nativeEffort: string | undefin
 								transcript: controllerTranscript(getCurrentSystemPrompt(context.messages), tools, history),
 							},
 							options?.signal,
+							report,
 						);
 						// Each native invocation has already spent these tokens, even if validation
 						// rejects its reply or a later corrective invocation fails.
@@ -134,6 +143,7 @@ function cliProvider(models: SubscriptionModel[], nativeEffort: string | undefin
 						message.usage.cacheRead += cached;
 						message.usage.output += output;
 						message.usage.totalTokens += input + output;
+						options?.signal?.throwIfAborted();
 						const reply = result?.reply as
 							| { text: string; calls: { name: string; arguments: string }[] }
 							| undefined;
@@ -162,6 +172,8 @@ function cliProvider(models: SubscriptionModel[], nativeEffort: string | undefin
 						if (!call.args) throw new Error("Codex 主控两次返回的工具参数都不是有效的 JSON 对象：" + call.name);
 						return { type: "toolCall" as const, id: randomUUID(), name: call.name, arguments: call.args };
 					});
+					options?.signal?.throwIfAborted();
+					report?.("deliver");
 					if (reply.text) {
 						message.content.push({ type: "text", text: reply.text });
 						stream.push({ type: "text_start", contentIndex: 0, partial: message });
@@ -176,6 +188,7 @@ function cliProvider(models: SubscriptionModel[], nativeEffort: string | undefin
 					message.stopReason = calls.length ? "toolUse" : "stop";
 					stream.push({ type: "done", reason: message.stopReason, message });
 				} catch (error) {
+					report?.("rejected");
 					message.stopReason = options?.signal?.aborted ? "aborted" : "error";
 					message.errorMessage = error instanceof Error ? error.message : String(error);
 					stream.push({ type: "error", reason: message.stopReason, error: message });
