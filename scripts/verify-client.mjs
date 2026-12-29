@@ -460,9 +460,36 @@ async function verifyClient() {
 			await text("检查文件").waitFor();
 			assert.doesNotMatch(await page.locator("body").innerText(), /PRIVATE_TOOL_DATA/);
 			if (workspaceScreenshots) await page.screenshot({ path: join(workspaceScreenshots, "subscription-tool-stream.png"), scale: "css" });
-			await button("停止任务").click();
-			await idle();
-			assert.equal((await snapshot()).messages.at(-1).stopReason, "aborted");
+			assert.match(await phase.innerText(), /写入.*字符/);
+			if (process.argv.includes("--subscription-stall") || process.argv.includes("--subscription-extend")) {
+				const start = Date.now();
+				const extend = button("延长等待 2 分钟");
+				await extend.waitFor({ timeout: 75000 });
+				if (process.argv.includes("--subscription-extend")) {
+					await extend.focus();
+					await page.keyboard.press("Enter");
+					await page.getByText("已延长等待 2 分钟", {exact:true}).waitFor();
+					await page.reload();
+					await page.getByText("已延长等待 2 分钟", {exact:true}).waitFor();
+					assert.equal(await extend.count(), 0);
+					await button("停止任务").click();
+					await idle();
+					assert.equal((await snapshot()).messages.at(-1).stopReason, "aborted");
+				} else {
+					await page.getByText(/连续两分钟没有有效进展/).first().waitFor({ timeout: 75000 });
+					await idle();
+					assert.equal((await snapshot()).messages.at(-1).stopReason, "error");
+					const elapsed = Date.now() - start;
+					assert.ok(elapsed >= 115000 && elapsed <= 135000, String(elapsed));
+					console.log("Native stalled after preview, stopped in", elapsed, "ms");
+				}
+				assert.equal(await extend.count(), 0);
+				assert.doesNotMatch(JSON.stringify((await snapshot()).messages), /PRIVATE_TOOL_DATA/);
+			} else {
+				await button("停止任务").click();
+				await idle();
+				assert.equal((await snapshot()).messages.at(-1).stopReason, "aborted");
+			}
 			assert.equal(await phase.count(), 0);
 			assert.equal(await events(), "thread\nturn1\nturn2\nturn3\n");
 			assert.deepEqual(pageErrors, []);

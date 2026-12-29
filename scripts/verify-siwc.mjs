@@ -33,7 +33,7 @@ export async function verifySiwc({ application, page, root, project, submit, idl
 				send({ type:"response.created", response:{ ...response, status:"in_progress" } });
 				if (test.stall) {
 					test.started = Date.now();
-					const tick = () => send({type:"response.reasoning_summary_text.delta", delta:"PRIVATE_SENTINEL"});
+					const tick = () => send({type:"response.reasoning_summary_text.delta", delta:"PRIVATE_SENTINEL" + Date.now()});
 					tick();
 					const timer = setInterval(tick, 30_000);
 					options.signal.addEventListener("abort", () => {
@@ -50,7 +50,9 @@ export async function verifySiwc({ application, page, root, project, submit, idl
 				if (n === 2) {
 					const group = body.tools.find(t => t.type === "namespace" && t.name === "pi");
 					const name = group.tools.find(t => t.name.toLowerCase() === "read")?.name;
-					done([{ type:"reasoning", encrypted_content:"synthetic-reasoning", summary:[] },
+					send({type:"response.output_item.added",output_index:1,item:{id:"f",type:"function_call",name,namespace:"pi"}});
+					send({type:"response.function_call_arguments.delta",output_index:1,item_id:"f",delta:JSON.stringify({path:"plan-proof.txt"})});
+					test.allowTool = () => done([{ type:"reasoning", encrypted_content:"synthetic-reasoning", summary:[] },
 						{ type:"function_call", namespace:"pi", name, call_id:"call_read1",arguments:JSON.stringify({path:"plan-proof.txt"}) }]);
 					return;
 				}
@@ -122,10 +124,9 @@ export async function verifySiwc({ application, page, root, project, submit, idl
 	}
 	await submit("首段测试");
 	await exact("已连接，等待正文").waitFor();
-	// Advance the fixture renderer only. Main-process timer boundaries are tested with mock timers.
-	await page.evaluate(() => { const original = Date.now; Date.now = () => original() + 65_000; window.restoreTestClock = () => { Date.now = original; }; });
 	const extend = button("延长等待 2 分钟");
-	await extend.waitFor();
+	await extend.waitFor({timeout: 75_000});
+	await page.getByText(/若无新进展，约 [56]\d 秒后自动停止/).waitFor();
 	assert.ok(await extend.evaluate(el => {
 		const r = el.getBoundingClientRect();
 		return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
@@ -134,10 +135,10 @@ export async function verifySiwc({ application, page, root, project, submit, idl
 	if (screenshots) await page.screenshot({ path: join(screenshots, "siwc-wait.png"), scale:"css" });
 	await page.keyboard.press("Enter");
 	await exact("已延长等待 2 分钟").waitFor();
-	await page.evaluate(() => window.restoreTestClock());
+	await page.getByText(/若无新进展，约 1[78]\d 秒后自动停止/).waitFor();
 	await application.evaluate(() => globalThis.planTest.preview());
 	await exact("独立授权首段").waitFor();
-	await page.waitForFunction(() => /^00:0[2-9]$/.test(document.querySelector(".cc-dock-timer")?.textContent ?? ""));
+	await page.waitForFunction(() => /^0[1-9]:/.test(document.querySelector(".cc-dock-timer")?.textContent ?? ""));
 	const before = await page.locator(".cc-dock-timer").textContent();
 	await page.reload();
 	await exact("独立授权首段").waitFor();
@@ -153,6 +154,9 @@ export async function verifySiwc({ application, page, root, project, submit, idl
 	assert.equal(first.messages.at(-1).usage.totalTokens, 301000);
 	assert.equal(first.modelUsage.find(m => m.provider === "desktop-chatgpt").equivalent, 4.86);
 	await submit("请读取 plan-proof.txt");
+	await page.locator(".cc-dock-state-label").filter({hasText:/正在准备工具参数.*读取.*字符/}).waitFor();
+	assert.equal(await application.evaluate(() => globalThis.planTest.calls), 2);
+	await application.evaluate(() => globalThis.planTest.allowTool());
 	await exact("工具已返回").waitFor();
 	await idle();
 	assert.deepEqual(await application.evaluate(() => [globalThis.planTest.read, globalThis.planTest.reasoning]), [true,true]);
