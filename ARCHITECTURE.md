@@ -30,3 +30,20 @@
 [回执校验](src/verification-observation.ts) 核对结构及退出码。[界面](src/renderer/execution-notice.ts) 优先读取已保存的观察结果，缺少观察记录的历史命令才用现有文本分析。检查通过还需满足检查类型、完整输出和修改顺序等条件。进程查询只读工具独立遵循本轮工具声明及权限决策，纠正提示不可自动授权或付费重试。
 
 [Git 快照](src/git-snapshots.ts) 将嵌套仓库和不支持恢复的文件名登记为排除项。封存与恢复分别检查当前边界，恢复遇到新仓库时须在写入前停止。检查点若不完整，依赖完整快照的评测不得声称已全面验证。
+
+## ChatGPT 订阅如何交付
+
+[订阅适配器](src/multi-controller-provider.ts) 为一次助手回复建立本地随机编号。工具参数纠正调用共用编号，按 attempt 区分。每次调用都有独立的工作目录、CLI 进程组、超时和计量回执。[事件处理](src/codex-turn.ts) 同时观察标准输出、结果文件、退出和管道关闭。收到完成事件后允许结果文件稍晚到达。程序正常退出仍能兼容没有完成事件的旧 CLI。
+
+[诊断](src/subscription-trace.ts) 通过引擎的 setStatus 通道传递，宿主按允许的字段重建记录。item 和 retry 只传计数与相对时间，首个事件立即报告，后续限频。普通会话可在本机 pi-desktop.log 按编号核对阶段。
+
+| 记录 | 排查范围 |
+| --- | --- |
+| spawn 到 started | CLI 启动、建立请求、首次回合事件 |
+| started 到 completed | 上游等待、进展和重连。事件间隔无法说明实际网络流量或模型内部行为 |
+| file、completed 到 parsed | 结果文件是否可解析，完成事件与文件可以任意顺序到达 |
+| cleanup、exit、close | 是否需要主动清理，进程退出与管道关闭是否分离 |
+| metered、deliver 到 subscription.received | 用量回执、适配器校验、引擎消息交付 |
+| subscription.received 到 subscription.rendered | 主进程收到最终消息与窗口挂载首个非空文本块。两者可交错，未打开的会话、未挂载的历史或纯工具调用可能没有渲染回执 |
+
+各阶段 elapsedMs 从对应调用开始计时。渲染回执的 elapsedMs 从宿主收到消息开始事件计时，跨阶段对比使用日志时间戳。渲染回执只说明 React 已提交相应文本组件，无法证明用户已经读到内容。

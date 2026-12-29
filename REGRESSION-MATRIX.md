@@ -38,4 +38,4 @@
 | PI-032 | test/sidebar-navigation.test.ts | 提问附比赛链接，重命名旧标题后取消，运行 --sidebar 发送同一网址后紧跟访问权限或计费明细的两条消息 | 去掉网址参数，保留不同任务，重启后仍可区分，取消不会覆盖普通手动标题 |
 | PI-033 | test/session-lifecycle.test.ts | 运行 --sidebar、test/sidebar-navigation.test.ts、test/session-search.test.ts 和 test/session-history.test.ts，覆盖虚构密码、旧登录标题、重命名、搜索切片和 CLI 导入 | 标题和属性中无样例值，重启后仍脱敏，正文与导入源文件不变 |
 | PI-034 | test/sidebar-navigation.test.ts | --ui-v2 拖动侧栏到 196、232、233、256、364 像素，悬停、键盘打开并关闭会话菜单 | 调整窄窗口布局七字完整可见，日期对齐，菜单可点且标题不跳动 |
-| PI-035 | test/subscription-controller.test.ts | 实际 CLI 替身结合虚拟时钟，运行 test/subscription-wait.test.ts 与 --subscription-smoke，覆盖静默、进展、断网、继承管道、重载、停止与重试 | 跨过 600 秒后可继续；连续 30 分钟无进展才超时；手动停止能回收进程，已有用量只记一次，错误分类不暴露原文，不自动重发或切 API |
+| PI-035 | test/subscription-controller.test.ts | 运行 test/subscription-delivery.test.ts、test/subscription-trace.test.ts、test/subscription-wait.test.ts 与 --subscription-smoke，覆盖 600 秒静默、交替重放、断网、继承管道、完成后进程停驻、文件先到、半写、失败、取消、重载与重试 | 有进展不按旧期限终止，30 分钟无进展停止。完成且结果合法时无需等待退出，残缺或矛盾结果不执行，停止能回收进程。已有用量只记一次，诊断可关联到正文渲染且无原文，不自动重发或切 API |
