@@ -329,8 +329,10 @@ async function nativeTurn(c: Connection, text: string, request: Request) {
 	};
 	function preview(piece: string) {
 		if (!piece || signal.aborted || finished) return;
-		if (!visible) report?.("firstText");
-		visible = true;
+		if (!visible && /[^\s\p{Cf}\p{Cc}]/u.test(piece)) {
+			report?.("firstText");
+			visible = true;
+		}
 		hooks.text(piece);
 	}
 	function confirm() {
@@ -401,16 +403,23 @@ async function nativeTurn(c: Connection, text: string, request: Request) {
 				report?.("item");
 				renew();
 			}
+			if (item.type === "reasoning" && method === "item/started") report?.("nativeReasoning");
 			if (item.type !== "agentMessage") return;
 			const complete = method === "item/completed";
 			if (!items.item(item, complete)) return invalid();
-			if (item.phase === "partial_answer") report?.("partial");
+			if (item.phase === "partial_answer") {
+				report?.("partial");
+				if (complete) preview(items.takePartial());
+			}
 			if (complete && (item.phase === "final_answer" || (item.phase == null && parseCodexReply(item.text)))) confirm();
 		} else if (method === "item/agentMessage/delta") {
 			if (typeof p.delta !== "string" || !p.delta) return;
 			const piece = items.delta(p.itemId, p.delta);
 			if (piece === undefined) return invalid();
 			if (piece) { renew(); preview(piece); }
+			if (items.preparingTool) report?.("nativeTool");
+			else if (piece && visible) report?.("nativeText");
+			else if (!visible) report?.("nativeOutput");
 		} else if (method === "turn/completed") {
 			const turn = p.turn;
 			if (turn.status === "interrupted") return fail(subscriptionFailure("interrupted"));

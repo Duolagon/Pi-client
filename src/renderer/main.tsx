@@ -3349,6 +3349,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 										runStartedAt: history.runStartedAt,
 										subscriptionStart,
 										subscriptionStage: history.subscription?.stage,
+										subscriptionElapsedMs: history.subscription?.elapsedMs,
 										detail: childSuffix,
 									};
 								}
@@ -3360,6 +3361,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 										runStartedAt: history.runStartedAt,
 										subscriptionStart,
 										subscriptionStage: history.subscription?.stage,
+										subscriptionElapsedMs: history.subscription?.elapsedMs,
 										detail: childSuffix,
 									};
 								}

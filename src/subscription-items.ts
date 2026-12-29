@@ -15,6 +15,17 @@ export class SubscriptionItems {
 	private preview = "";
 	private partial = "";
 	private size = 0;
+	private compared = 0;
+
+	get preparingTool() { return this.decoder.preparingTool; }
+
+	// Expose validated intermediate text before the final item arrives.
+	// The final may repeat that prefix or continue with an independent answer.
+	takePartial() {
+		const piece = this.partial.slice(this.preview.length);
+		this.preview += piece;
+		return piece;
+	}
 
 	item(item: Item, completed: boolean) {
 		if (item.type !== "agentMessage") return true;
@@ -57,10 +68,19 @@ export class SubscriptionItems {
 		this.size += chunk.length;
 		if (this.size > limit) return;
 		record.raw += chunk;
-		// With a partial answer already present, wait for the complete final
-		// text so a cumulative final answer cannot duplicate a visible prefix.
-		if (id !== this.finalId || this.partial) return "";
-		const piece = this.decoder.push(chunk);
+		if (id !== this.finalId) return "";
+		let piece = this.decoder.push(chunk);
+		if (this.partial && this.compared < this.partial.length && piece) {
+			const remaining = this.partial.length - this.compared;
+			const matched = Math.min(remaining, piece.length);
+			if (this.partial.slice(this.compared, this.compared + matched) === piece.slice(0, matched)) {
+				this.compared += matched;
+				piece = piece.slice(matched);
+			} else {
+				piece = "\n\n" + this.partial.slice(0, this.compared) + piece;
+				this.compared = this.partial.length;
+			}
+		}
 		this.preview += piece;
 		return piece;
 	}
@@ -76,9 +96,10 @@ export class SubscriptionItems {
 			legacy && legacy.length === 1 ? legacy[0] : undefined;
 		if (!body?.complete) return;
 		const reply = parseCodexReply(body.complete);
-		if (!reply || !reply.text.startsWith(this.preview)) return;
+		if (!reply) return;
 		if (this.partial && !reply.text.startsWith(this.partial))
 			reply.text = this.partial + (reply.text ? "\n\n" + reply.text : "");
+		if (!reply.text.startsWith(this.preview)) return;
 		return { reply, rest: reply.text.slice(this.preview.length) };
 	}
 }

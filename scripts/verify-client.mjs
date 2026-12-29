@@ -408,6 +408,19 @@ async function verifyClient() {
 			await text("实时片段甲").waitFor();
 			await page.reload();
 			await text("实时片段甲").waitFor();
+			const livePhase = page.locator(".cc-dock-state-label");
+			await livePhase.filter({hasText:"正在接收正文"}).waitFor({ timeout: 5000 });
+			// Simulate a gap in the renderer only. The server is blocked on resume-stream.
+			await page.evaluate(() => {
+				const now = Date.now;
+				Date.now = () => now() + 20000;
+				window.restoreStreamClock = () => { Date.now = now; };
+			});
+			await livePhase.filter({hasText:/等待后续输出.*秒无新进展/}).waitFor({timeout: 4000});
+			assert.ok(await livePhase.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+			if (workspaceScreenshots) await page.screenshot({ path: join(workspaceScreenshots, "subscription-stream-gap.png"), scale: "css" });
+			await page.evaluate(() => window.restoreStreamClock());
+			await livePhase.filter({hasText:"正在接收正文"}).waitFor({ timeout: 4000 });
 			assert.ok((await snapshot()).state.isStreaming);
 			assert.ok(await button("停止任务").isVisible());
 			assert.equal(await events(), "thread\nturn1\n");
@@ -420,6 +433,9 @@ async function verifyClient() {
 			assert.equal(first.usage.totalTokens, 45);
 			assert.equal(first.usage.cacheRead, 10);
 			await submit("SUB_NEXT");
+			await text("后续").waitFor({timeout: 8000});
+			assert.ok((await snapshot()).state.isStreaming);
+			await writeFile(join(root, "resume-partial"), "");
 			await text("后续正文丙").waitFor();
 			await idle();
 			const saved = await snapshot();
@@ -435,6 +451,20 @@ async function verifyClient() {
 			assert.equal(await text("实时片段甲").count(), 0);
 			assert.equal(await events(), "thread\nturn1\nturn2\n");
 			assert.ok(!(await stat(join(root, "exec-count")).catch(() => undefined)), "native turns must never be replayed via exec");
+			assert.deepEqual(pageErrors, []);
+			await submit("SUB_TOOL");
+			const phase = page.locator(".cc-dock-state-label", { hasText: "正在准备工具参数" });
+			await phase.waitFor({ timeout: 8000 });
+			await page.reload();
+			await phase.waitFor({ timeout: 8000 });
+			await text("检查文件").waitFor();
+			assert.doesNotMatch(await page.locator("body").innerText(), /PRIVATE_TOOL_DATA/);
+			if (workspaceScreenshots) await page.screenshot({ path: join(workspaceScreenshots, "subscription-tool-stream.png"), scale: "css" });
+			await button("停止任务").click();
+			await idle();
+			assert.equal((await snapshot()).messages.at(-1).stopReason, "aborted");
+			assert.equal(await phase.count(), 0);
+			assert.equal(await events(), "thread\nturn1\nturn2\nturn3\n");
 			assert.deepEqual(pageErrors, []);
 			checks.push("native subscription text streams before completion, survives reload and reuses one isolated thread without replaying history or usage");
 			console.log(JSON.stringify({ passed: checks }, null, 2));

@@ -49,6 +49,7 @@
 | --- | --- |
 | direct、directLimited、directIncomplete | 独立授权、额度受限、流未成功结束 |
 | native、reuse、legacy | 原生线程、复用已有线程或兼容执行 |
+| nativeReasoning、nativeOutput、nativeText、nativeTool | 推理开始、接收结构化响应、接收正文、准备工具参数。同阶段连续增量每 5 秒最多记录一次，不记录内容 |
 | firstText | 首次从原生增量中解析出可显示的正文 |
 | spawn 到 started | CLI 启动、建立请求、首次回合事件 |
 | started 到 completed | 上游等待、进展和重连。事件间隔无法说明实际网络流量或模型内部行为 |

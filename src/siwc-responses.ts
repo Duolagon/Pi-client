@@ -314,6 +314,7 @@ export class SiwcResponses {
 					if (preview.length > 8 * 1024 * 1024) return { error: invalid };
 					if (/[^\s\p{Cf}\p{Cc}]/u.test(event.delta)) {
 						published = true;
+						if (phase === "directTool" || phase === "directReasoning") progress("directStream");
 						visibleProgress();
 					}
 					renew();

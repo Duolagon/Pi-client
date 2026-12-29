@@ -211,6 +211,7 @@ export function LiveComposer({
 		subscriptionId?: string;
 		runStartedAt?: number;
 		subscriptionStart?: number;
+		subscriptionElapsedMs?: number;
 		subscriptionStage?: import("../subscription-trace.ts").SubscriptionStage;
 		label: string;
 		detail?: string;
@@ -743,7 +744,8 @@ export function LiveComposer({
 		snapshot.active?.turnTier === "ultracode" || (backgroundWork && backgroundWork.agents + backgroundWork.workflows + backgroundWork.shells > 0);
 	const [extendedId, setExtendedId] = useState<string>();
 	const waitId = dockStatus?.subscriptionId;
-	const wait = clock && subscriptionWait(dockStatus?.subscriptionStart, clock.now, dockStatus?.subscriptionStage);
+	const pendingReply = messages.at(-1);
+	const wait = clock && subscriptionWait(dockStatus?.subscriptionStart, clock.now, dockStatus?.subscriptionStage, dockStatus?.subscriptionElapsedMs);
 	const dockLabel = !wait ? dockStatus?.label : stopping ? "正在停止"
 		: dockStatus?.stepBadge ? (wait.seconds >= 30 ? wait.label + " · " : "") + dockStatus.label : wait.label;
 	const runElapsedSec = clock ? Math.max(0, Math.floor((clock.now - clock.startedAt) / 1000)) : 0;
@@ -848,7 +850,7 @@ export function LiveComposer({
 			{snapshot.settings.chatgpt?.enabled && snapshot.settings.chatgpt.transport === "direct" &&
 				snapshot.state?.model?.provider === CHATGPT_PROVIDER && <div className="pi-plan-note">
 					<span>{snapshot.subscriptionAccount?.blocked ? "ChatGPT 套餐已暂停 · 检查限额后请在订阅设置刷新" : "正在使用 ChatGPT 套餐"}</span>
-					{wait && wait.seconds >= 60 && waitId && !stopping && (
+					{wait && wait.seconds >= 60 && waitId && !stopping && pendingReply?.role === "assistant" && !pendingReply.content.length && (
 						extendedId === waitId || dockStatus?.subscriptionStage === "directExtended"
 							? <span role="status">已延长等待 2 分钟</span>
 							: <button type="button" className="cc-mini-btn" onClick={() => {

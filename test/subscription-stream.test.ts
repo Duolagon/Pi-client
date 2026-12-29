@@ -90,3 +90,33 @@ test("no tool call is published during a preview, even if a later cancellation r
 	assert.deepEqual(end.error.content, []);
 	assert.ok("subscriptionUsageUnconfirmed" in end.error && end.error.subscriptionUsageUnconfirmed === true);
 });
+
+test("validated partial text streams before final text and reconciles repeated or divergent prefixes", async () => {
+	const { SubscriptionItems } = await import("../src/subscription-items.ts");
+	for (const [text, expected] of [["前文继续", "前文继续"], ["前缀不同", "前文\n\n前缀不同"], ["前", "前文\n\n前"]]) {
+		const items = new SubscriptionItems();
+		const partial = { type: "agentMessage", phase: "partial_answer", id: "a", text: JSON.stringify({text:"前文", calls:[]}) };
+		assert.ok(items.item(partial, true));
+		assert.equal(items.takePartial(), "前文");
+		assert.ok(items.item(partial, true));
+		assert.equal(items.takePartial(), "");
+		const final = { type: "agentMessage", phase: "final_answer", id: "b", text: JSON.stringify({text, calls:[]}) };
+		assert.ok(items.item(final, false));
+		const preview = [...final.text].map(chunk => items.delta("b", chunk)).join("");
+		const result = items.finish([partial, final]);
+		assert.equal(result?.reply.text, expected);
+		assert.equal("前文" + preview + result?.rest, expected);
+	}
+});
+
+test("only a structural calls array signals tool preparation across all chunk boundaries", () => {
+	for (const calls of [[], [{ name:"read", arguments:"private" }]]) {
+		const text = '普通正文含有 "calls":[{';
+		const raw = JSON.stringify({text, calls});
+		for (let i = 0; i <= raw.length; i++) {
+			const decoder = new SubscriptionText();
+			assert.equal(decoder.push(raw.slice(0, i)) + decoder.push(raw.slice(i)), text);
+			assert.equal(decoder.preparingTool, calls.length > 0);
+		}
+	}
+});

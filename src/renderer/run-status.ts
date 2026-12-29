@@ -22,17 +22,22 @@ export const runLabels: Record<RunPhase, string> = {
 export function subscriptionWaitStart(history: Transcript, phase: RunPhase | undefined) {
 	if (history.streamingIndex === null || phase !== "running") return;
 	const message = history.messages[history.streamingIndex];
-	if (message?.role !== "assistant" || message.provider !== CHATGPT_PROVIDER || message.content.length ||
+	if (message?.role !== "assistant" || message.provider !== CHATGPT_PROVIDER ||
 		!Number.isFinite(message.timestamp) || message.timestamp <= 0) return;
 	if (Object.values(history.tools).some(tool => tool.status === "running")) return;
+	if (message.content.some(block => block.type !== "text" || /[^\s\p{Cc}\p{Cf}]/u.test(block.text)) &&
+		!["nativeText", "nativeOutput", "nativeTool", "nativeReasoning", "directTool", "confirming", "partial", "retry", "buffering"].includes(history.subscription?.stage ?? "")) return;
 	return message.timestamp;
 }
 
-export function subscriptionWait(startedAt: number | undefined, now: number, stage?: import("../subscription-trace.ts").SubscriptionStage) {
+export function subscriptionWait(startedAt: number | undefined, now: number, stage?: import("../subscription-trace.ts").SubscriptionStage, elapsedMs?: number) {
 	if (startedAt === undefined) return;
 	const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));
-	const label = stage === "directStream" ? "已连接，等待正文" : stage === "directReasoning" ? "正在推理"
-		: stage === "directTool" ? "正在准备工具参数" : stage === "directSocket" ? "正在发送长上下文"
+	const gap = elapsedMs === undefined ? 0 : Math.floor((now - startedAt - elapsedMs) / 1000);
+	const label = stage?.startsWith("native") && gap >= 15 ? `等待后续输出 · ${gap} 秒无新进展`
+		: stage === "nativeText" ? "正在接收正文" : stage === "nativeOutput" ? "正在接收订阅响应"
+		: stage === "nativeReasoning" ? "正在推理" : stage === "directStream" ? "已连接，等待正文" : stage === "directReasoning" ? "正在推理"
+		: stage === "directTool" || stage === "nativeTool" ? "正在准备工具参数" : stage === "directSocket" ? "正在发送长上下文"
 		: stage === "directReuse" ? "正在续接上下文" : stage === "directFallback" ? "正在发送完整上下文"
 		: stage === "direct" ? "正在连接 ChatGPT" : stage === "verification" ? "ChatGPT 要求额外验证"
 		: stage === "buffering" ? "服务端正在检查回复" : stage === "rerouted" ? "服务端已调整模型"

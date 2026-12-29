@@ -44,3 +44,13 @@ test("progress survives reload but cannot overwrite another live request or resu
 	const ended = applyLiveEvent(live, {type:"message_end",message:{...message,stopReason:"aborted"}});
 	assert.equal(applyLiveEvent(ended,event).subscription, undefined);
 });
+
+test("stream progress is rate limited and a silent gap is measured from the last sample", () => {
+	const samples: SubscriptionTrace[] = [];
+	const report = subscriptionReporter("sub:" + randomUUID(), 1, sample => samples.push(sample));
+	for (let i = 0; i < 5000; i++) report("nativeText");
+	for (let i = 0; i < 5000; i++) report("nativeTool");
+	assert.deepEqual(samples.map(x => x.stage), ["nativeText", "nativeTool"]);
+	assert.match(subscriptionWait(1000, 27000, "nativeTool", 11000)!.label, /15 秒无新进展/);
+	assert.match(subscriptionWait(1000, 27000, "nativeTool", 25000)!.label, /准备工具参数/);
+});

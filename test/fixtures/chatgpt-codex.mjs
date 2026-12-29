@@ -62,11 +62,11 @@ else if (args[0] === "login") {
 				assert.ok(payload.system && payload.tools?.length);
 				assert.match(JSON.stringify(payload.messages.at(-1)), /SUB_FIRST/);
 			} else {
-				assert.equal(turns, 2);
+				assert.ok(turns === 2 || turns === 3);
 				assert.deepEqual(Object.keys(payload), ["messages"]);
 				assert.equal(payload.messages.length, 1);
 				assert.equal(payload.messages[0].role, "user");
-				assert.match(JSON.stringify(payload.messages[0]), /SUB_NEXT/);
+				assert.match(JSON.stringify(payload.messages[0]), turns === 2 ? /SUB_NEXT/ : /SUB_TOOL/);
 				assert.doesNotMatch(input, /SUB_FIRST|实时片段甲/);
 			}
 			appendFileSync(join(root, "stream-events"), "turn" + turns + "\n");
@@ -75,7 +75,23 @@ else if (args[0] === "login") {
 			const item = { id: itemId, type: "agentMessage", phase: "final_answer", text: "" };
 			console.log(JSON.stringify({ id, result: { turn } }));
 			notify("turn/started", { turn });
+			if (turns === 2) {
+				const intro = { ...item, id: "partial", phase: "partial_answer" };
+				notify("item/started", { turnId, item: intro });
+				notify("item/completed", { turnId, item: { ...intro, text: JSON.stringify({ text: "后续", calls: [] }) } });
+				const deadline = Date.now() + 15000;
+				while (!existsSync(join(root, "resume-partial"))) {
+					assert.ok(Date.now() < deadline, "validated partial did not reach UI");
+					await delay(25);
+				}
+			}
 			notify("item/started", { turnId, item });
+			if (turns === 3) {
+				for (const delta of ['{"text":"检查文件","ca', 'lls":[{', '"name":"write","arguments":"PRIVATE_TOOL_DATA']) {
+					notify("item/agentMessage/delta", { turnId, itemId, delta });
+				}
+				continue;
+			}
 			const text = turns === 1 ? "实时片段甲和完整回复乙" : "后续正文丙";
 			const output = JSON.stringify({ text, calls: [] });
 			const delta = chunk => notify("item/agentMessage/delta", { turnId, itemId, delta: chunk });

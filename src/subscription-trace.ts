@@ -5,7 +5,7 @@ export const isPlanStage = (value: unknown): value is PlanStage => planStages.so
 const stages = [...planStages, "spawn", "started", "item", "retry", "completed", "file", "parsed", "cleanup", "exit", "close",
 	"direct", "directLimited", "directIncomplete", "legacyUnsupported", "legacyMethod", "confirming", "partial",
 	"rerouted", "buffering", "buffered", "verification", "interruptConfirmed", "interruptUnconfirmed", "unconfirmed",
-	"graceful", "terminate", "kill", "native", "reuse", "legacy", "firstText", "cancel", "timeout", "protocol", "failed", "metered", "deliver", "rejected"] as const;
+	"graceful", "terminate", "kill", "native", "nativeTool", "nativeText", "nativeOutput", "nativeReasoning", "reuse", "legacy", "firstText", "cancel", "timeout", "protocol", "failed", "metered", "deliver", "rejected"] as const;
 export type SubscriptionStage = typeof stages[number];
 export type SubscriptionTrace = {
 	id: string;
@@ -34,8 +34,14 @@ export function parseSubscriptionTrace(text?: string): SubscriptionTrace | undef
 export function subscriptionReporter(id: string, attempt: number, send: (sample: SubscriptionTrace) => void) {
 	const start = performance.now();
 	let items = 0, retries = 0, lastItemMs = 0, lastSent = -5000;
+	let lastProgress: SubscriptionStage | undefined, progressAt = -5000;
 	return (stage: SubscriptionStage) => {
 		const elapsedMs = Math.round(performance.now() - start);
+		if (stage === "nativeTool" || stage === "nativeText" || stage === "nativeOutput" || stage === "nativeReasoning") {
+			if (lastProgress === stage && elapsedMs - progressAt < 5000) return;
+			lastProgress = stage;
+			progressAt = elapsedMs;
+		}
 		if (stage === "item") {
 			items++;
 			lastItemMs = elapsedMs;

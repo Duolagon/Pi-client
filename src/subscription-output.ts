@@ -6,9 +6,21 @@ export class SubscriptionText {
 	private stopped = false;
 	private escape = "";
 	private high = "";
+	private suffix?: string;
+	private tool = false;
+
+	get preparingTool() { return this.tool; }
+
+	// Inspect only the structural prefix following the top-level text string.
+	// Never report tool names, arguments, or arbitrary nested "text" fields.
+	private afterText(chunk: string) {
+		if (this.suffix === undefined || this.tool || this.suffix.length >= 128) return;
+		this.suffix += chunk.slice(0, 128 - this.suffix.length);
+		this.tool = /^\s*,\s*"calls"\s*:\s*\[\s*\{/.test(this.suffix);
+	}
 
 	push(chunk: string): string {
-		if (this.stopped) return "";
+		if (this.stopped) { this.afterText(chunk); return ""; }
 		if (!this.started) {
 			this.header += chunk;
 			const match = /^\s*\{\s*"text"\s*:\s*"/.exec(this.header);
@@ -33,6 +45,10 @@ export class SubscriptionText {
 				this.escape = c;
 				continue;
 			} else if (c === '"' || c.charCodeAt(0) < 32) {
+				if (c === '"' && !this.high) {
+					this.suffix = "";
+					this.afterText(chunk.slice(i + 1));
+				}
 				this.stopped = true;
 				break;
 			}

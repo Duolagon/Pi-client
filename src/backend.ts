@@ -10172,7 +10172,7 @@ export class DesktopService {
 			try { this.options.onDiagnostic?.("info", "subscription.turn", details); } catch { /* Diagnostics are optional. */ }
 			const active = runtime.liveTranscript.assistant;
 			if (active?.provider !== CHATGPT_PROVIDER || active.responseId !== sample.id) return;
-			if (!isPlanStage(sample.stage) && !["spawn", "started", "item", "completed", "file", "retry", "direct", "confirming", "partial", "rerouted", "buffering", "buffered", "verification", "legacy"].includes(sample.stage)) return;
+			if (!isPlanStage(sample.stage) && !["spawn", "started", "item", "completed", "file", "retry", "direct", "confirming", "partial", "rerouted", "buffering", "buffered", "verification", "legacy", "nativeTool", "nativeText", "nativeOutput", "nativeReasoning"].includes(sample.stage)) return;
 			event = { type: "subscription_progress", sample };
 		}
 		if (event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === REQUEST_SHAPE_KEY) {

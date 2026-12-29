@@ -46,3 +46,13 @@ test("a reloaded subscription continues the same elapsed clock through text and 
 	assert.equal(subscriptionWaitStart(state, "running"), undefined);
 	assert.equal(applyEvent(state, {type:"agent_settled",aborted:false}).runStartedAt, undefined);
 });
+
+test("visible text does not hide subsequent tool preparation, and empty blocks never count as a visible answer", () => {
+	const state = transcript([], { assistant: { ...request, content: [{type:"text", text:"先检查文件"}] }, tools: {} });
+	for (const stage of ["nativeTool", "directTool"] as const) {
+		state.subscription = { id:"req", stage, attempt:1, elapsedMs:2000, items:1, lastItemMs:100, retries:0 };
+		assert.equal(subscriptionWaitStart(state, "running"), start);
+		assert.match(subscriptionWait(start, start + 3000, stage)!.label, /正在准备工具参数/);
+	}
+	assert.equal(subscriptionWaitStart(transcript([], {assistant:{...request, content:[{type:"text",text:"  "}]}, tools:{}}), "running"), start);
+});
