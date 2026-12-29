@@ -63,10 +63,18 @@ else if (args[0] === "login") {
 		console.error("usage limit private@example.invalid");
 		process.exit(1);
 	}
+	const stuck = JSON.stringify(last).includes("SUB_STUCK");
+	if (stuck) {
+		console.log(JSON.stringify({ type: "turn.started" }));
+		console.log(JSON.stringify({ type: "item.completed", item: { id: "i1", type: "reasoning", text: "private@example.invalid" } }));
+		writeFileSync(join(root, "stuck-cli"), String(process.pid));
+		await new Promise(resolve => setTimeout(resolve, 1200));
+	}
 	const read = tools.length > 0 && JSON.stringify(last).includes("READ_SEED");
 	writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({
-		text: read ? "" : last.role === "toolResult" && JSON.stringify(last).includes("seed-content") ? "SUB_READ_OK" : "SUB_REPLY_OK",
+		text: stuck ? "SUB_STUCK_DELIVERED" : read ? "" : last.role === "toolResult" && JSON.stringify(last).includes("seed-content") ? "SUB_READ_OK" : "SUB_REPLY_OK",
 		calls: read ? [{ name: "read", arguments: JSON.stringify({ path: "seed.txt" }) }] : [],
 	}));
 	console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 40, cached_input_tokens: 10, output_tokens: 5 } }));
+	if (stuck) await new Promise(resolve => setTimeout(resolve, 75000));
 } else process.exit(2);

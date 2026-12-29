@@ -552,6 +552,29 @@ async function verifyClient() {
 		const calls = async () => (await readFile(join(root, "exec-count"), "utf8")).length;
 		const count = await calls();
 		const waitLabel = page.locator(".cc-dock-state-label");
+		await submit("SUB_STUCK");
+		await waitLabel.filter({ hasText: "订阅已返回进展" }).waitFor({ timeout: 8000 });
+		const stuckPid = Number(await readFile(join(root, "stuck-cli"), "utf8"));
+		await page.getByText("SUB_STUCK_DELIVERED", { exact: true }).waitFor({ timeout: 5000 });
+		await idle();
+		const delivered = (await snapshot()).messages.at(-1);
+		assert.equal(delivered.stopReason, "stop");
+		assert.equal(delivered.usage.totalTokens, 45);
+		assert.match(delivered.responseId, /^sub:/);
+		assert.throws(() => process.kill(stuckPid, 0), { code: "ESRCH" });
+		const trace = async () => (await readFile(join(root, "desktop", "logs", "pi-desktop.log"), "utf8"))
+			.split("\n").filter(line => line.includes(delivered.responseId)).join("\n");
+		await until(async () => (await trace()).includes("subscription.rendered"), "first reply render receipt");
+		const rows = await trace();
+		for (const stage of ["spawn","started","item","file","completed","parsed","cleanup","exit","close","metered","deliver"])
+			assert.ok(rows.includes('stage="' + stage + '"'), stage + " missing in " + rows);
+		assert.match(rows, /subscription.received/);
+		assert.doesNotMatch(rows, /SUB_STUCK|private@example|reasoning/);
+		await page.reload();
+		await page.getByText("SUB_STUCK_DELIVERED", { exact: true }).waitFor();
+		assert.equal((await trace()).match(/subscription.rendered/g)?.length, 1);
+		assert.equal(await calls(), count + 1);
+		checks.push("completed file delivered once despite stalled CLI, render receipt, usage and cleanup verified after reload");
 		await submit("SUB_WAIT");
 		await until(async () => !!(await stat(join(root, "wait-cli")).catch(() => undefined)), "subscription CLI started");
 		const pid = Number(await readFile(join(root, "wait-cli"), "utf8"));
@@ -573,13 +596,13 @@ async function verifyClient() {
 		assert.doesNotMatch(await page.locator("body").innerText(), /private@example|请检查 Codex 登录/);
 		if (workspaceScreenshots) await page.screenshot({ path: join(workspaceScreenshots, "subscription-error.png"), scale: "css" });
 		await submit("retry subscription manually");
-		await until(async () => await calls() === count + 3, "manual retry started exactly once");
+		await until(async () => await calls() === count + 4, "manual retry started exactly once");
 		await idle();
 		const recovered = (await snapshot()).messages.at(-1);
 		assert.equal(recovered.stopReason, "stop");
 		assert.equal(recovered.provider, "desktop-chatgpt");
 		assert.match(JSON.stringify(recovered.content), /SUB_REPLY_OK/);
-		assert.equal(await calls(), count + 3);
+		assert.equal(await calls(), count + 4);
 		checks.push("long subscription wait survives reload, stop reaps the CLI, network errors stay private and manual retry succeeds once");
 		await button("设置").click();
 		await button("872K").waitFor();
