@@ -70,6 +70,9 @@ export function postLoopbackNdjson(
 					let buffer = "";
 					let finalResult: { ok: boolean; data?: unknown; error?: string } | undefined;
 					let progressCount = 0;
+					// Model streams can produce a frame per token. Match the plan response
+					// limit in UTF-16 code units instead of dropping text after 10k tokens.
+					let remainingText = 8 * 1024 * 1024;
 					const processLine = (rawLine: string) => {
 						const line = rawLine.trim();
 						if (!line) return;
@@ -82,7 +85,13 @@ export function postLoopbackNdjson(
 						if (!parsed || typeof parsed !== "object") throw new Error("Invalid desktop tool stream payload");
 						const record = parsed as Record<string, unknown>;
 						if (record.type === "progress") {
-							if (Buffer.byteLength(line, "utf8") <= MAX_PROGRESS_LINE_BYTES && progressCount < MAX_PROGRESS_LINES) {
+							if (Buffer.byteLength(line, "utf8") > MAX_PROGRESS_LINE_BYTES) return;
+							if (path === "/plan-response") {
+								if (typeof record.progress !== "string" || !record.progress || record.progress.length > remainingText)
+									throw new Error("Invalid plan preview");
+								remainingText -= record.progress.length;
+								onProgress?.(record.progress);
+							} else if (progressCount < MAX_PROGRESS_LINES) {
 								progressCount++;
 								onProgress?.(record.progress);
 							}

@@ -14,13 +14,33 @@ type Reply = { text: string; calls: { name: string; arguments: string }[] };
 type Failure = ReturnType<typeof subscriptionFailureKind>;
 type Timer = ReturnType<typeof setTimeout>;
 
-async function readReply(path: string): Promise<Reply | undefined> {
+// Several completed turns can be draining alongside an active request.
+// Keep one process listener and remove each private guard independently.
+const guards = new Set<() => void>();
+function exitControllers() {
+	for (const guard of guards) guard();
+}
+export function onCodexHostExit(guard: () => void) {
+	if (!guards.size) process.once("exit", exitControllers);
+	guards.add(guard);
+	return () => {
+		guards.delete(guard);
+		if (!guards.size) process.removeListener("exit", exitControllers);
+	};
+}
+
+export function parseCodexReply(text: string): Reply | undefined {
 	try {
-		const value = JSON.parse(await readFile(path, "utf8"));
+		const value = JSON.parse(text);
 		if (typeof value?.text === "string" && Object.keys(value).length === 2 && Array.isArray(value.calls) && (value.text.trim() || value.calls.length) &&
 			value.calls.every((call: Reply["calls"][number]) => typeof call?.name === "string" && !!call.name &&
 				typeof call.arguments === "string" && Object.keys(call).length === 2)) return value;
-	} catch { /* Absent or still being written. */ }
+	} catch { /* Incomplete JSON is never a final reply. */ }
+}
+
+async function readReply(path: string): Promise<Reply | undefined> {
+	try { return parseCodexReply(await readFile(path, "utf8")); }
+	catch { /* Absent or still being written. */ }
 }
 
 // One exec invocation owns one turn. Never infer success from item text, a
@@ -28,12 +48,12 @@ async function readReply(path: string): Promise<Reply | undefined> {
 // older versions which do not send turn.completed.
 export async function collectCodexTurn(proc: ChildProcessWithoutNullStreams, output: string, env: NodeJS.ProcessEnv,
 	signal: AbortSignal, subscription: boolean, record?: (usage: MeterUsage) => Promise<void>,
-	report?: (stage: SubscriptionStage) => void) {
+	report?: (stage: SubscriptionStage) => void, deferCleanup?: (drained: Promise<void>) => void) {
 	const trace = (stage: SubscriptionStage) => { try { report?.(stage); } catch { /* Diagnostic only. */ } };
-	let input = 0, cached = 0, generated = 0;
+	let input = 0, cached = 0, cacheWrite = 0, generated = 0, hasReceipt = false;
 	let tail = "", lastError: Failure | undefined, failed: Failure | undefined;
 	let completed = false, started = false, exited = false, closed = false, settled = false;
-	let reading = false, dirty = false, fileSeen = false;
+	let reading = false, dirty = false, fileSeen = false, reaping = false;
 	let idle: Timer, finalize: Timer | undefined, drain: Timer | undefined, confirm: Timer | undefined;
 	let watcher: FSWatcher | undefined;
 	let poll: ReturnType<typeof setInterval> | undefined;
@@ -54,6 +74,40 @@ export async function collectCodexTurn(proc: ChildProcessWithoutNullStreams, out
 		proc.stdout.destroy();
 		proc.stderr.destroy();
 	};
+	// A validated answer is independent of the CLI flushing telemetry and
+	// closing stdio. Drain its pipes and retain the host-exit guard until
+	// close, even if the next request is already executing.
+	function reapAfterReply() {
+		reaping = true;
+		proc.stdout.resume();
+		const drained = new Promise<void>(done => {
+			let terminating = false;
+			let deadline: Timer;
+			const cleanup = () => {
+				clearTimeout(deadline);
+				proc.removeListener("close", cleanup);
+				removeGuard();
+				if (!terminating) trace("graceful");
+				done();
+			};
+			proc.once("close", cleanup);
+			deadline = setTimeout(() => {
+				terminating = true;
+				trace("terminate");
+				// On POSIX only address the isolated group. Its leader can
+				// already be gone while descendants still hold the pipes.
+				if (proc.pid && process.platform !== "win32") {
+					try { process.kill(-proc.pid, "SIGTERM"); } catch { /* Already gone. */ }
+				}
+				deadline = setTimeout(() => {
+					trace("kill");
+					release();
+					deadline = setTimeout(cleanup, 1000);
+				}, 500);
+			}, 2000);
+		});
+		deferCleanup?.(drained);
+	}
 	function finish(outcome: {reply: Reply} | {error: unknown}) {
 		if (settled) return;
 		settled = true;
@@ -66,7 +120,8 @@ export async function collectCodexTurn(proc: ChildProcessWithoutNullStreams, out
 		lines.close();
 		if (!closed) {
 			trace("cleanup");
-			release();
+			if ("reply" in outcome) reapAfterReply();
+			else release();
 		}
 		if ("reply" in outcome) return resolve(outcome.reply);
 		if (closed || !proc.pid) return reject(outcome.error);
@@ -114,7 +169,9 @@ export async function collectCodexTurn(proc: ChildProcessWithoutNullStreams, out
 			confirm ??= setTimeout(() => { confirm = undefined; void inspect(true); }, 150);
 			return;
 		}
-		if (!closed && exited) return; // drain final JSONL records before trusting the exit
+		// A successful leader can leave stdout with descendants. A failed
+		// leader still needs its terminal error to take precedence.
+		if (!closed && exited && proc.exitCode !== 0) return;
 		trace("parsed");
 		finish({reply});
 	}
@@ -153,7 +210,7 @@ export async function collectCodexTurn(proc: ChildProcessWithoutNullStreams, out
 		}
 		void inspect();
 	});
-	proc.stderr.on("data", bytes => { tail = (tail + bytes.toString()).slice(-8000); });
+	proc.stderr.on("data", bytes => { if (!settled) tail = (tail + bytes.toString()).slice(-8000); });
 	proc.stdin.on("error", () => {});
 	// Remember bounded fingerprints, never item bodies. Replayed events may
 	// alternate IDs or arrive after a completed item on reconnect.
@@ -181,11 +238,19 @@ export async function collectCodexTurn(proc: ChildProcessWithoutNullStreams, out
 		if (completed && subscription) return;
 		if (event.type === "turn.completed") {
 			completed = true;
-			const count = (n: unknown) => typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? n : 0;
-			const tokens = count(event.usage?.input_tokens);
-			input += tokens;
-			cached += Math.min(tokens, count(event.usage?.cached_input_tokens));
-			generated += count(event.usage?.output_tokens);
+			const usage = event.usage;
+			const tokens = usage?.input_tokens, output = usage?.output_tokens;
+			const reads = usage?.cached_input_tokens ?? 0, writes = usage?.cache_write_input_tokens ?? 0;
+			// Both cache buckets are included in the reported input. A malformed
+			// split does not establish a billable receipt, even on CLI success.
+			if ([tokens, output, reads, writes].every(n => Number.isSafeInteger(n) && n >= 0) &&
+				reads + writes <= tokens && Number.isSafeInteger(tokens + output)) {
+				hasReceipt = true;
+				input += tokens;
+				cached += reads;
+				cacheWrite += writes;
+				generated += output;
+			}
 			if (subscription) {
 				clearTimeout(idle);
 				trace("completed");
@@ -217,17 +282,17 @@ export async function collectCodexTurn(proc: ChildProcessWithoutNullStreams, out
 			renew();
 		}
 	});
-	process.once("exit", kill);
+	const removeGuard = onCodexHostExit(kill);
 	signal.addEventListener("abort", cancel, { once: true });
 	if (signal.aborted) cancel();
 	try {
 		const reply = await promise;
-		return { reply, input, cached, generated };
+		return { reply, input, cached, cacheWrite, generated };
 	} finally {
-		process.removeListener("exit", kill);
+		if (!reaping) removeGuard();
 		signal.removeEventListener("abort", cancel);
-		if (record && (input || generated)) {
-			await record({ input: input - cached, cacheRead: cached, output: generated, cacheWrite: 0, cost: 0 });
+		if (record && hasReceipt) {
+			await record({ input: input - cached - cacheWrite, cacheRead: cached, output: generated, cacheWrite, cost: 0 });
 			trace("metered");
 		}
 		signal.throwIfAborted();

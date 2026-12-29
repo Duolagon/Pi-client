@@ -514,22 +514,24 @@ export function SettingsDialog({
 		setApi(preset.api);
 		clearResult();
 	};
-	const saveSubscription = async (chatgptModel: string | null, chatgptWindow?: number | null) => {
+	const saveSubscription = async (chatgptModel: string | null, chatgptWindow?: number | null, chatgptTransport?: import("../chatgpt-types.ts").SubscriptionTransport) => {
 		if (pending || busy) return;
+		const pendingGrant = chatgptTransport === "direct" && !(settings.chatgpt?.enabled && settings.chatgpt.transport === "direct");
 		if (!chatgptModel && !await confirm({
-			title: "断开 ChatGPT 订阅？",
-			message: "本机 Codex 将保持登录。订阅模型会从列表移除，请在发送下一条消息前确认所选模型。",
-			confirmLabel: "断开订阅",
+			title: pendingGrant ? "撤销未应用的授权？" : "断开 ChatGPT 订阅？",
+			message: chatgptTransport === "direct" ? "将移除 Pi 在本机保存的授权并请求撤销，Codex 登录不受影响。" : "本机 Codex 将保持登录。订阅模型会从列表移除，请在发送下一条消息前确认所选模型。",
+			confirmLabel: pendingGrant ? "撤销授权" : "断开订阅",
 		})) return;
 		clearResult();
 		setSaving(true);
 		try {
-			const next = await window.pi.saveSettings({ permission: settings.permission, theme: settings.theme, chatgptModel, chatgptWindow });
+			const next = await window.pi.saveSettings({ permission: settings.permission, theme: settings.theme, chatgptModel, chatgptWindow, chatgptTransport });
 			apply(next);
 			if (next.engineError) {
 				setError(next.engineError);
 				return;
 			}
+			if (next.subscriptionNotice) { setError(next.subscriptionNotice); return; }
 			if (chatgptModel) onSaved?.();
 			close();
 		} catch (error) {
@@ -950,6 +952,7 @@ export function SettingsDialog({
 				</div>
 				{showChatGPT ? <ChatGPTConnection
 					connected={!!settings.chatgpt?.enabled}
+					active={settings.chatgpt?.transport ?? "codex"}
 					savedModels={settings.chatgpt?.models}
 					actions={footerActions}
 					current={settings.defaultModel?.provider === CHATGPT_PROVIDER ? settings.defaultModel.id : undefined}
@@ -1851,7 +1854,7 @@ export function SettingsDialog({
 						</div>
 					)}
 					<p className="subtle-note live-settings-security">
-						{showChatGPT ? "窗口只对 Pi 生效，不更改 Codex 设置。"
+						{showChatGPT ? "订阅请求失败时不会切换到计费 API。"
 							: activeSection === "multi"
 							? "仅保存不会切换方案。保存并应用会让后续任务使用新方案。"
 							: activeSection === "connection"

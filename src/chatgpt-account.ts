@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { lstat, mkdtemp, open, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -13,16 +14,83 @@ export function subscriptionEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessE
 	return Object.fromEntries(Object.entries(env).filter(([key]) => allowed.test(key)));
 }
 
-type Window = { usedPercent?: number; windowDurationMins?: number; resetsAt?: number };
-type Limits = { ordinaryUsageAllowed?: boolean; rateLimits?: { primary?: Window; secondary?: Window } };
+type Window = { usedPercent: number; windowDurationMins?: number; resetsAt?: number };
+type Bucket = { limitId: string; limitName?: string; primary?: Window; secondary?: Window };
+type Limits = { ordinaryUsageAllowed?: boolean | null; accountId?: string | null; rateLimits?: unknown; rateLimitsByLimitId?: unknown };
+type Snapshot = { identity?: string; buckets: Map<string, Bucket>; allowed?: boolean };
+// Keep identity, bucket IDs and window roles internal. No raw provider response is stored in application state.
+const snapshots = new WeakMap<SubscriptionStatus, Snapshot>();
 
-function usageWindows(limits: Limits): SubscriptionLimit[] {
-	return [limits.rateLimits?.primary, limits.rateLimits?.secondary].flatMap(w => {
-		if (!w || typeof w.usedPercent !== "number" || !Number.isFinite(w.usedPercent) || w.usedPercent < 0) return [];
-		return [{ remaining: Math.max(0, 100 - w.usedPercent),
-			minutes: Number.isSafeInteger(w.windowDurationMins) && w.windowDurationMins! > 0 ? w.windowDurationMins : undefined,
-			resetsAt: Number.isSafeInteger(w.resetsAt) && w.resetsAt! > 0 && w.resetsAt! < 1e11 ? w.resetsAt! * 1000 : undefined }];
-	});
+function windowValue(raw: unknown): Window | undefined {
+	const w = raw as Partial<Window> | null;
+	if (!w || typeof w.usedPercent !== "number" || !Number.isFinite(w.usedPercent) || w.usedPercent < 0) return;
+	return {
+		usedPercent: Math.min(100, w.usedPercent),
+		...(Number.isSafeInteger(w.windowDurationMins) && w.windowDurationMins! > 0 && w.windowDurationMins! < 1e7
+			? { windowDurationMins: w.windowDurationMins } : {}),
+		...(Number.isSafeInteger(w.resetsAt) && w.resetsAt! > 0 && w.resetsAt! < 1e11 ? { resetsAt: w.resetsAt } : {}),
+	};
+}
+
+function bucketValue(raw: unknown, key?: string): Bucket | undefined {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
+	const data = raw as Partial<Bucket>;
+	const id = data.limitId ?? key ?? "codex";
+	if (typeof id !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,79}$/.test(id) || (key !== undefined && id !== key)) return;
+	const primary = windowValue(data.primary), secondary = windowValue(data.secondary);
+	if (!primary && !secondary) return;
+	const name = typeof data.limitName === "string" && /^[\p{L}\p{N} _.:()+-]{1,80}$/u.test(data.limitName) ? data.limitName.trim() : "";
+	return { limitId: id, ...(name ? { limitName: name } : {}), ...(primary ? { primary } : {}), ...(secondary ? { secondary } : {}) };
+}
+
+/** Only this subset of account/rateLimits/updated is safe to forward from a worker. */
+export function sanitizeRateLimitUpdate(params: unknown) {
+	const rateLimits = bucketValue((params as Limits | undefined)?.rateLimits);
+	if (rateLimits) return { rateLimits };
+}
+
+function mergeBucket(buckets: Map<string, Bucket>, next?: Bucket) {
+	if (!next) return;
+	const prev = buckets.get(next.limitId);
+	if (!prev && buckets.size >= 32 && next.limitId !== "codex") return;
+	// Rolling updates can omit one window or its duration/reset. A change of
+	// duration identifies a different window, so don't carry its old reset over.
+	const row = { ...prev, ...next };
+	for (const key of ["primary", "secondary"] as const) {
+		const before = prev?.[key], after = next[key];
+		if (before && after && (!after.windowDurationMins || after.windowDurationMins === before.windowDurationMins))
+			row[key] = { ...before, ...after };
+	}
+	buckets.set(next.limitId, row);
+}
+
+function usageWindows(buckets: Map<string, Bucket>): SubscriptionLimit[] {
+	const rows: SubscriptionLimit[] = [];
+	const main = buckets.get("codex");
+	const append = (b: Bucket) => {
+		const bucket = b.limitName ?? (b.limitId === "codex" ? undefined : b.limitId);
+		for (const w of [b.primary, b.secondary]) if (w) rows.push({
+			...(bucket ? { bucket } : {}), remaining: 100 - w.usedPercent, minutes: w.windowDurationMins,
+			resetsAt: w.resetsAt ? w.resetsAt * 1000 : undefined,
+		});
+	};
+	if (main) append(main);
+	for (const b of buckets.values()) if (b !== main) append(b);
+	return rows;
+}
+
+function quotaSnapshot(limits: Limits | undefined, account: { email?: string; workspaceName?: string }, updates: Map<string, Bucket>): Snapshot {
+	const buckets = new Map<string, Bucket>();
+	mergeBucket(buckets, bucketValue(limits?.rateLimits));
+	const map = limits?.rateLimitsByLimitId;
+	if (map && typeof map === "object" && !Array.isArray(map)) {
+		for (const [key, raw] of Object.entries(map)) mergeBucket(buckets, bucketValue(raw, key));
+	}
+	for (const update of updates.values()) mergeBucket(buckets, update);
+	const id = typeof limits?.accountId === "string" && limits.accountId ? ["account", limits.accountId] :
+		typeof account.email === "string" && account.email ? ["login", account.email, account.workspaceName] : undefined;
+	return { buckets, identity: id && createHash("sha256").update(JSON.stringify(id)).digest("hex"),
+		allowed: typeof limits?.ordinaryUsageAllowed === "boolean" ? limits.ordinaryUsageAllowed : undefined };
 }
 
 // Codex versions that omit window sizes from model/list keep this information in
@@ -65,28 +133,35 @@ export async function subscriptionAccount(executable: string, environment: NodeJ
 	const env = subscriptionEnvironment(environment);
 	const cwd = await mkdtemp(join(tmpdir(), "pi-chatgpt-"));
 	let rpc: JsonLineProcess | undefined;
+	const updates = new Map<string, Bucket>();
 	const abort = () => { void rpc?.close(); };
 	signal?.addEventListener("abort", abort, { once: true });
 	try {
 		if (login) await promisify(execFile)(executable, ["login"], { cwd, env, timeout: 180000, signal, maxBuffer: 65536 });
 		signal?.throwIfAborted();
 		rpc = new JsonLineProcess({ executable, cwd, env, args: ["app-server", "--listen", "stdio://"],
-			onNotification() {}, onRequest: async () => { throw new Error("仅查询订阅状态"); } });
+			onNotification(method, params) {
+				if (method === "account/rateLimits/updated") mergeBucket(updates, sanitizeRateLimitUpdate(params)?.rateLimits);
+			}, onRequest: async () => { throw new Error("仅查询订阅状态"); } });
 		await rpc.request("initialize", { clientInfo: { name: "pi_desktop", version: "0.2.0" }, capabilities: {} }, 8000);
 		await rpc.notify("initialized", {});
-		const account = await rpc.request<{ account?: { type: string } | null }>("account/read", { refreshToken: false }, 5000);
+		const account = await rpc.request<{ account?: { type: string; email?: string; workspaceName?: string } | null }>("account/read", { refreshToken: false }, 5000);
 		if (account.account?.type !== "chatgpt") return { state: account.account ? "apiKey" : "login", models: [] };
 		const readLimits = () => rpc!.request<Limits>("account/rateLimits/read", {}, 5000).catch(() => undefined);
 		const help = await promisify(execFile)(executable, ["exec", "--help"], { cwd, env, timeout: 5000 });
 		if (!["--ignore-user-config", "--ignore-rules", "--ephemeral", "--output-schema"].every(flag => help.stdout.includes(flag)))
 			return { state: "incompatible", models: [] };
+		updates.clear();
 		const [catalog, limits] = await Promise.all([codexModelList(rpc, "openai"),
 			readLimits()]);
 		const models = await resolveSubscriptionWindows(subscriptionModels(catalog.models), env);
 		const preferred = catalog.models.find(m => m.isDefault && !m.hidden);
-		return { state: models.length ? "ready" : "unavailable", models,
+		const snapshot = quotaSnapshot(limits, account.account, updates);
+		const status: SubscriptionStatus = { state: models.length ? "ready" : "unavailable", models,
 			preferred: models.find(m => m.id === (preferred?.model ?? preferred?.id))?.id ?? models[0]?.id,
-			limits: limits && usageWindows(limits), blocked: limits?.ordinaryUsageAllowed === false };
+			limits: limits || snapshot.buckets.size ? usageWindows(snapshot.buckets) : undefined, blocked: snapshot.allowed === false };
+		snapshots.set(status, snapshot);
+		return status;
 	} catch {
 		return { state: "unavailable", models: [] };
 	} finally {
@@ -98,7 +173,7 @@ export async function subscriptionAccount(executable: string, environment: NodeJ
 
 /** One on-demand account snapshot per desktop, shared by all sessions and workers. */
 export class SubscriptionCache {
-	private current?: { executable: string; expires: number; value: SubscriptionStatus };
+	private current?: { executable: string; expires: number; value: SubscriptionStatus; snapshot?: Snapshot };
 	private pending?: { executable: string; task: Promise<SubscriptionStatus> };
 
 	peek() {
@@ -110,16 +185,37 @@ export class SubscriptionCache {
 		this.pending = undefined;
 	}
 
+	/** Sparse notifications are usage data only. They never grant permission,
+	 * extend the five-minute account TTL or resurrect an invalidated session. */
+	updateRateLimits(params: unknown, expected?: SubscriptionStatus) {
+		const current = this.current;
+		const update = sanitizeRateLimitUpdate(params);
+		if (!current?.snapshot || !update || !this.peek() || current.value.state !== "ready" ||
+			(expected && snapshots.get(expected) !== current.snapshot)) return;
+		mergeBucket(current.snapshot.buckets, update.rateLimits);
+		current.value = { ...current.value, limits: usageWindows(current.snapshot.buckets), checkedAt: Date.now() };
+		snapshots.set(current.value, current.snapshot);
+		return current.value;
+	}
+
 	read(executable: string, load: () => Promise<SubscriptionStatus>, refresh = false) {
 		if (!refresh && this.current?.executable === executable && this.current.expires > Date.now())
 			return Promise.resolve(this.current.value);
 		if (this.pending?.executable === executable) return this.pending.task;
+		const previous = this.current?.executable === executable ? this.current : undefined;
 		this.current = undefined;
 		const task = load().then(result => {
 			const value = { ...result, checkedAt: Date.now() };
+			const snapshot = snapshots.get(result);
+			if (snapshot) {
+				// Null is unknown, never evidence that the same blocked account recovered.
+				if (snapshot.allowed === undefined && snapshot.identity && snapshot.identity === previous?.snapshot?.identity)
+					value.blocked = previous.value.blocked;
+				snapshots.set(value, snapshot);
+			}
 			if (this.pending?.task === task) {
 				const ttl = value.state === "ready" ? 300000 : 15000;
-				this.current = { executable, expires: Date.now() + ttl, value };
+				this.current = { executable, expires: Date.now() + ttl, value, snapshot };
 			}
 			return value;
 		}).finally(() => { if (this.pending?.task === task) this.pending = undefined; });

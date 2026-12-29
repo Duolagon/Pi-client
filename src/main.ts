@@ -1,3 +1,4 @@
+import { SiwcAuth } from "./siwc-auth.ts";
 import { subscriptionId } from "./subscription-trace.ts";
 import { CHATGPT_PROVIDER } from "./chatgpt-types.ts";
 import { parseMultiAgentSettings } from "./multi-agent.ts";
@@ -422,7 +423,8 @@ function installHandlers() {
 			window.focus();
 		});
 	});
-	handle("pi:chatgpt:status", (login, refresh) => service.chatgptStatus(login === true, refresh === true));
+	handle("pi:chatgpt:status", (login, refresh, transport, profile) => service.chatgptStatus(login === true, refresh === true, transport === "direct" || transport === "codex" ? transport : undefined, typeof profile === "string" ? profile : undefined));
+	handle("pi:chatgpt:cancel", async () => service.cancelChatgptLogin());
 	handle("pi:multi:catalog", mode => service.multiCatalog(mode === "auto" || mode === "refresh" ? mode : undefined));
 	handle("pi:multi:verify", key => service.verifyMultiResource(String(key)));
 	handle("pi:multi:profile", (action) => service.updateMultiProfile(action as import("./multi-profiles.ts").ProfileAction));
@@ -804,6 +806,13 @@ void app.whenReady().then(async () => {
 		content: (tracingEnvironment.LANGFUSE_CAPTURE_CONTENT ?? localTracing?.LANGFUSE_CAPTURE_CONTENT) === "1" });
 	service = new DesktopService({
 		dataDir,
+		planAuth: new SiwcAuth({
+			dataDir,
+			fetch: (url, init) => service.planNetwork(url, init),
+			openExternal: url => shell.openExternal(url),
+			encrypt: value => Buffer.from(encryptLocal(value), "base64"),
+			decrypt: value => decryptLocal(value.toString("base64")),
+		}),
 		onAuxiliaryCosts: event => {
 			if (window && !window.webContents.isDestroyed()) window.webContents.send("pi:auxiliary-costs", event);
 		},

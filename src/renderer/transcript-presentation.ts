@@ -1,3 +1,4 @@
+import { subscriptionReceipts } from "../model-budget.ts";
 import { executionNotice } from "./execution-notice.ts";
 import { goalEnvelope, isGoalAchieved } from "../goal-mode.ts";
 import { isDesktopWorkspaceContext, visiblePromptText } from "../file-references.ts";
@@ -230,7 +231,8 @@ export function summarizeTurn<T extends TurnMessage>(
 			"模型未能生成完整回复。请检查本轮已执行的操作，再决定是否重试。",
 		) : undefined,
 	};
-	const add = ({ usage }: Pick<TurnMessage, "usage">) => {
+	const add = (message: Pick<TurnMessage, "usage">) => {
+		const { usage } = message;
 		if (!usage) return;
 		const cost = usage.cost?.total ?? 0;
 		if (!(usage.input || usage.output || usage.cacheRead || usage.cacheWrite || cost)) return;
@@ -238,7 +240,7 @@ export function summarizeTurn<T extends TurnMessage>(
 		result.output += usage.output;
 		result.cached += usage.cacheRead + usage.cacheWrite;
 		result.cost += cost;
-		result.calls++;
+		result.calls += subscriptionReceipts(message)?.length ?? 1;
 	};
 	for (const message of messages) {
 		hiddenAttempts?.(message)?.forEach(add);

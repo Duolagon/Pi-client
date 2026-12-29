@@ -1,3 +1,4 @@
+import type { PlanHandler } from "./siwc-gateway.ts";
 import { parsePermit, type Permit } from "./request-authorization.ts";
 import { controllerMaxChars } from "./multi-controller-input.ts";
 import { randomBytes, timingSafeEqual } from "node:crypto";
@@ -50,6 +51,7 @@ export class ToolHostServer {
 	private baseUrl?: string;
 	private closed = false;
 	private owners = new Map<string, string>();
+	private plans = new Map<string, PlanHandler>();
 	private permits = new Map<string, Permit>();
 	private inflight = new Map<string, Set<AbortController>>();
 	private options: ToolHostServerOptions;
@@ -92,7 +94,14 @@ export class ToolHostServer {
 		return () => this.revoke(token);
 	}
 
+	/** Bind inference only to the worker already holding this active budget permit. */
+	bindPlan(env: NodeJS.ProcessEnv, handler: PlanHandler) {
+		const token = env.PI_DESKTOP_PERMIT_TOKEN;
+		if (token && env.PI_DESKTOP_PERMIT_URL === this.baseUrl && this.permits.has(token)) this.plans.set(token, handler);
+	}
+
 	revoke(token: string): void {
+		this.plans.delete(token);
 		this.owners.delete(token);
 		this.permits.delete(token);
 		for (const controller of this.inflight.get(token) ?? []) controller.abort(new Error("Session bridge revoked"));
@@ -120,7 +129,7 @@ export class ToolHostServer {
 		if (this.closed) return reply(503, { ok: false, error: "Tool host is closed" });
 		if (request.headers.origin !== undefined || request.headers.host !== new URL(this.baseUrl!).host)
 			return reply(403, { ok: false, error: "Browser requests are not allowed" });
-		if (request.method !== "POST" || (request.url !== "/invoke" && request.url !== "/hook" && request.url !== "/plan-exit" && request.url !== "/multi-controller" && request.url !== "/permit" && request.url !== "/queue-boundary"))
+		if (request.method !== "POST" || (request.url !== "/plan-response" && request.url !== "/invoke" && request.url !== "/hook" && request.url !== "/plan-exit" && request.url !== "/multi-controller" && request.url !== "/permit" && request.url !== "/queue-boundary"))
 			return reply(404, { ok: false, error: "Not found" });
 		if (request.headers["content-type"]?.split(";")[0].trim() !== "application/json")
 			return reply(415, { ok: false, error: "Expected application/json" });
@@ -129,7 +138,8 @@ export class ToolHostServer {
 		const conversationId = known && this.owners.get(known);
 		if (!known || !conversationId) return reply(401, { ok: false, error: "Unauthorized tool session" });
 		const permit = this.permits.get(known);
-		if ((request.url === "/permit") !== !!permit) return reply(403, { ok: false, error: "Invalid session scope" });
+		const plan = request.url === "/plan-response" && this.plans.get(known);
+		if ((request.url === "/plan-response" && !plan) || (request.url === "/permit" || !!plan) !== !!permit) return reply(403, { ok: false, error: "Invalid session scope" });
 		const calls = this.inflight.get(known) ?? new Set<AbortController>();
 		if (calls.size >= MAX_CONCURRENT_TOOL_CALLS_PER_TOKEN) {
 			return reply(429, { ok: false, error: "Too many concurrent tool calls" });
@@ -148,7 +158,7 @@ export class ToolHostServer {
 		try {
 			const chunks: Buffer[] = [];
 			// A controller code point can occupy four UTF-8 bytes on the loopback wire.
-			const maxBytes = permit ? 4096 : request.url === "/multi-controller" ? 4 * controllerMaxChars : 3 * 1024 * 1024;
+			const maxBytes = plan ? 24 * 1024 * 1024 : permit ? 4096 : request.url === "/multi-controller" ? 4 * controllerMaxChars : 3 * 1024 * 1024;
 			let bytes = 0;
 			for await (const chunk of request) {
 				bytes += chunk.length;
@@ -161,6 +171,18 @@ export class ToolHostServer {
 			}
 			if (controller.signal.aborted || this.owners.get(known) !== conversationId) return;
 			const parsedBody: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+			if (plan && permit) {
+				if (!acceptsNdjson(request.headers.accept)) return reply(400, { ok: false });
+				streamed = true;
+				response.writeHead(200, NDJSON_HEADERS);
+				const data = await plan(parsedBody, permit, controller.signal, text => {
+					if (controller.signal.aborted) return;
+					for (let i = 0; i < text.length; i += 2048)
+						response.write(JSON.stringify({ type: "progress", progress: text.slice(i, i + 2048) }) + "\n");
+				});
+				if (!controller.signal.aborted) response.end(JSON.stringify({ type: "result", ok: true, data }) + "\n");
+				return;
+			}
 			if (permit) {
 				const check = parsePermit(parsedBody);
 				if (!check) return reply(400, { ok: false, error: "Invalid spending check" });
@@ -269,7 +291,7 @@ export class ToolHostServer {
 			reply(200, { ok: true, data });
 		} catch (error) {
 			if (!controller.signal.aborted) {
-				const message = error instanceof Error ? error.message : "Tool request failed";
+				const message = plan ? "订阅传输失败" : error instanceof Error ? error.message : "Tool request failed";
 				if (streamed && !response.destroyed && !response.writableEnded) {
 					response.end(`${JSON.stringify({ type: "result", ok: false, error: message })}\n`);
 				} else {

@@ -153,7 +153,13 @@ test("an inherited output pipe cannot hold a completed, billable reply open", { 
 	assert.equal((await result).reply.text, "ok");
 	assert.ok(Date.now() - start < 4500);
 	assert.equal(receipts.length, 1);
-	await delay(100);
+	// Delivery must not wait for the inherited output pipe. Give cleanup
+	// its separate natural-exit and escalation intervals.
+	assert.doesNotThrow(() => process.kill(helper, 0));
+	for (let i = 0; i < 450; i++) {
+		try { process.kill(helper, 0); } catch { break; }
+		await delay(10);
+	}
 	assert.throws(() => process.kill(helper, 0), { code: "ESRCH" });
 });
 

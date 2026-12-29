@@ -7,6 +7,9 @@ import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { BRANCH_USAGE, SUMMARY_USAGE, hasDirectToolUsage } from "./model-usage.ts";
+import { addPriceGroup, subscriptionReceipts, unconfirmedSubscriptionUsage, type MeterUsage } from "./model-budget.ts";
+import { catalogRates } from "./subscription-catalog.ts";
+import { CHATGPT_PROVIDER } from "./chatgpt-types.ts";
 import type { UsageBucket, UsageStatsReport } from "./shared.ts";
 
 /** One usage sample, keyed for de-duplication across forked copies. */
@@ -18,8 +21,11 @@ export interface UsageRecord {
 	output: number;
 	cacheRead: number;
 	cacheWrite: number;
+	cacheWrite12h?: number;
 	cost: number;
 	samples?: number;
+	receipts?: MeterUsage[];
+	unconfirmed?: true;
 }
 
 interface CachedFile {
@@ -48,7 +54,7 @@ function text(value: unknown, max = 200): string | undefined {
 
 /** Extracts the usage record of one session entry line, or undefined when it has none. */
 export function usageRecordFromLine(line: string): UsageRecord | undefined {
-	if (!line.includes('"usage"')) return undefined;
+	if (!line.includes('"usage"') && !line.includes('"stopReason"') && !line.includes('"subscriptionUsageUnconfirmed"')) return undefined;
 	let entry: unknown;
 	try {
 		entry = JSON.parse(line);
@@ -72,11 +78,16 @@ export function usageRecordFromLine(line: string): UsageRecord | undefined {
 		model?: unknown;
 		timestamp?: unknown;
 		responseId?: unknown;
+		stopReason?: unknown;
+		subscriptionUsageUnconfirmed?: unknown;
+		subscriptionReceipts?: unknown;
 		usage?: unknown;
 	};
 	const direct = hasDirectToolUsage(message);
-	if ((!standalone && !direct && message.role !== "assistant") || !message.usage || typeof message.usage !== "object") return undefined;
-	const usage = message.usage as { input?: unknown; output?: unknown; cacheRead?: unknown; cacheWrite?: unknown; cost?: unknown };
+	if (!standalone && !direct && message.role !== "assistant") return undefined;
+	const unconfirmed = !standalone && unconfirmedSubscriptionUsage(message);
+	if (!unconfirmed && (!message.usage || typeof message.usage !== "object")) return undefined;
+	const usage = (message.usage ?? {}) as { input?: unknown; output?: unknown; cacheRead?: unknown; cacheWrite?: unknown; cost?: unknown };
 	const cost = usage.cost && typeof usage.cost === "object" ? count((usage.cost as { total?: unknown }).total) : 0;
 	const at =
 		typeof message.timestamp === "number" && Number.isFinite(message.timestamp)
@@ -89,7 +100,8 @@ export function usageRecordFromLine(line: string): UsageRecord | undefined {
 	const output = count(usage.output);
 	const cacheRead = count(usage.cacheRead);
 	const cacheWrite = count(usage.cacheWrite);
-	if (!input && !output && !cacheRead && !cacheWrite && !cost) return undefined;
+	const empty = !input && !output && !cacheRead && !cacheWrite && !cost;
+	if (empty && !unconfirmed) return undefined;
 	if (direct) {
 		const key = `codemode|${text(record.id, 100) ?? ""}|${at}`;
 		return { key, day: localDay(at), model: "Pi/Codemode", input, output, cacheRead, cacheWrite, cost, samples: 0 };
@@ -104,7 +116,22 @@ export function usageRecordFromLine(line: string): UsageRecord | undefined {
 	const model = text(message.model) ?? "unknown";
 	// Forked child sessions copy the parent's entries verbatim (same id and timestamp).
 	const key = `${text(record.id, 100) ?? ""}|${at}|${text(message.responseId, 200) ?? ""}`;
-	return { key, day: localDay(at), model: `${provider}/${model}`, input, output, cacheRead, cacheWrite, cost };
+	const sample: UsageRecord = { key, day: localDay(at), model: `${provider}/${model}`, input, output, cacheRead, cacheWrite, cost };
+	const receipts = subscriptionReceipts(message);
+	if (receipts) sample.receipts = receipts;
+	if (unconfirmed) sample.unconfirmed = true;
+	if (empty) sample.samples = 0;
+	return sample;
+}
+
+/** Deduplicate the whole reply first. Only the first constituent request counts as a message. */
+export function splitRequests(record: UsageRecord): UsageRecord[] {
+	if (!record.receipts) return [record];
+	return record.receipts.map((r, index) => ({
+		key: record.key, day: record.day, model: r.actualModel ? CHATGPT_PROVIDER + "/" + r.actualModel : record.model,
+		input: r.input, output: r.output, cacheRead: r.cacheRead, cacheWrite: r.cacheWrite, cacheWrite12h: r.cacheWrite12h, cost: r.cost,
+		samples: index ? 0 : record.samples, unconfirmed: index ? undefined : record.unconfirmed,
+	}));
 }
 
 async function readRecords(path: string): Promise<UsageRecord[]> {
@@ -128,6 +155,7 @@ function emptyBucket(): Omit<UsageBucket, "key"> {
 }
 
 function add(target: Omit<UsageBucket, "key">, record: UsageRecord): void {
+	if (record.unconfirmed) target.unconfirmed = true;
 	target.input += record.input;
 	target.output += record.output;
 	target.cacheRead += record.cacheRead;
@@ -188,14 +216,21 @@ export class UsageStatsCollector {
 			for (const record of records) {
 				if (record.day < earliest || record.day > today || seen.has(record.key)) continue;
 				seen.add(record.key);
-				options.onCalendarRecord?.(record);
+				for (const request of splitRequests(record)) {
+					options.onCalendarRecord?.(request);
+					if (request.day < since) continue;
+					const model = byModel.get(request.model) ?? emptyBucket();
+					byModel.set(request.model, model);
+					add(model, request);
+					if (request.model.startsWith(CHATGPT_PROVIDER + "/")) {
+						const id = request.model.slice(CHATGPT_PROVIDER.length + 1);
+						addPriceGroup(model.priceGroups ??= [], id, request, catalogRates(id));
+					}
+				}
 				if (record.day < since) continue;
 				const day = byDay.get(record.day) ?? emptyBucket();
 				byDay.set(record.day, day);
 				add(day, record);
-				const model = byModel.get(record.model) ?? emptyBucket();
-				byModel.set(record.model, model);
-				add(model, record);
 				add(totals, record);
 			}
 		}

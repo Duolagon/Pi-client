@@ -1,7 +1,8 @@
+import { runPlanRequest } from "./siwc-worker.ts";
 import { SUBSCRIPTION_TRACE } from "./subscription-trace.ts";
 import { secretEnv } from "./env-secrets.ts";
-import { CHATGPT_PROVIDER, subscriptionSettings } from "./chatgpt-types.ts";
-import { runCodexController } from "./multi-codex-controller.ts";
+import { CHATGPT_PROVIDER, SUBSCRIPTION_LIMITS, subscriptionSettings } from "./chatgpt-types.ts";
+import { SubscriptionSession } from "./subscription-session.ts";
 import { nativeControllerProvider, subscriptionProvider } from "./multi-controller-provider.ts";
 import { CODEX_CONTROLLER } from "./multi-agent.ts";
 import { memoryLimit, projectMemoryContext, projectMemoryHeading, projectReferenceContext, userMemoryContext } from "./project-memory.ts";
@@ -880,21 +881,33 @@ export default function permissions(pi: ExtensionAPI) {
 		const registered = [...subscription.models, ...(subscription.retired ?? []).map(id => ({ id, efforts: [] }))];
 		let ui: ExtensionContext["ui"] | undefined;
 		pi.on("session_start", (_event, ctx) => { ui = ctx.ui; });
-		pi.registerProvider(CHATGPT_PROVIDER, subscriptionProvider(registered, async (_path, body, signal, report) => {
-			if (!subscription.enabled || !native.executable)
+		const direct = subscription.transport === "direct";
+		const session = new SubscriptionSession(update => ui?.setStatus(SUBSCRIPTION_LIMITS, JSON.stringify(update)));
+		pi.on("session_shutdown", () => session.close());
+		pi.registerProvider(CHATGPT_PROVIDER, subscriptionProvider(registered, async (_path, body, signal, report, hooks) => {
+			if (!subscription.enabled || (!direct && !native.executable))
 				throw new Error("ChatGPT 订阅未连接，请在设置中重新连接或手动选择其他模型。");
 			const model = subscription.models.find(m => m.id === body.model);
-			if (!model || typeof body.transcript !== "string") throw new Error("请重新选择订阅模型。");
+			if (!hooks || !model) throw new Error("请重新选择订阅模型。");
+			if (direct) return runPlanRequest(body, hooks, signal, report);
+			if (typeof body.transcript !== "string") throw new Error("请重新选择订阅模型。");
 			const effort = typeof body.effort === "string" && model.efforts.includes(body.effort) ? body.effort : undefined;
 			const ref = { provider: CHATGPT_PROVIDER, id: model.id };
+			let recorded = false;
 			try {
-				return await runCodexController(native.executable, model.id, effort, body.transcript, process.env,
-					signal ?? new AbortController().signal, true, usage => subscriptionPermit({ ...ref, usage }), model.windowOverride, report);
+				return await session.run({
+					executable: native.executable, model: model.id, effort, transcript: body.transcript, env: process.env,
+					signal: signal ?? new AbortController().signal, windowOverride: model.windowOverride, report, hooks,
+					record: async usage => { recorded = true; hooks.usage(usage); await subscriptionPermit({ ...ref, usage }); },
+				});
 			} catch (error) {
 				if (!signal?.aborted) await subscriptionPermit(ref).catch(() => {});
 				throw error;
+			} finally {
+				if (!recorded && hooks.unconfirmed) await subscriptionPermit({ ...ref,
+					usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, unconfirmed: true } });
 			}
-		}, sample => ui?.setStatus(SUBSCRIPTION_TRACE, JSON.stringify(sample))));
+		}, sample => ui?.setStatus(SUBSCRIPTION_TRACE, JSON.stringify(sample)), direct));
 	}
 	registerOutputStyle(pi, process.env.PI_DESKTOP_OUTPUT_STYLE_FILE);
 	const memoryRoot = process.env.PI_DESKTOP_MEMORY_ROOT;

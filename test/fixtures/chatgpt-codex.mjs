@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { createInterface } from "node:readline";
-import { readFileSync, writeFileSync, appendFileSync } from "node:fs";
+import { readFileSync, writeFileSync, appendFileSync, existsSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 import { dirname, join } from "node:path";
 import assert from "node:assert/strict";
 
@@ -16,9 +17,89 @@ else if (args[0] === "login") {
 } else if (args.includes("--help")) {
 	console.log("--ignore-user-config --ignore-rules --ephemeral --output-schema --listen stdio://");
 } else if (args[0] === "app-server") {
+	const stream = existsSync(join(root, "subscription-stream"));
+	const threadId = "pi-fixture-thread";
+	let turns = 0;
+	const notify = (method, params) => console.log(JSON.stringify({ method, params: { threadId, ...params } }));
 	for await (const line of createInterface({ input: process.stdin })) {
-		const { id, method } = JSON.parse(line);
+		const { id, method, params } = JSON.parse(line);
 		if (id == null) continue;
+		if (stream && method === "thread/start") {
+			assert.equal(mode, "chatgpt");
+			assert.equal(process.env.OPENAI_API_KEY, undefined);
+			assert.equal(process.env.PI_DESKTOP_CONNECTIONS, undefined);
+			assert.ok(args.includes("--forced-login-method") && args[args.indexOf("--forced-login-method") + 1] === "chatgpt");
+			assert.equal(params.model, "gpt-fixture-2");
+			assert.equal(params.modelProvider, "openai");
+			assert.equal(params.approvalPolicy, "never");
+			assert.equal(params.sandbox, "read-only");
+			assert.equal(params.ephemeral, true);
+			assert.equal(params.isolatedDynamicTools, true);
+			assert.deepEqual(params.dynamicTools, []);
+			assert.deepEqual(params.environments, []);
+			assert.equal(params.config.web_search, "disabled");
+			assert.equal(params.config.model_context_window, 872000);
+			appendFileSync(join(root, "stream-events"), "thread\n");
+			console.log(JSON.stringify({ id, result: {
+				isolatedDynamicTools: true, model: params.model, modelProvider: "openai", approvalPolicy: "never",
+				sandbox: { type: "readOnly", networkAccess: false }, thread: { id: threadId, ephemeral: true }, instructionSources: [],
+			} }));
+			continue;
+		}
+		if (stream && method === "turn/start") {
+			assert.equal(params.threadId, threadId);
+			assert.equal(params.input.length, 1);
+			assert.equal(params.input[0].type, "text");
+			assert.ok(params.outputSchema?.properties?.text && params.outputSchema?.properties?.calls);
+			const input = params.input[0].text;
+			const payload = JSON.parse(input);
+			turns++;
+			if (turns === 1) {
+				assert.ok(payload.system && payload.tools?.length);
+				assert.match(JSON.stringify(payload.messages.at(-1)), /SUB_FIRST/);
+			} else {
+				assert.equal(turns, 2);
+				assert.deepEqual(Object.keys(payload), ["messages"]);
+				assert.equal(payload.messages.length, 1);
+				assert.equal(payload.messages[0].role, "user");
+				assert.match(JSON.stringify(payload.messages[0]), /SUB_NEXT/);
+				assert.doesNotMatch(input, /SUB_FIRST|实时片段甲/);
+			}
+			appendFileSync(join(root, "stream-events"), "turn" + turns + "\n");
+			const turnId = "turn-" + turns, itemId = "message-" + turns;
+			const turn = { id: turnId, status: "inProgress", items: [], error: null };
+			const item = { id: itemId, type: "agentMessage", phase: "final_answer", text: "" };
+			console.log(JSON.stringify({ id, result: { turn } }));
+			notify("turn/started", { turn });
+			notify("item/started", { turnId, item });
+			const text = turns === 1 ? "实时片段甲和完整回复乙" : "后续正文丙";
+			const output = JSON.stringify({ text, calls: [] });
+			const delta = chunk => notify("item/agentMessage/delta", { turnId, itemId, delta: chunk });
+			if (turns === 1) {
+				const offset = output.indexOf("和完整回复乙");
+				delta(output.slice(0, offset));
+				// Completion is impossible until the renderer proves that the prefix
+				// has reached the transcript and survived a window reload.
+				const deadline = Date.now() + 30000;
+				while (!existsSync(join(root, "resume-stream"))) {
+					assert.ok(Date.now() < deadline, "the partial answer never reached the UI");
+					await delay(25);
+				}
+				delta(output.slice(offset));
+			} else delta(output);
+			const final = { ...item, text: output };
+			notify("item/completed", { turnId, item: final });
+			const usage = (inputTokens, cachedInputTokens, outputTokens) => ({
+				inputTokens, cachedInputTokens, outputTokens, totalTokens: inputTokens + outputTokens,
+				reasoningOutputTokens: 0, cacheWriteInputTokens: 0,
+			});
+			const last = turns === 1 ? usage(40, 10, 5) : usage(60, 30, 7);
+			notify("thread/tokenUsage/updated", { turnId, tokenUsage: {
+				last, total: turns === 1 ? last : usage(100, 40, 12), modelContextWindow: 828400,
+			} });
+			notify("turn/completed", { turn: { ...turn, status: "completed", items: [final] } });
+			continue;
+		}
 		if (method === "account/rateLimits/read") appendFileSync(join(root, "quota-count"), "x");
 		const result = {
 			initialize: {},

@@ -47,3 +47,16 @@
 @container conversation (max-width: 600px) {
 	.cl-composer .pi-sub-strip { gap: 4px 8px; justify-content: space-between; padding-inline: 2px; }
 }
+
+.pi-plan-note {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 2px 10px;
+	font-size: 12px;
+	color: var(--cl-2);
+	padding-inline: 4px;
+}
+.pi-manage-plan { color: var(--cl-fg); text-decoration: underline; text-underline-offset: 3px; line-height: 24px; }
+.pi-manage-plan:hover { color: var(--cl-1); }
+.pi-manage-plan:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }

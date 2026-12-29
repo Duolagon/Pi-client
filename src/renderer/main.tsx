@@ -2,6 +2,7 @@ import { suggestConversationTitle } from "../conversation-title.ts";
 import { useExitGuard } from "./useExitGuard.ts";
 import { CHATGPT_PROVIDER } from "../chatgpt-types.ts";
 import { SubscriptionStrip, useSubscriptionAccount } from "./SubscriptionUsage.tsx";
+import { subscriptionLabel } from "./subscription-labels.ts";
 import { subscriptionSummary } from "../model-budget.ts";
 import { presentGoals } from "./transcript-presentation.ts";
 import "../prototype/style.css";
@@ -1381,12 +1382,13 @@ function Desktop({ api }: { api: DesktopAPI }) {
 			openPreview();
 		} else if (action === "cost") {
 			const { tokens, cost, reviewCosts } = usage;
-			const sub = subscriptionSummary(snapshot?.modelUsage);
-			if (snapshot?.stats || tokens.total || cost) {
+			const sub = subscriptionSummary(snapshot?.modelUsage, snapshot?.messages);
+			if (sub?.unconfirmed && !tokens.total && !cost) {
+				app.setNotice("当前会话订阅用量未确认。");
+			} else if (snapshot?.stats || tokens.total || cost) {
 				app.setNotice(
 					`会话统计 · 输入 ${tokens.input} · 输出 ${tokens.output} · 缓存 ${tokens.cacheRead + tokens.cacheWrite} · 总计 ${tokens.total} tokens · 费用 ${sessionDollars(cost)}` +
-					(sub ? " · 订阅 " + sub.tokens + " Token · API 折算 " + (sub.unpriced === sub.tokens ? "暂无报价" :
-						sessionDollars(sub.equivalent) + (sub.unpriced ? "（部分）" : "")) : "") +
+					(sub ? " · 订阅 " + subscriptionLabel(sub) : "") +
 					(reviewCosts.pending ? " · 评审进行中" : ""),
 				);
 			} else {

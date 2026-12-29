@@ -1,13 +1,15 @@
+import { planHandler, planStatus, type PlanAuth } from "./siwc-gateway.ts";
+import type { SubscriptionTransport } from "./chatgpt-types.ts";
 import { parseSubscriptionTrace, SUBSCRIPTION_TRACE } from "./subscription-trace.ts";
 import { safeConversationTitle } from "./conversation-title.ts";
-import { budgetStop, findModel, loadMeters, meterView, parseBudgets, type MeterEvent, type ModelBudget } from "./model-budget.ts";
+import { addModelUsage, budgetStop, findModel, loadMeters, meterView, parseBudgets, type MeterEvent, type ModelBudget } from "./model-budget.ts";
 import { calendarUsage, latestTaskUsage, catalogRates, priceSubscriptions, subscriptionRates } from "./subscription-pricing.ts";
 import { compareTestRuns } from "./grail-evidence.ts";
 import { MultiScan } from "./multi-scan.ts";
 import { PiModelAdapter } from "./multi-pi-adapter.ts";
 import { probePiRoute } from "./multi-pi-probe.ts";
 import { classifyExternalError } from "./external-errors.ts";
-import { CHATGPT_PROVIDER, restoreSubscriptionWindows, withWindowPreference, subscriptionSettings, type SubscriptionStatus } from "./chatgpt-types.ts";
+import { CHATGPT_PROVIDER, SUBSCRIPTION_LIMITS, restoreSubscriptionWindows, withWindowPreference, subscriptionSettings, type SubscriptionStatus } from "./chatgpt-types.ts";
 import { resolveSubscriptionWindows, subscriptionAccount, SubscriptionCache } from "./chatgpt-account.ts";
 import { runCodexController } from "./multi-codex-controller.ts";
 import { CODEX_CONTROLLER } from "./multi-agent.ts";
@@ -296,6 +298,7 @@ async function appendSystemPromptFile(project: string, trusted: boolean, agentDi
 	return undefined;
 }
 interface StoredState {
+	planAccount?: string;
 	projects: Project[];
 	conversations: Conversation[];
 	activeId?: string;
@@ -339,6 +342,7 @@ interface GrailRun {
 	finished: Promise<void>;
 }
 interface SessionRuntime {
+	subscriptionBaseline?: SubscriptionStatus;
 	conversationId: string;
 	/** The latest native agent run, retained while its managed shells can still be stopped. */
 	workingTurn?: WorkingTurn;
@@ -505,6 +509,8 @@ const MAX_NOTIFY_ATTEMPTS = 5;
 const SESSION_END_HOOK_WAIT_MS = 60000;
 type FlushMode = "auto" | "settled" | "startup" | "now";
 export interface ServiceOptions {
+	planAuth?: PlanAuth;
+	planFetch?: typeof fetch;
 	dataDir: string;
 	onAuxiliaryCosts?: (event: { conversationId: string; costs: AuxiliaryCosts }) => void;
 	tracing?: PiTracing;
@@ -668,7 +674,7 @@ export class DesktopService {
 			query: createKaggleRemoteJobQuery({
 				env: options.env,
 				fetch: undiciFetch as unknown as typeof fetch,
-				dispatcher: () => this.balanceDispatcher(),
+				dispatcher: () => this.networkDispatcher(),
 			}),
 			onChange: (id, previous) => {
 				const job = this.remoteJobs.list().find((record) => record.id === id);
@@ -1132,7 +1138,8 @@ export class DesktopService {
 		for (const rule of rules) {
 			if (cached && changed && (rule.provider !== changed.provider || rule.id !== changed.id)) continue;
 			const reason = budgetStop(rule, findModel(owner.modelMeters, rule),
-				rule.provider === CHATGPT_PROVIDER ? subscriptionRates(rule.id, [rule]) : undefined);
+				rule.provider === CHATGPT_PROVIDER ? subscriptionRates(rule.id, [rule]) : undefined,
+				id => subscriptionRates(id, rules));
 			const key = rule.provider + "\0" + rule.id;
 			if (reason) stops.set(key, reason);
 			else stops.delete(key);
@@ -1146,13 +1153,17 @@ export class DesktopService {
 		const owner = this.conversation(this.rootConversationId(id, false));
 		const { provider, id: modelId, usage } = event;
 		if (!usage) {
-			const reason = this.stopsFor(owner)?.get(provider + "\0" + modelId);
+			const key = provider + "\0" + modelId;
+			const reason = this.stopsFor(owner)?.get(key);
 			if (reason) return { customType: "desktop_max_cost", content: reason };
 			if (provider === CHATGPT_PROVIDER) {
 				const account = await this.chatgptStatus();
 				if (account.state !== "ready") return { customType: "desktop_max_cost", content: "未检测到 ChatGPT 登录。请刷新订阅状态，未切换至 API。" };
-				if (account.blocked) return { customType: "desktop_max_cost", content: "ChatGPT 普通订阅额度不可用，已暂停。未切换至 API。" };
+				if (account.blocked) return { customType: "desktop_max_cost", content: account.notice ?? "ChatGPT 普通订阅额度不可用，已暂停。未切换至 API。" };
 				if (!account.models.some(m => m.id === modelId)) return { customType: "desktop_max_cost", content: "请重新选择订阅模型。" };
+				// Another worker may have settled or the user may have changed the limit while awaiting account status.
+				const updated = this.stopsFor(this.conversation(this.rootConversationId(id, false)))?.get(key);
+				if (updated) return { customType: "desktop_max_cost", content: updated };
 			}
 			return;
 		}
@@ -1162,7 +1173,7 @@ export class DesktopService {
 			row = { provider, id: modelId, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, cost: 0 };
 			(owner.modelMeters ??= []).push(row);
 		}
-		for (const field of ["input", "cacheRead", "cacheWrite", "output", "cost"] as const) row[field] += usage[field];
+		addModelUsage(row, usage, provider === CHATGPT_PROVIDER ? catalogRates(usage.actualModel ?? modelId) : undefined);
 		this.stopsFor(owner, event);
 		await this.persist();
 	}
@@ -1553,7 +1564,7 @@ export class DesktopService {
 						? "请填写 API Key 或取 Key 命令，或先保存此服务商的密钥。"
 						: "接口地址已改动，已保存的密钥不会发给新地址。请填写这个地址的 API Key。",
 				};
-			const dispatcher = await this.balanceDispatcher();
+			const dispatcher = await this.networkDispatcher();
 			try {
 				const result = await fetchBalance(target, key, {
 					fetch: undiciFetch as unknown as typeof fetch,
@@ -1581,8 +1592,22 @@ export class DesktopService {
 		return stdout.trim() || undefined;
 	}
 
-	/** A proxy- and CA-aware dispatcher for balance queries; undefined means a direct connection. */
-	private async balanceDispatcher(): Promise<EnvHttpProxyAgent | undefined> {
+	/** OAuth and plan inference share Pi's network settings. Only main-process code calls this. */
+	readonly planNetwork: typeof fetch = async (url, init) => {
+		const dispatcher = await this.networkDispatcher();
+		if (!dispatcher) return fetch(url, init);
+		try {
+			// Pair the dispatcher with its own Undici version, including under Electron.
+			const options = { ...init, dispatcher };
+			return await (undiciFetch as unknown as typeof fetch)(url, options);
+		} finally {
+			// Graceful close waits for the response stream. Never block header delivery on it.
+			void dispatcher.close().catch(() => {});
+		}
+	};
+
+	/** Apply the current network settings without carrying a stale proxy across requests. */
+	private async networkDispatcher(): Promise<EnvHttpProxyAgent | undefined> {
 		const env = { ...process.env, ...this.options.env, ...networkEnvironment(this.store.settings) };
 		const httpsProxy = env.HTTPS_PROXY || env.https_proxy;
 		const httpProxy = env.HTTP_PROXY || env.http_proxy;
@@ -4104,8 +4129,61 @@ export class DesktopService {
 	subscribeExternal(listener: (event: ExternalEvent) => void): () => void { return this.external.subscribe(listener); }
 	private chatgptLogin?: AbortController;
 	private readonly subscriptionCache = new SubscriptionCache();
+	private readonly directCache = new SubscriptionCache();
+	private planPause?: { account: string; when: number };
 
-	async chatgptStatus(login = false, refresh = false): Promise<SubscriptionStatus> {
+	private planAvailability(status: SubscriptionStatus): SubscriptionStatus {
+		const pause = this.planPause;
+		return pause && pause.account === this.store.planAccount
+			? { ...status, blocked: true, checkedAt: Math.max(status.checkedAt ?? 0, pause.when),
+				notice: "已暂停套餐请求。请在 ChatGPT 检查限额，再手动刷新以解除本机暂停。刷新无法确认剩余额度。" }
+			: status;
+	}
+
+	cancelChatgptLogin() { this.chatgptLogin?.abort(); }
+
+	private activeAccount() {
+		if (this.store.settings.chatgpt?.transport !== "direct") return this.subscriptionCache.peek();
+		const account = this.directCache.peek();
+		if (!account) return;
+		// Profile data is visible only in the explicit connection dialog.
+		const { profiles, label, ...summary } = this.planAvailability(account);
+		return summary;
+	}
+
+	async chatgptStatus(login = false, refresh = false, transport?: SubscriptionTransport, profile?: string): Promise<SubscriptionStatus> {
+		const config = this.store.settings.chatgpt;
+		const route = transport ?? (config?.enabled ? config.transport ?? "codex" : this.options.planAuth ? "direct" : "codex");
+		if (route === "direct") {
+			const auth = this.options.planAuth;
+			if (!auth) return { transport: "direct", state: "unavailable", models: [] };
+			const cached = this.directCache.peek();
+			const pause = this.planPause;
+			if (!login && !refresh && cached) return this.planAvailability(cached);
+			if (login && this.chatgptLogin) throw new Error("请先完成当前授权。");
+			const controller = login ? new AbortController() : undefined;
+			if (controller) {
+				this.assertIdle();
+				this.chatgptLogin = controller;
+				this.directCache.invalidate();
+			}
+			try {
+				const known = await auth.status();
+				const existing = config?.enabled && config.transport === "direct" ? this.store.planAccount
+					: !login ? known.accountId : profile === "new" ? undefined : profile ?? known.accountId ?? known.accounts[0]?.id;
+				if (!login && existing && existing !== known.accountId)
+					return { state: "login", models: [], transport: "direct", notice: "请重新授权此前绑定的账户。" };
+				const status = await this.directCache.read("direct", () => planStatus(auth, login, controller?.signal, existing), refresh);
+				// A manual refresh begun before a limit error cannot clear that later stop.
+				if ((login || refresh) && status.state === "ready" && this.planPause === pause) this.planPause = undefined;
+				return this.planAvailability(status);
+			} catch (error) {
+				const session = await auth.status().catch(() => undefined);
+				return { transport: "direct", state: "unavailable", models: [], pendingGrant: !!session?.accountId, profiles: session?.accounts,
+					notice: error instanceof Error && error.name === "AuthError" ? error.message : "无法读取 ChatGPT 授权，请检查安全存储和网络。" };
+			} finally { if (controller) this.chatgptLogin = undefined; }
+		}
+		if (route !== "codex") throw new Error("订阅连接方式无效。");
 		const cached = this.subscriptionCache.peek();
 		if (!login && !refresh && cached) return cached;
 		const codex = (await this.externalExecutors()).find(item => item.id === "codex");
@@ -4130,6 +4208,17 @@ export class DesktopService {
 		delete env.PI_DESKTOP_CHATGPT;
 		const config = this.store.settings.chatgpt;
 		if (!config?.models.length) return;
+		if (config.transport === "direct") {
+			env.PI_DESKTOP_CHATGPT = JSON.stringify(config);
+			const account = this.store.planAccount, auth = this.options.planAuth;
+			if (config.enabled && account && auth) {
+				this.toolHost.bindPlan(env, planHandler(auth, account, config.models, () =>
+					this.store.planAccount === account && this.store.settings.chatgpt?.transport === "direct" &&
+					this.store.settings.chatgpt.enabled && !this.closed, this.options.planFetch ?? this.planNetwork,
+					() => { this.planPause = { account, when: Date.now() }; }));
+			}
+			return;
+		}
 		const codex = config.enabled && (await this.externalExecutors()).find(item => item.id === "codex" && item.enabled && item.available);
 		// Keep the provider registered for old sessions, even offline. A missing
 		// login must never resolve to Pi's default API provider on resume.
@@ -4325,7 +4414,7 @@ export class DesktopService {
 	}
 
 	async configureExternal(input: ExternalExecutorInput) {
-		if (input.id === "codex" && this.store.settings.chatgpt?.enabled &&
+		if (input.id === "codex" && this.store.settings.chatgpt?.enabled && this.store.settings.chatgpt.transport !== "direct" &&
 			(input.enabled === false || input.executable !== undefined))
 			throw new Error("请先在模型连接里断开 ChatGPT 订阅，再修改 Codex 执行器。");
 		const executors = await this.external.configure(input);
@@ -5425,6 +5514,7 @@ export class DesktopService {
 	saveSettings(settings: {
 		modelBudgets?: ModelBudget[];
 		chatgptModel?: string | null;
+		chatgptTransport?: SubscriptionTransport;
 		chatgptWindow?: number | null;
 		permission: PermissionMode;
 		theme: Settings["theme"];
@@ -5472,8 +5562,9 @@ export class DesktopService {
 		mode?: ConnectionMode;
 	}): Promise<Snapshot> {
 		return this.serialize(async () => {
+			let subscriptionNotice: string | undefined;
 			const next = structuredClone({
-				settings: this.store.settings, keys: this.store.keys,
+				settings: this.store.settings, keys: this.store.keys, planAccount: this.store.planAccount,
 				headerKeys: this.store.headerKeys, webSearchApiKey: this.store.webSearchApiKey,
 			});
 			if (settings.chatgptWindow !== undefined && !settings.chatgptModel)
@@ -5482,11 +5573,25 @@ export class DesktopService {
 				if (settings.provider || (settings.chatgptModel !== null && typeof settings.chatgptModel !== "string"))
 					throw new Error("一次只能选择一种模型连接。");
 				this.assertIdle();
+				const route = settings.chatgptTransport ?? (next.settings.chatgpt?.enabled
+					? next.settings.chatgpt.transport ?? "codex" : this.options.planAuth ? "direct" : "codex");
+				if (route !== "direct" && route !== "codex") throw new Error("订阅连接方式无效。");
+				if (this.chatgptLogin) throw new Error("请完成或取消当前登录。");
 				if (settings.chatgptModel === null) {
+					if (next.settings.chatgpt?.transport === "direct" || route === "direct") {
+						subscriptionNotice = (await this.options.planAuth?.disconnect())?.warning;
+						this.directCache.invalidate();
+						if (next.settings.chatgpt?.transport !== "direct") {
+							// OAuth completed, but the user never applied this connection.
+							const snapshot = await this.buildSnapshot();
+							return subscriptionNotice ? { ...snapshot, subscriptionNotice } : snapshot;
+						}
+						next.planAccount = undefined;
+					}
 					if (next.settings.chatgpt) next.settings.chatgpt.enabled = false;
 					if (next.settings.defaultModel?.provider === CHATGPT_PROVIDER) next.settings.defaultModel = undefined;
 				} else {
-					const status = await this.chatgptStatus();
+					const status = await this.chatgptStatus(false, false, route);
 					if (status.state !== "ready" || !status.models.some(m => m.id === settings.chatgptModel))
 						throw new Error("订阅登录或模型列表已变化，请刷新后重试。");
 					if (status.blocked) throw new Error("当前账号暂时无法使用普通订阅额度。");
@@ -5502,7 +5607,17 @@ export class DesktopService {
 							throw new Error("订阅模型不支持所选上下文窗口，请刷新状态后重新选择。");
 						return selected;
 					});
-					next.settings.chatgpt = { enabled: true, models, retired };
+					if (route === "direct") {
+						const current = await this.options.planAuth?.status();
+						if (!current?.connected || !current.accountId || !current.models.some(m => m.slug === settings.chatgptModel))
+							throw new Error("请重新授权 ChatGPT 并选择模型。");
+						next.planAccount = current.accountId;
+					} else {
+						if (next.planAccount) subscriptionNotice = (await this.options.planAuth?.disconnect())?.warning;
+						this.directCache.invalidate();
+						next.planAccount = undefined;
+					}
+					next.settings.chatgpt = { enabled: true, models, retired, ...(route === "direct" && { transport: route }) };
 					next.settings.defaultModel = { provider: CHATGPT_PROVIDER, id: settings.chatgptModel };
 				}
 			}
@@ -5822,7 +5937,8 @@ export class DesktopService {
 					if (runtime.escalationFile && !runtime.stopping) await this.writeRuntimeControls(runtime);
 				}
 			}
-			return this.buildSnapshot();
+			const snapshot = await this.buildSnapshot();
+			return subscriptionNotice ? { ...snapshot, subscriptionNotice } : snapshot;
 		});
 	}
 
@@ -8776,6 +8892,7 @@ export class DesktopService {
 
 	async close(): Promise<void> {
 		this.chatgptLogin?.abort();
+		this.options.planAuth?.close();
 		this.closed = true;
 		const auxiliary = [...this.auxiliaryRuns.values()];
 		for (const run of auxiliary) run.controller.abort(new Error("桌面服务已关闭，辅助请求已取消。"));
@@ -10028,14 +10145,22 @@ export class DesktopService {
 	private onEvent(runtime: SessionRuntime, event: DesktopEvent["event"]): void {
 		const conversationId = runtime.conversationId;
 		if (event.type === "turn_start" || event.type === "agent_start" || event.type === "agent_settled") runtime.requestShape = undefined;
+		if (event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === SUBSCRIPTION_LIMITS) {
+			if (runtime.subscriptionBaseline && this.store.settings.chatgpt?.enabled &&
+				this.store.settings.chatgpt.transport !== "direct" && event.statusText && event.statusText.length <= 4096) {
+				try { this.subscriptionCache.updateRateLimits(JSON.parse(event.statusText), runtime.subscriptionBaseline); } catch { /* Ignore malformed snapshots. */ }
+			}
+			return;
+		}
 		if (event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === SUBSCRIPTION_TRACE) {
 			const sample = parseSubscriptionTrace(event.statusText);
 			if (!sample) return;
+			if (sample.stage === "spawn") runtime.subscriptionBaseline = this.subscriptionCache.peek();
 			const details = Object.fromEntries(Object.entries(sample).map(([key, value]) => [key, String(value)]));
 			try { this.options.onDiagnostic?.("info", "subscription.turn", details); } catch { /* Diagnostics are optional. */ }
 			const active = runtime.liveTranscript.assistant;
 			if (active?.provider !== CHATGPT_PROVIDER || active.responseId !== sample.id) return;
-			if (!["spawn", "started", "item", "completed", "file", "retry"].includes(sample.stage)) return;
+			if (!["spawn", "started", "item", "completed", "file", "retry", "direct", "confirming", "partial", "rerouted", "buffering", "buffered", "verification", "legacy"].includes(sample.stage)) return;
 			event = { type: "subscription_progress", sample };
 		}
 		if (event.type === "extension_ui_request" && event.method === "setStatus" && event.statusKey === REQUEST_SHAPE_KEY) {
@@ -10478,10 +10603,11 @@ export class DesktopService {
 			active: conversationId ? annotateConversation(this.conversation(conversationId)) : undefined,
 			state: runtime?.state && runtime.engineStatus === "error"
 				? { ...runtime.state, isStreaming: false, isCompacting: false } : runtime?.state,
-			subscriptionAccount: this.store.settings.chatgpt?.enabled ? this.subscriptionCache.peek() : undefined,
+			subscriptionAccount: this.store.settings.chatgpt?.enabled ? this.activeAccount() : undefined,
 			latestTaskUsage: this.store.settings.chatgpt ? latestTaskUsage(messages, this.store.settings.modelBudgets) : undefined,
 			modelUsage: conversationId ? this.conversation(this.rootConversationId(conversationId, false)).modelMeters?.map(row =>
-				meterView(row, row.provider === CHATGPT_PROVIDER ? subscriptionRates(row.id, this.store.settings.modelBudgets) : undefined)) : undefined,
+				meterView(row, row.provider === CHATGPT_PROVIDER ? subscriptionRates(row.id, this.store.settings.modelBudgets) : undefined,
+					id => subscriptionRates(id, this.store.settings.modelBudgets))) : undefined,
 			models: runtime ? runtime.models : [],
 			providerPresets,
 			settings: {
@@ -10817,6 +10943,7 @@ function validateStore(input: unknown, promptDir?: string): { state: StoredState
 			connections: value.settings.connections ?? {},
 			agentDir: value.settings.agentDir,
 		},
+		planAccount: typeof value.planAccount === "string" && /^[0-9a-f-]{36}$/.test(value.planAccount) ? value.planAccount : undefined,
 		keys: value.keys,
 		webSearchApiKey: typeof value.webSearchApiKey === "string" && value.webSearchApiKey ? value.webSearchApiKey : undefined,
 		headerKeys:

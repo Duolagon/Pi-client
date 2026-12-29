@@ -10,7 +10,8 @@ function listen<T>(channel: string, listener: (event: T) => void): () => void {
 const api: DesktopAPI = {
 	setExitState: (draft, work) => ipcRenderer.invoke("pi:exit-state", draft, work),
 	subscriptionRendered: id => ipcRenderer.invoke("pi:subscription:rendered", id),
-	chatgptStatus: (login, refresh) => ipcRenderer.invoke("pi:chatgpt:status", login, refresh),
+	cancelChatgptLogin: () => ipcRenderer.invoke("pi:chatgpt:cancel"),
+	chatgptStatus: (login, refresh, transport, profile) => ipcRenderer.invoke("pi:chatgpt:status", login, refresh, transport, profile),
 	multiCatalog: mode => ipcRenderer.invoke("pi:multi:catalog", mode),
 	verifyMultiResource: key => ipcRenderer.invoke("pi:multi:verify", key),
 	updateMultiProfile: (action) => ipcRenderer.invoke("pi:multi:profile", action),

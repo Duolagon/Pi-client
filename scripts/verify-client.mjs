@@ -38,8 +38,8 @@ const workspaceScreenshots = process.argv.includes("--workspace-screenshots") ? 
 if (workspaceScreenshots) await mkdir(workspaceScreenshots, { recursive: true });
 const contestScreenshots = process.argv.includes("--contest-screenshots") ? join(repo, "artifacts/contest-handoff") : undefined;
 const testArgs = process.platform === "darwin" ? ["--use-mock-keychain"] : [];
-async function until(check, label) {
-	const deadline = Date.now() + 20000;
+async function until(check, label, timeout = 20000) {
+	const deadline = Date.now() + timeout;
 	while (Date.now() < deadline) {
 		if (await check()) return;
 		await delay(25);
@@ -368,14 +368,23 @@ async function verifyClient() {
 		await idle();
 		checks.push("the packaged Multi controller sends the current request, system and tools through codex exec after a 1,186,247-character history");
 	};
-	if (process.argv.includes("--subscription-smoke")) {
+	if (process.argv.includes("--siwc")) {
+		const { verifySiwc } = await import("./verify-siwc.mjs");
+		await verifySiwc({ application, page, root, project, submit, idle, snapshot, screenshots: workspaceScreenshots });
+		assert.deepEqual(pageErrors, []);
+		return;
+	}
+	const subscriptionStream = process.argv.includes("--subscription-stream");
+	if (subscriptionStream || process.argv.includes("--subscription-smoke")) {
 		const binary = join(root, "subscription-fixture.mjs");
 		await cp(join(repo, "test/fixtures/chatgpt-codex.mjs"), binary);
 		await chmod(binary, 0o700);
+		if (subscriptionStream) await writeFile(join(root, "subscription-stream"), "");
 		await page.evaluate(executable => window.pi.externalAgents.configure({ id: "codex", executable, enabled: true }), binary);
 		const button = name => page.getByRole("button", { name, exact: true });
 		await button("设置").click();
 		await button("ChatGPT 订阅").click();
+		await button("改用本机 Codex").click();
 		await button("登录 ChatGPT").click();
 		await page.getByText("每周剩余 76%", { exact: true }).waitFor();
 		assert.equal(await selectControl("订阅模型").innerText(), "gpt-fixture");
@@ -387,6 +396,50 @@ async function verifyClient() {
 		await page.getByText("可用上下文 258,400 Token").waitFor();
 		await button("872K").click();
 		await page.getByText("可用上下文 828,400 Token").waitFor();
+		if (subscriptionStream) {
+			await button("连接并使用").click();
+			await page.getByRole("dialog").waitFor({ state: "hidden" });
+			const selected = (await snapshot()).state.model;
+			assert.equal(selected.provider, "desktop-chatgpt");
+			assert.equal(selected.contextWindow, 828400);
+			const text = value => page.getByText(value, { exact: true });
+			const events = () => readFile(join(root, "stream-events"), "utf8");
+			await submit("SUB_FIRST");
+			await text("实时片段甲").waitFor();
+			await page.reload();
+			await text("实时片段甲").waitFor();
+			assert.ok((await snapshot()).state.isStreaming);
+			assert.ok(await button("停止任务").isVisible());
+			assert.equal(await events(), "thread\nturn1\n");
+			if (workspaceScreenshots) await page.screenshot({ path: join(workspaceScreenshots, "subscription-stream.png"), scale: "css" });
+			await writeFile(join(root, "resume-stream"), "");
+			await text("实时片段甲和完整回复乙").waitFor();
+			await idle();
+			const first = (await snapshot()).messages.at(-1);
+			assert.equal(first.stopReason, "stop");
+			assert.equal(first.usage.totalTokens, 45);
+			assert.equal(first.usage.cacheRead, 10);
+			await submit("SUB_NEXT");
+			await text("后续正文丙").waitFor();
+			await idle();
+			const saved = await snapshot();
+			const second = saved.messages.at(-1);
+			assert.equal(second.stopReason, "stop");
+			assert.equal(second.provider, "desktop-chatgpt");
+			assert.equal(second.usage.totalTokens, 67);
+			assert.equal(second.usage.cacheRead, 30);
+			assert.equal(saved.modelUsage.find(entry => entry.provider === "desktop-chatgpt").tokens, 112);
+			await page.reload();
+			await text("后续正文丙").waitFor();
+			assert.equal(await text("实时片段甲和完整回复乙").count(), 1);
+			assert.equal(await text("实时片段甲").count(), 0);
+			assert.equal(await events(), "thread\nturn1\nturn2\n");
+			assert.ok(!(await stat(join(root, "exec-count")).catch(() => undefined)), "native turns must never be replayed via exec");
+			assert.deepEqual(pageErrors, []);
+			checks.push("native subscription text streams before completion, survives reload and reuses one isolated thread without replaying history or usage");
+			console.log(JSON.stringify({ passed: checks }, null, 2));
+			return;
+		}
 		await button("872K").hover();
 		await delay(240);
 		const contrast = await button("872K").evaluate(el => {
@@ -561,11 +614,13 @@ async function verifyClient() {
 		assert.equal(delivered.stopReason, "stop");
 		assert.equal(delivered.usage.totalTokens, 45);
 		assert.match(delivered.responseId, /^sub:/);
-		assert.throws(() => process.kill(stuckPid, 0), { code: "ESRCH" });
 		const trace = async () => (await readFile(join(root, "desktop", "logs", "pi-desktop.log"), "utf8"))
 			.split("\n").filter(line => line.includes(delivered.responseId)).join("\n");
 		await until(async () => (await trace()).includes("subscription.rendered"), "first reply render receipt");
+		await until(async () => (await trace()).includes('stage="close"'), "asynchronous CLI cleanup", 4000);
+		assert.throws(() => process.kill(stuckPid, 0), { code: "ESRCH" });
 		const rows = await trace();
+		assert.ok(rows.indexOf("subscription.rendered") < rows.indexOf('stage="exit"'), "the stalled CLI must not delay rendering");
 		for (const stage of ["spawn","started","item","file","completed","parsed","cleanup","exit","close","metered","deliver"])
 			assert.ok(rows.includes('stage="' + stage + '"'), stage + " missing in " + rows);
 		assert.match(rows, /subscription.received/);
@@ -589,6 +644,10 @@ async function verifyClient() {
 		await waitLabel.filter({ hasText: "等待订阅回复" }).waitFor({ state: "hidden" });
 		assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
 		assert.equal((await snapshot()).messages.at(-1).stopReason, "aborted");
+		const unknownUsage = page.locator(".cl-stopped").filter({ hasText: "用量未确认" }).last();
+		await unknownUsage.waitFor();
+		await page.reload();
+		await unknownUsage.waitFor();
 		await submit("SUB_OFFLINE");
 		await page.getByText(/Codex 网络连接失败或中断/).first().waitFor();
 		await idle();

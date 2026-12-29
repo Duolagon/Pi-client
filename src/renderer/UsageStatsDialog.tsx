@@ -1,3 +1,4 @@
+import { subscriptionLabel } from "./subscription-labels.ts";
 import { SubscriptionDashboard, type AccountView } from "./SubscriptionUsage.tsx";
 import { CHATGPT_PROVIDER } from "../chatgpt-types.ts";
 import { useEffect, useState, type CSSProperties } from "react";
@@ -9,6 +10,14 @@ function tokens(value: number): string {
 	if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`;
 	if (value >= 1000) return `${(value / 1000).toFixed(1)}k`;
 	return String(value);
+}
+
+function recordedTokens(row: Omit<UsageBucket, "key">, ...values: number[]) {
+	return row.unconfirmed && !row.tokens ? "—" : values.map(tokens).join(" / ");
+}
+
+function missingReceipt(row: UsageBucket) {
+	return row.unconfirmed && !row.tokens && !row.cost;
 }
 
 function cost(value: number): string {
@@ -37,19 +46,19 @@ function UsageTable({ rows, label, bar }: { rows: UsageBucket[]; label: string; 
 						<th scope="row" className="cc-usage-key" title={`${row.key} · ${row.messages} 条回复`}>
 							{row.key}
 						</th>
-						<td>{tokens(row.input)}</td>
-						<td>{tokens(row.output)}</td>
+						<td>{recordedTokens(row, row.input)}</td>
+						<td>{recordedTokens(row, row.output)}</td>
 						<td>
-							{tokens(row.cacheRead)} / {tokens(row.cacheWrite)}
+							{recordedTokens(row, row.cacheRead, row.cacheWrite)}
 						</td>
-						<td>{row.key.startsWith(CHATGPT_PROVIDER + "/")
+						<td>{missingReceipt(row) ? "—" : row.key.startsWith(CHATGPT_PROVIDER + "/")
 							? row.equivalent === undefined ? "暂无报价" : "折算 " + cost(row.equivalent)
 							: cost(row.cost)}</td>
 						{bar && (
 							<td className="cc-usage-bar-cell">
 								<span
 									className="cc-usage-bar"
-									style={{ width: `${Math.max(2, ((byCost ? row.cost : row.tokens) / max) * 100)}%` }}
+									style={{ width: `${missingReceipt(row) ? 0 : Math.max(2, ((byCost ? row.cost : row.tokens) / max) * 100)}%` }}
 								/>
 							</td>
 						)}
@@ -102,19 +111,19 @@ export function UsageStatsDialog({ close, snapshot, account, fees }: {
 					<>
 						<dl className="cc-usage-totals">
 							<div>
-								<dt>总 Token</dt>
-								<dd>{tokens(totals.tokens)}</dd>
+								<dt>{totals.unconfirmed ? "已确认 Token" : "总 Token"}</dt>
+								<dd>{recordedTokens(totals, totals.tokens)}</dd>
 							</div>
 							<div>
 								<dt>输入 / 输出</dt>
 								<dd>
-									{tokens(totals.input)} / {tokens(totals.output)}
+									{recordedTokens(totals, totals.input, totals.output)}
 								</dd>
 							</div>
 							<div>
 								<dt>缓存读 / 写</dt>
 								<dd>
-									{tokens(totals.cacheRead)} / {tokens(totals.cacheWrite)}
+									{recordedTokens(totals, totals.cacheRead, totals.cacheWrite)}
 								</dd>
 							</div>
 							<div>
@@ -127,9 +136,8 @@ export function UsageStatsDialog({ close, snapshot, account, fees }: {
 							</div>
 						</dl>
 						{report.subscription && <div className="cc-model-usage">
-							<strong>ChatGPT 订阅 · {report.subscription.tokens.toLocaleString()} Token · API 折算 {report.subscription.tokens === report.subscription.unpriced
-								? "暂无报价" : cost(report.subscription.equivalent)}</strong>
-							<small>按当前报价估算，不计入已记录费用。{report.subscription.unpriced > 0 &&
+							<strong>ChatGPT 订阅 · {subscriptionLabel(report.subscription)}</strong>
+							<small>{report.subscription.unconfirmed && "部分请求用量未确认。"}按当前报价估算，不计入已记录费用。{report.subscription.unpriced > 0 &&
 								report.subscription.unpriced.toLocaleString() + " Token 缺少报价，未折算。"}</small>
 						</div>}
 						{report.reviewCosts && (report.reviewCosts.werewolf > 0 || report.reviewCosts.grail > 0) && (

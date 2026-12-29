@@ -1,8 +1,10 @@
 import { isExternalModelId } from "./external-model-options.ts";
 
+export const SUBSCRIPTION_LIMITS = "pi-desktop.subscription-limits.v1";
 export const CHATGPT_PROVIDER = "desktop-chatgpt";
 export type SubscriptionModel = {
 	id: string;
+	displayName?: string;
 	efforts: string[];
 	/** Default window advertised for this model, before the CLI's usable percentage. */
 	contextWindow?: number;
@@ -61,9 +63,15 @@ export function subscriptionCapabilities(row: Record<string, unknown>, source: "
 			? { effectiveContextWindowPercent: percent } : {}),
 	};
 }
-export type SubscriptionSettings = { enabled: boolean; models: SubscriptionModel[]; retired?: string[] };
-export type SubscriptionLimit = { remaining: number; minutes?: number; resetsAt?: number };
+export type SubscriptionTransport = "direct" | "codex";
+export type SubscriptionSettings = { transport?: SubscriptionTransport; enabled: boolean; models: SubscriptionModel[]; retired?: string[] };
+export type SubscriptionLimit = { bucket?: string; remaining: number; minutes?: number; resetsAt?: number };
 export type SubscriptionStatus = {
+	transport?: SubscriptionTransport;
+	label?: string;
+	profiles?: { id: string; label: string }[];
+	pendingGrant?: boolean;
+	notice?: string;
 	checkedAt?: number;
 	state: "missing" | "disabled" | "login" | "apiKey" | "incompatible" | "unavailable" | "ready";
 	models: SubscriptionModel[];
@@ -83,7 +91,7 @@ export function subscriptionModels(raw: unknown): SubscriptionModel[] {
 			const level = typeof entry === "string" ? entry : entry?.reasoningEffort;
 			if (typeof level === "string" && /^(none|minimal|low|medium|high|xhigh|max|ultra)$/.test(level)) efforts.add(level);
 		}
-		rows.push({ id, efforts: [...efforts], ...subscriptionCapabilities(item, item.contextSource === "cache" ? "cache" : "catalog") });
+		rows.push({ id, ...(typeof item.displayName === "string" && item.displayName.length <= 120 ? { displayName: item.displayName } : {}), efforts: [...efforts], ...subscriptionCapabilities(item, item.contextSource === "cache" ? "cache" : "catalog") });
 		if (rows.length === 100) break;
 	}
 	return rows;
@@ -95,5 +103,5 @@ export function subscriptionSettings(raw: unknown): SubscriptionSettings | undef
 		Array.isArray(raw.models) ? raw.models.filter(m => typeof m?.id === "string") : []);
 	const retired = "retired" in raw && Array.isArray(raw.retired) ? raw.retired
 		.filter((id): id is string => isExternalModelId(id, "codex") && !models.some(m => m.id === id)) : [];
-	if (models.length) return { models, retired, enabled: "enabled" in raw && raw.enabled === true };
+	if (models.length) return { models, retired, ...("transport" in raw && raw.transport === "direct" ? { transport: "direct" as const } : {}), enabled: "enabled" in raw && raw.enabled === true };
 }

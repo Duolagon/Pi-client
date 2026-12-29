@@ -1,15 +1,16 @@
 import type { MeterUsage } from "./model-budget.ts";
 import { controllerPrompt } from "./multi-controller-input.ts";
 import { spawn } from "node:child_process";
+import { rmSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { subscriptionEnvironment } from "./chatgpt-account.ts";
-import { collectCodexTurn } from "./codex-turn.ts";
+import { collectCodexTurn, onCodexHostExit } from "./codex-turn.ts";
 import type { SubscriptionStage } from "./subscription-trace.ts";
 
 // The native process only chooses Pi actions. Pi executes them with its normal tool permissions.
-const schema = {
+export const schema = {
 	type: "object",
 	additionalProperties: false,
 	required: ["text", "calls"],
@@ -42,6 +43,8 @@ export async function runCodexController(
 	signal.throwIfAborted();
 	const prompt = controllerPrompt(transcript);
 	const dir = await mkdtemp(join(tmpdir(), "pi-controller-"));
+	const removeWorkspace = () => rm(dir, { recursive: true, force: true, maxRetries: 3 });
+	let deferred = false;
 	try {
 		const output = join(dir, "response.json"),
 			format = join(dir, "schema.json");
@@ -92,10 +95,19 @@ export async function runCodexController(
 			windowsHide: true,
 			detached: process.platform !== "win32",
 		});
-		const result = collectCodexTurn(proc, output, env, signal, subscription, record, report);
+		const result = collectCodexTurn(proc, output, env, signal, subscription, record, report, drained => {
+			// Keep the workspace through the CLI's final flush. process.exit()
+			// cannot await async removal, so guard it after the process group.
+			deferred = true;
+			const onExit = () => {
+				try { rmSync(dir, { recursive: true, force: true }); } catch { /* Best effort during shutdown. */ }
+			};
+			const removeGuard = onCodexHostExit(onExit);
+			void drained.then(removeWorkspace).catch(onExit).finally(removeGuard);
+		});
 		if (!signal.aborted) proc.stdin.end(prompt);
 		return await result;
 	} finally {
-		await rm(dir, { recursive: true, force: true });
+		if (!deferred) await removeWorkspace();
 	}
 }

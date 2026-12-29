@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -27,7 +29,13 @@ process.stdin.resume();
 process.stdin.on("end",()=>{
 	send({type:"turn.started"});
 	send({type:"item.completed",item:{id:"id1",type:"agent_message",text:result}});
-	process.on("SIGTERM",()=>{});
+	fs.writeFileSync(__dirname + "/" + mode + ".dir",process.cwd());
+	process.on("SIGTERM",()=>{
+		if (mode === "gentle") {
+			marker("terminated");
+			process.exit(0);
+		}
+	});
 	setTimeout(()=>process.exit(9),10000);
 	if (mode==="failed") failed();
 	else if (mode==="hold") { marker(mode); }
@@ -44,6 +52,10 @@ process.stdin.on("end",()=>{
 		write(); done();
 	} else {
 		write(); done();
+		if (mode==="natural") setTimeout(() => {
+			if (fs.readFileSync(output,"utf8") === result) marker("natural-finish");
+			process.exit(0);
+		}, 750);
 		if(mode==="duplicate") done();
 		if(mode==="contradiction") failed();
 		if(mode==="bad-exit") return setTimeout(()=>process.exit(1),10);
@@ -63,7 +75,8 @@ process.stdin.on("end",()=>{
 		}
 		assert.fail("CLI not ready");
 	};
-	return { abort, run, ready, receipts, timeline };
+	const workspace = (mode: string) => readFile(join(root, mode + ".dir"), "utf8");
+	return { abort, run, ready, receipts, timeline, workspace, cli, root };
 }
 
 async function bounded<T>(p: Promise<T>, ms = 2000) {
@@ -73,8 +86,46 @@ async function bounded<T>(p: Promise<T>, ms = 2000) {
 	} finally { controller.abort(); }
 }
 
+async function reaped(pid: number, dir: string) {
+	for (let i = 0; i < 500; i++) {
+		try { process.kill(pid, 0); }
+		catch (err) {
+			assert.equal((err as NodeJS.ErrnoException).code, "ESRCH");
+			if (await access(dir).then(() => false, () => true)) return;
+		}
+		await delay(10);
+	}
+	assert.fail("CLI or workspace still present after cleanup deadline");
+}
+
+test("completed replies leave enough time for normal CLI shutdown and keep its workspace available", async t => {
+	const { run, ready, timeline, workspace } = await harness(t);
+	const pending = run("natural");
+	const pid = await ready("natural");
+	const dir = await workspace("natural");
+	assert.equal((await bounded(pending)).reply.text, "natural");
+	assert.doesNotThrow(() => process.kill(pid, 0));
+	await access(dir);
+	assert.equal(await ready("natural-finish"), pid);
+	await reaped(pid, dir);
+	assert.ok(timeline.includes("graceful"));
+	assert.ok(!timeline.includes("terminate") && !timeline.includes("kill"));
+});
+
+test("a cooperative CLI gets SIGTERM before force and exits without SIGKILL", { skip: process.platform === "win32" }, async t => {
+	const { run, ready, timeline, workspace } = await harness(t);
+	const pending = run("gentle");
+	const pid = await ready("gentle");
+	assert.equal((await bounded(pending)).reply.text, "gentle");
+	assert.doesNotThrow(() => process.kill(pid, 0));
+	await reaped(pid, await workspace("gentle"));
+	assert.equal(await ready("terminated"), pid);
+	assert.ok(timeline.includes("terminate"));
+	assert.ok(!timeline.includes("kill"));
+});
+
 test("a final structured reply reaches the provider once even when the CLI never exits", async t => {
-	const { run, ready, receipts } = await harness(t);
+	const { run, ready, receipts, timeline, workspace } = await harness(t);
 	const provider = subscriptionProvider([{id:"stuck", efforts:["high"]}], async () => run("stuck"));
 	const stream = provider.streamSimple!(provider.models![0] as never, {messages:[
 		{role:"system", content:"fixture",toolsAdded:[],timestamp:1},
@@ -86,8 +137,28 @@ test("a final structured reply reaches the provider once even when the CLI never
 	await bounded(drain);
 	assert.deepEqual(events, ["start","text_start","text_delta","text_end","done"]);
 	assert.deepEqual(receipts, [{input:15,cacheRead:5,output:3,cacheWrite:0,cost:0}]);
-	await delay(100);
-	assert.throws(() => process.kill(pid,0), {code:"ESRCH"});
+	assert.doesNotThrow(() => process.kill(pid, 0));
+	await reaped(pid, await workspace("stuck"));
+	if (process.platform !== "win32") {
+		assert.ok(timeline.includes("terminate"));
+		assert.ok(timeline.indexOf("kill") > timeline.indexOf("terminate"));
+	}
+});
+
+test("exiting the host in the grace period cleans the CLI and its private workspace", async t => {
+	const { cli, root, ready, workspace } = await harness(t);
+	const controller = new URL("../src/multi-codex-controller.ts", import.meta.url).href;
+	const command = `
+		import { runCodexController } from ${JSON.stringify(controller)};
+		await runCodexController(process.argv[1], "stuck", "high", "{}", process.env, new AbortController().signal, true);
+		process.exit(0);
+	`;
+	await promisify(execFile)(process.execPath, ["--input-type=module", "-e", command, cli], {
+		cwd: root, env: { HOME: root, PATH: process.env.PATH, TMPDIR: root }, timeout: 8000,
+	});
+	const dir = await workspace("stuck");
+	await assert.rejects(access(dir), { code: "ENOENT" });
+	await reaped(await ready("stuck"), dir);
 });
 
 test("terminal failure does not wait for process exit or disclose the diagnostic", async t => {
@@ -98,6 +169,7 @@ test("terminal failure does not wait for process exit or disclose the diagnostic
 
 test("completion and file may arrive in either order, including partial writes and duplicate events", async t => {
 	const {run,ready,receipts} = await harness(t);
+	const listeners = process.listenerCount("exit");
 	for (const mode of ["file","partial","duplicate","flood"]) {
 		let settled = false;
 		const reply = run(mode).finally(()=>{settled=true;});
@@ -110,6 +182,7 @@ test("completion and file may arrive in either order, including partial writes a
 	}
 	assert.equal(receipts.length,4);
 	assert.ok(receipts.every(r=>r.output===3));
+	assert.ok(process.listenerCount("exit") <= listeners + 1, "draining turns share one host exit guard");
 });
 
 test("failure, cancellation and invalid output cannot authorize a partial reply", async t => {
@@ -186,6 +259,7 @@ test("reaping one stalled CLI does not interrupt a different conversation or mix
 	const pid = await right.ready("hold");
 	assert.equal((await bounded(left.run("stuck"))).reply.text, "stuck");
 	assert.equal(left.receipts.length, 1);
+	await reaped(await left.ready("stuck"), await left.workspace("stuck"));
 	assert.doesNotThrow(() => process.kill(pid, 0));
 	right.abort.abort();
 	await held;

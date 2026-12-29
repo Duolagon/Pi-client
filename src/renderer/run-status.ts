@@ -31,7 +31,10 @@ export function subscriptionWaitStart(history: Transcript, phase: RunPhase | und
 export function subscriptionWait(startedAt: number | undefined, now: number, stage?: import("../subscription-trace.ts").SubscriptionStage) {
 	if (startedAt === undefined) return;
 	const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));
-	const label = stage === "spawn" ? "正在启动 Codex" : stage === "retry" ? "等待订阅恢复"
+	const label = stage === "direct" ? "正在连接 ChatGPT" : stage === "verification" ? "ChatGPT 要求额外验证"
+		: stage === "buffering" ? "服务端正在检查回复" : stage === "rerouted" ? "服务端已调整模型"
+		: stage === "legacy" ? "兼容模式等待完整回复" : stage === "partial" ? "正在接收部分回复"
+		: stage === "confirming" ? "正在确认订阅回复" : stage === "spawn" ? "正在启动 Codex" : stage === "retry" ? "等待订阅恢复"
 		: stage === "completed" || stage === "file" ? "正在确认订阅回复"
 		: stage === "item" ? "订阅已返回进展" : "等待订阅回复";
 	return { label: seconds >= 30 ? label + "，可停止" : label, seconds };

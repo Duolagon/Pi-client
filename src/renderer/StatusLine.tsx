@@ -1,4 +1,5 @@
-import { findModel, subscriptionSummary } from "../model-budget.ts";
+import { subscriptionLabel } from "./subscription-labels.ts";
+import { findModel, subscriptionSummary, unconfirmedSubscriptionUsage } from "../model-budget.ts";
 import { activeSubscriptionWindow, CHATGPT_PROVIDER, unknownSubscriptionWindow } from "../chatgpt-types.ts";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Archive, BarChart3, Layers } from "lucide-react";
@@ -214,11 +215,13 @@ export function StatusLine({
 	const contextPct = contextUsage?.percent ?? undefined;
 	const contextPending = contextUsage?.tokens === null;
 	const model = snapshot.state?.model;
-	const sub = subscriptionSummary(snapshot.modelUsage);
+	const sub = subscriptionSummary(snapshot.modelUsage, snapshot.messages);
 	const current = model && findModel(snapshot.modelUsage, model);
 	const limit = model && findModel(snapshot.settings.modelBudgets, model);
 	const value = model?.provider === CHATGPT_PROVIDER ? current?.equivalent : current?.cost;
-	const equivalent = sub && (sub.unpriced === sub.tokens ? "暂无报价" : sessionDollars(sub.equivalent) + (sub.unpriced ? "（部分）" : ""));
+	const noReceipt = sub?.unconfirmed && !tokens?.total;
+	const limitUnknown = limit && model?.provider === CHATGPT_PROVIDER && sub?.unconfirmed && !current?.tokens &&
+		(current?.unconfirmed || snapshot.messages.some(m => m.role === "assistant" && m.model === model.id && unconfirmedSubscriptionUsage(m)));
 	const contextWindow = contextUsage?.contextWindow ?? model?.contextWindow;
 	const nominal = model?.provider === CHATGPT_PROVIDER
 		? activeSubscriptionWindow(snapshot.settings.chatgpt?.models.find(m => m.id === model.id), contextWindow) : undefined;
@@ -318,15 +321,15 @@ export function StatusLine({
 						<div className="cc-telemetry-grid">
 							<div>
 								<span>输入 Token</span>
-								<strong>{(tokens?.input ?? 0).toLocaleString()}</strong>
+								<strong>{noReceipt ? "—" : (tokens?.input ?? 0).toLocaleString()}</strong>
 							</div>
 							<div>
 								<span>输出 Token</span>
-								<strong>{(tokens?.output ?? 0).toLocaleString()}</strong>
+								<strong>{noReceipt ? "—" : (tokens?.output ?? 0).toLocaleString()}</strong>
 							</div>
 							<div>
 								<span>缓存读取</span>
-								<strong>{(tokens?.cacheRead ?? 0).toLocaleString()}</strong>
+								<strong>{noReceipt ? "—" : (tokens?.cacheRead ?? 0).toLocaleString()}</strong>
 							</div>
 							<div>
 								<span>会话估算合计</span>
@@ -334,13 +337,13 @@ export function StatusLine({
 							</div>
 						</div>
 						{sub && <div className="cc-model-usage">
-							<strong>订阅 {sub.tokens.toLocaleString()} Token · API 折算 {equivalent}</strong>
+							<strong>订阅 {subscriptionLabel(sub)}</strong>
 							<small>折算不计入会话费用。{sub.unpriced > 0 && sub.unpriced.toLocaleString() + " Token 缺少报价。"}</small>
 						</div>}
 						{limit && (limit.tokens || limit.usd) && <div className="cc-model-usage">
 							<strong>{limit.id} · 本会话限额</strong>
-							{limit.tokens && <span>{(current?.tokens ?? 0).toLocaleString()} / {limit.tokens.toLocaleString()} Token</span>}
-							{limit.usd && <span>{model?.provider === CHATGPT_PROVIDER ? "API 折算" : "费用"} {sessionDollars(value ?? 0)} / ${limit.usd}</span>}
+							{limit.tokens && <span>{limitUnknown ? "—" : (current?.tokens ?? 0).toLocaleString()} / {limit.tokens.toLocaleString()} Token</span>}
+							{limit.usd && <span>{model?.provider === CHATGPT_PROVIDER ? "API 折算" : "费用"} {current?.unpriced ? "暂无完整报价" : limitUnknown ? "—" : sessionDollars(value ?? 0)} / ${limit.usd}</span>}
 						</div>}
 						{reviewCosts && (reviewCosts.werewolf > 0 || reviewCosts.grail > 0 || reviewCosts.pending) && (
 							<p className="cc-telemetry-balance">

@@ -1,6 +1,8 @@
 export const SUBSCRIPTION_TRACE = "pi-desktop.subscription.v1";
 const stages = ["spawn", "started", "item", "retry", "completed", "file", "parsed", "cleanup", "exit", "close",
-	"cancel", "timeout", "protocol", "failed", "metered", "deliver", "rejected"] as const;
+	"direct", "directLimited", "directIncomplete", "legacyUnsupported", "legacyMethod", "confirming", "partial",
+	"rerouted", "buffering", "buffered", "verification", "interruptConfirmed", "interruptUnconfirmed", "unconfirmed",
+	"graceful", "terminate", "kill", "native", "reuse", "legacy", "firstText", "cancel", "timeout", "protocol", "failed", "metered", "deliver", "rejected"] as const;
 export type SubscriptionStage = typeof stages[number];
 export type SubscriptionTrace = {
 	id: string;

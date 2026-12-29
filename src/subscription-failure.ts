@@ -19,8 +19,10 @@ const hints: Partial<Record<Failure, string>> = {
 
 // Neither stderr nor JSONL error bodies are safe to display. Raw status codes
 // also cause the SDK to retry, which can spend the subscription twice.
+export class SubscriptionError extends Error {}
+
 export function subscriptionFailure(kind: Failure) {
-	return new Error((hints[kind] ?? "Codex 未返回有效结果，请稍后手动重试。") + "未切换至 API。");
+	return new SubscriptionError((hints[kind] ?? "Codex 未返回有效结果，请稍后手动重试。") + "未切换至 API。");
 }
 
 export function subscriptionFailureKind(message: string, info?: unknown): Failure {

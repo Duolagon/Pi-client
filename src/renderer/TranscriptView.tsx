@@ -4,6 +4,8 @@ import { executionNotice, foregroundNotice, type ExecutionNotice } from "./execu
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { copyText } from "./clipboard.ts";
 import { commandLogNotice } from "../command-log.ts";
+import { subscriptionReceiptDetails } from "./subscription-labels.ts";
+import { unconfirmedSubscriptionUsage } from "../model-budget.ts";
 import { sessionDollars } from "../session-usage.ts";
 import {
 	approvalToolId, backgroundRead, isExecutionStep, outputLimitNotice, promptText, stepDuration, summarizeSteps, summarizeTurn, toolBodyFallback, toolOutcome,
@@ -774,6 +776,8 @@ export function TranscriptView({
 				const usage = summarizeTurn(unit.messages, message => retryUsage?.get(messageIndices.get(message) ?? -1));
 				const outputLimit = isStreaming ? undefined : outputLimitNotice(last);
 				const { error: errorMessage, aborted } = usage;
+				const unconfirmed = !isStreaming && unit.messages.some(unconfirmedSubscriptionUsage);
+				const receipt = isStreaming ? undefined : subscriptionReceiptDetails(unit.messages);
 				const reviewCost = werewolfReview?.costUsd ?? 0;
 				let end = lastIndex + 1;
 				for (; end < state.messages.length; end++) {
@@ -843,7 +847,9 @@ export function TranscriptView({
 								<span>{errorMessage}</span>
 							</div>
 						)}
-						{aborted && <p className="cl-stopped">本次回复已停止。</p>}
+						{(aborted || unconfirmed) && (
+							<p className="cl-stopped">{aborted && "本次回复已停止。"}{unconfirmed && "订阅用量未确认。"}</p>
+						)}
 						{outputLimit && (
 							<div className="cc-output-limit">
 								<div role="status"><CircleAlert size={16} aria-hidden="true" />{outputLimit.text}</div>
@@ -897,13 +903,17 @@ export function TranscriptView({
 								)}
 								{werewolfReview && <WerewolfBadge review={werewolfReview} onOpen={() => setWerewolfReportId(werewolfReview.id)} />}
 								<div className="cc-turn-meta">
-									{usage.calls > 0 ? (
+									{usage.calls > 0 || receipt ? (
 										<details className="pi-receipt">
-											<summary title="本轮模型与用量"><time title={new Date(last.timestamp).toLocaleString("zh-CN")}>{formatTime(last.timestamp)}</time><ChevronRight size={12} /></summary>
-											<span title={`本轮主任务 ${usage.calls} 次有用量记录的调用 · 输入 ${usage.input} · 输出 ${usage.output} · 缓存读写 ${usage.cached} Token。费用按模型报价估算，独立鉴定另计。`}>
-												{last.model && <strong>{last.model} · </strong>}<span>{formatTokens(usage.input)} 输入 · {formatTokens(usage.output)} 输出 · {formatTokens(usage.cached)} 缓存</span>
+											<summary title="本轮模型与用量">
+												<time title={new Date(last.timestamp).toLocaleString("zh-CN")}>{formatTime(last.timestamp)}</time>
+												{receipt?.routed && "模型已切换"}<ChevronRight size={12} />
+											</summary>
+											{receipt && <span>{receipt.text}</span>}
+											{usage.calls > 0 && <span title={`本轮主任务 ${usage.calls} 次有用量记录的调用 · 输入 ${usage.input} · 输出 ${usage.output} · 缓存读写 ${usage.cached} Token。费用按模型报价估算，独立鉴定另计。`}>
+												{!receipt?.routed && last.model && <strong>{last.model} · </strong>}<span>{formatTokens(usage.input)} 输入 · {formatTokens(usage.output)} 输出 · {formatTokens(usage.cached)} 缓存</span>
 												{usage.cost > 0 && ` · $${usage.cost.toFixed(4)}`}
-											</span>
+											</span>}
 										</details>
 									) : <time title={new Date(last.timestamp).toLocaleString("zh-CN")}>{formatTime(last.timestamp)}</time>}
 									{reviewCost > 0 && <span title="狼人核验费用单独计算">核验 ${reviewCost.toFixed(4)}</span>}

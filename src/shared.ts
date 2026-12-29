@@ -406,6 +406,10 @@ export interface SandboxStatus {
 }
 /** Token and cost totals of one day, one model or the whole range (/stats). */
 export interface UsageBucket {
+	/** Subscription estimates must keep short and long requests separate. */
+	priceGroups?: import("./model-budget.ts").PriceGroup[];
+	/** Excludes one or more stopped subscription requests with no usage receipt. */
+	unconfirmed?: true;
 	equivalent?: number;
 	/** Local day "YYYY-MM-DD", "provider/model", or "total". */
 	key: string;
@@ -430,7 +434,7 @@ export interface AuxiliaryCosts {
 }
 export interface UsageStatsReport {
 	calendar?: Record<"today" | "week" | "month", import("./subscription-pricing.ts").UsageScope>;
-	subscription?: { tokens: number; equivalent: number; unpriced: number };
+	subscription?: import("./model-budget.ts").SubscriptionSummary;
 	generatedAt: number;
 	rangeDays: number;
 	/** First local day included, "YYYY-MM-DD". */
@@ -764,6 +768,7 @@ export interface RetryWait {
 
 export interface Snapshot {
 	latestTaskUsage?: import("./subscription-pricing.ts").UsageScope;
+	subscriptionNotice?: string;
 	subscriptionAccount?: import("./chatgpt-types.ts").SubscriptionStatus;
 	modelUsage?: import("./model-budget.ts").MeterView[];
 	retryWait?: RetryWait;
@@ -895,7 +900,8 @@ export interface DesktopAPI {
 	setExitState(draft: boolean, work: boolean): Promise<void>;
 	externalAgents: DesktopExternalAgentsAPI;
 	subscriptionRendered(id: string): Promise<void>;
-	chatgptStatus(login?: boolean, refresh?: boolean): Promise<import("./chatgpt-types.ts").SubscriptionStatus>;
+	cancelChatgptLogin(): Promise<void>;
+	chatgptStatus(login?: boolean, refresh?: boolean, transport?: import("./chatgpt-types.ts").SubscriptionTransport, profile?: string): Promise<import("./chatgpt-types.ts").SubscriptionStatus>;
 	multiCatalog(mode?: "auto" | "refresh"): Promise<import("./multi-profiles.ts").MultiCatalog>;
 	verifyMultiResource(key: string): Promise<import("./multi-profiles.ts").ModelAccess>;
 	updateMultiProfile(action: import("./multi-profiles.ts").ProfileAction): Promise<Snapshot>;
@@ -1001,6 +1007,7 @@ export interface DesktopAPI {
 	saveSettings(settings: {
 		modelBudgets?: import("./model-budget.ts").ModelBudget[];
 		chatgptModel?: string | null;
+		chatgptTransport?: import("./chatgpt-types.ts").SubscriptionTransport;
 		chatgptWindow?: number | null;
 		agentDir?: string;
 		permission: PermissionMode;

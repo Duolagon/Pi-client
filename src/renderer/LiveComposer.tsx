@@ -1,5 +1,5 @@
 import { PERMISSION_LABEL, PERMISSION_SHORT_LABEL, THINKING_HINT } from "./model-labels.ts";
-import { SubscriptionStrip, type AccountView } from "./SubscriptionUsage.tsx";
+import { ManagePlanUsage, SubscriptionStrip, type AccountView } from "./SubscriptionUsage.tsx";
 import { CHATGPT_PROVIDER } from "../chatgpt-types.ts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ultracodeKeywordRanges } from "../coding-tier.ts";
@@ -841,6 +841,11 @@ export function LiveComposer({
 					</div>
 				)}
 			</SurfacePresence>
+			{snapshot.settings.chatgpt?.enabled && snapshot.settings.chatgpt.transport === "direct" &&
+				snapshot.state?.model?.provider === CHATGPT_PROVIDER && <div className="pi-plan-note">
+					<span>{snapshot.subscriptionAccount?.blocked ? "ChatGPT 套餐已暂停 · 检查限额后请在订阅设置刷新" : "正在使用 ChatGPT 套餐"}</span>
+					<ManagePlanUsage />
+				</div>}
 			{subscriptionAccount && <SubscriptionStrip snapshot={snapshot} account={subscriptionAccount} open={() => onBuiltinSlash("stats")} />}
 			<form
 				className={`cl-composer-box ${draggingFiles ? "is-dragging" : ""}`.trim()}
