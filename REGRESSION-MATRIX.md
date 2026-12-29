@@ -53,3 +53,5 @@
 | PI-047 | test/subscription-wait.test.ts | --siwc 中收到首段后等待两秒再重载 | 计时沿用宿主起点，正文恢复，未重发，新任务单独计时 |
 | PI-048 | test/siwc-live.test.ts | 打包执行 --siwc，真实形态缺头流配合键盘延长、重载、读取、限额、停止及退出 | 检查可见阶段、命中区域、记账与请求次数，用户界面能完成全链路 |
 | PI-049 | test/session-rpc-recovery.test.ts | 在读取权限及费用期间分别完成排队请求，与 test/composer-submissions.test.ts 的重排、编辑、撤回和重复草稿交叉验证 | 空闲状态和消息取自一致的事件版本，最后一条不遗漏，重复文本仍按提交编号独立交付 |
+| PI-050 | test/transcript-window.test.ts | 失败后分别接收流式片段、取消、API 回复、完整订阅回复，再重载长会话 | 仅完整订阅正文能证明后续成功，旧失败保留详情，当前失败仍可见。打包版另跑 --subscription-smoke 和 --siwc |
+| PI-051 | test/subscription-stream.test.ts | 分段答案后分别返回累计前缀、独立文本与跨块工具参数，再用 --subscription-stream 挡住结束事件 | 校验后的分段能在结束前显示，无重复、无参数泄漏，重载后仍显示准备工具，取消后提示消失 |
