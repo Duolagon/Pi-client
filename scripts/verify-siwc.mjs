@@ -29,8 +29,21 @@ export async function verifySiwc({ application, page, root, project, submit, idl
 				new Headers(options.headers).get("authorization") !== "Bearer mock-access-1" || options.redirect !== "error") throw Error("bad request");
 			const stream = new ReadableStream({ start(c) {
 				const send = data => c.enqueue(Buffer.from("data: " + JSON.stringify(data) + "\n\n"));
+				const response = {id:"resp_" + n, model:body.model};
+				send({ type:"response.created", response:{ ...response, status:"in_progress" } });
+				if (test.stall) {
+					test.started = Date.now();
+					const tick = () => send({type:"response.reasoning_summary_text.delta", delta:"PRIVATE_SENTINEL"});
+					tick();
+					const timer = setInterval(tick, 30_000);
+					options.signal.addEventListener("abort", () => {
+						test.duration = Date.now() - test.started;
+						clearInterval(timer);
+					}, { once:true });
+					return;
+				}
 				const usage = { input_tokens: 300000, output_tokens: 1000 };
-				const done = output => { send({type:"response.completed",response:{status:"completed",model:body.model,output,usage}}); c.close(); };
+				const done = output => { send({type:"response.completed",response:{...response,status:"completed",output,usage}}); c.close(); };
 				const id = "msg_" + n;
 				const message = { type: "message", id, phase:"final_answer", content:[] };
 				const text = value => done([{...message,content:[{type:"output_text",text:value}]}]);
@@ -47,15 +60,23 @@ export async function verifySiwc({ application, page, root, project, submit, idl
 					text("工具已返回");
 					return;
 				}
-				send({type:"response.output_item.added",item:message,output_index:0});
-				send({type:"response.output_text.delta",item_id:id,delta:"独立授权首段",output_index:0});
-				if (n === 1) test.complete = () => text("独立授权首段与结尾");
+				const preview = () => {
+					send({type:"response.output_item.added",item:message,output_index:0});
+					send({type:"response.output_text.delta",item_id:id,delta:"独立授权首段",output_index:0});
+				};
+				if (n !== 1) preview();
+				if (n === 1) {
+					test.preview = preview;
+					test.complete = () => text("独立授权首段与结尾");
+				}
 				else if (n === 4) {
-					send({ type:"response.failed", response:{status:"failed",error:{code:"subscription_sharing_usage_limit_exceeded",message:"PRIVATE_SENTINEL"}} });
+					send({ type:"response.failed", response:{...response,status:"failed",error:{code:"subscription_sharing_usage_limit_exceeded",message:"PRIVATE_SENTINEL"}} });
 					c.close();
 				} else options.signal.addEventListener("abort", () => { test.aborted = true; }, {once:true});
 			}});
-			return new Response(stream,{headers:{"Content-Type":"text/event-stream"}});
+			const result = new Response(stream, n === 4 ? {headers:{"Content-Type":"text/event-stream"}} : {});
+			Object.defineProperty(result, "url", { value:String(url) });
+			return result;
 		};
 	}, { fixture: createSiwcMock.toString(), root });
 	const button = name => page.getByRole("button", { name, exact:true });
@@ -79,11 +100,52 @@ export async function verifySiwc({ application, page, root, project, submit, idl
 	await button("连接并使用").click();
 	await page.getByRole("dialog").waitFor({ state:"hidden" });
 	assert.equal((await snapshot()).settings.chatgpt.transport, "direct");
+	if (process.argv.includes("--siwc-stall")) {
+		await application.evaluate(() => { globalThis.planTest.stall = true; });
+		await submit("等待测试");
+		await exact("正在推理").waitFor();
+		await button("延长等待 2 分钟").waitFor({timeout:75_000});
+		await page.reload();
+		await button("延长等待 2 分钟").waitFor();
+		await page.getByText(/连续三分钟没有可见正文/).first().waitFor({timeout:140_000});
+		await idle();
+		const [ms, calls] = await application.evaluate(() => [globalThis.planTest.duration, globalThis.planTest.calls]);
+		assert.equal(calls, 1);
+		assert.ok(ms >= 179_000 && ms < 190_000, String(ms));
+		const failed = (await snapshot()).messages.at(-1);
+		assert.equal(failed.stopReason, "error");
+		assert.equal(failed.subscriptionUsageUnconfirmed, true);
+		assert.doesNotMatch(JSON.stringify(failed), /PRIVATE_SENTINEL/);
+		if (screenshots) await page.screenshot({ path: join(screenshots, "siwc-stall.png"), scale:"css" });
+		console.log("✓ Packaged real-clock silent stream stopped after", ms, "ms without retry");
+		return;
+	}
 	await submit("首段测试");
+	await exact("已连接，等待正文").waitFor();
+	// Advance the fixture renderer only. Main-process timer boundaries are tested with mock timers.
+	await page.evaluate(() => { const original = Date.now; Date.now = () => original() + 65_000; window.restoreTestClock = () => { Date.now = original; }; });
+	const extend = button("延长等待 2 分钟");
+	await extend.waitFor();
+	assert.ok(await extend.evaluate(el => {
+		const r = el.getBoundingClientRect();
+		return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+	}));
+	await extend.focus();
+	if (screenshots) await page.screenshot({ path: join(screenshots, "siwc-wait.png"), scale:"css" });
+	await page.keyboard.press("Enter");
+	await exact("已延长等待 2 分钟").waitFor();
+	await page.evaluate(() => window.restoreTestClock());
+	await application.evaluate(() => globalThis.planTest.preview());
 	await exact("独立授权首段").waitFor();
+	await page.waitForFunction(() => /^00:0[2-9]$/.test(document.querySelector(".cc-dock-timer")?.textContent ?? ""));
+	const before = await page.locator(".cc-dock-timer").textContent();
 	await page.reload();
 	await exact("独立授权首段").waitFor();
 	assert.ok(await button("停止任务").isVisible());
+	await page.waitForFunction(() => document.querySelector(".cc-dock-timer")?.textContent !== "00:00");
+	assert.ok((await page.locator(".cc-dock-timer").textContent()) >= before);
+	assert.equal(await application.evaluate(() => globalThis.planTest.calls), 1);
+	if (screenshots) await page.screenshot({ path: join(screenshots, "siwc-reload.png"), scale:"css" });
 	await application.evaluate(() => globalThis.planTest.complete());
 	await exact("独立授权首段与结尾").waitFor();
 	await idle();
