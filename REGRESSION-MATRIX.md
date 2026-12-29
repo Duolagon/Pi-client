@@ -43,6 +43,13 @@
 | PI-037 | test/subscription-unconfirmed.test.ts | 运行 test/subscription-session-errors.test.ts 和 --subscription-smoke，覆盖取消重载、部分确认、回执重放、缺累计值、完成前后旧基线及延迟回执 | 未确认用量单独标识，已确认部分保留，各轮只记新增量，无累计基线不复用线程 |
 | PI-038 | test/siwc-integration.test.ts | 联跑 test/siwc-auth.test.ts 和 --siwc，切换账号、重启、并发刷新、撤销未应用的授权，模拟模型目录异常与代理拒绝 | 注册和凭据隔离，旧连接保留，重启重新查目录，代理连接头无令牌，退出后无法继续调用 |
 | PI-039 | test/siwc-adversarial.test.ts | 联跑 test/siwc-responses.test.ts、test/siwc-integration.test.ts 和 --siwc，注入令牌失效、同一数据包内撤销、提前断流、空增量、10001 帧和多轮工具 | 无完成确认不交付工具，只有有效进展延长等待，预览连续，已确认回执保留，取消后不转付费 API |
-| PI-040 | test/subscription-session-errors.test.ts | 关闭线程但保持管道，延迟成功 3.3 秒和回执 250 毫秒，注入部分答案、未知阶段、模型改派和空中断回执 | 关闭即结束，核实所属轮次，完整答案只交付一次，中断确认须有事件，显式不兼容才可选择旧模式 |
+| PI-040 | test/subscription-session-errors.test.ts | 上一轮完成后在下次续接确认时才送达关闭通知，关闭线程但保持管道，延迟成功 3.3 秒和回执 250 毫秒，注入部分答案、未知阶段、模型改派和空中断回执 | 关闭即结束，核实所属轮次，完整答案只交付一次，中断确认须有事件，显式不兼容才可选择旧模式 |
 | PI-041 | test/subscription-pricing.test.ts | 联跑 test/chatgpt-rate-limits.test.ts 和 test/subscription-unconfirmed.test.ts，重放 272000 与 272001 输入、两档缓存、改派、多个额度组和缺失用量 | 逐笔计价，重启后限额一致，额度更新按组隔离，未知消耗不冒充零消耗 |
 | PI-042 | test/siwc-responses.test.ts | 同跑 test/siwc-integration.test.ts 和 --siwc，检查函数分组、外部命名空间、HTTP 429、流内到限、503 与不支持能力 | 仅交付 pi 分组的函数，错误区分处理，额度暂停期间不增加请求，手动刷新后才恢复，管理用量指向 ChatGPT |
+| PI-043 | test/siwc-live.test.ts | 重放无类型头、九段正文、合法参数、错误类型、错误来源、伪造首帧、过大帧、HTML 和 JSON | 只接受可信来源并验证首帧的缺头流，显式错误类型不放行 |
+| PI-044 | test/siwc-live.test.ts | 模拟 603 秒无正文、工具参数、推理、空白、部分正文、挂起请求和持续 630 秒可见正文，并运行 --siwc | 默认静默两分钟或三分钟无正文收尾，正常连续输出不截断，仅本轮可手动延长一次 |
+| PI-045 | test/siwc-live.test.ts | 联跑 test/siwc-adversarial.test.ts 和 --siwc，对照 14631 输入与 13 输出、正文矛盾、异源终态和中断 | 可信回执在拒绝交付时保留，错轮和未确认不冒充零消耗，不重复记账 |
+| PI-046 | test/siwc-socket.test.ts | 重放 235659 字符后追问两字，先发 codex.response.metadata，替换历史、编号、凭据、连接，注入发送后断开 | 仅同一已认证连接和匹配前缀可发送增量，不支持时发送前走完整 HTTP，已发送不自动重试 |
+| PI-047 | test/subscription-wait.test.ts | --siwc 中收到首段后等待两秒再重载 | 计时沿用宿主起点，正文恢复，未重发，新任务单独计时 |
+| PI-048 | test/siwc-live.test.ts | 打包执行 --siwc，真实形态缺头流配合键盘延长、重载、读取、限额、停止及退出 | 检查可见阶段、命中区域、记账与请求次数，用户界面能完成全链路 |
+| PI-049 | test/session-rpc-recovery.test.ts | 在读取权限及费用期间分别完成排队请求，与 test/composer-submissions.test.ts 的重排、编辑、撤回和重复草稿交叉验证 | 空闲状态和消息取自一致的事件版本，最后一条不遗漏，重复文本仍按提交编号独立交付 |

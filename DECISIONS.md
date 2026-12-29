@@ -55,3 +55,9 @@ Codex 隔离线程按项目编号区分阶段，分开处理部分答案与最�
 采用 [Responses 流式协议](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)，通过 Pi 执行工具。发出请求后，流中断、额度错误、输出不完整或取消均禁止自动重放。收到有效进展才延长等待。成功工具项须核对调用编号、名称和参数。历史、工具或模型改变时不得沿用原有加密推理。
 
 会话限额按请求模型累计，API 等值优先按回执模型和每次请求的输入档位计算。已确认的用量与未确认状态可以同时存在。账户剩余比例仅展示服务明确返回的数据。
+
+## PI-043 至 PI-048 · 长等待与会话续接
+
+[独立授权的限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)要求 HTTP 自带所需历史。[WebSocket 增量请求](https://developers.openai.com/api/docs/guides/websocket-mode)只能引用同一已认证连接上的回复。首选小输入走 HTTP，长输入在发送前尝试建连。只有通过终态、用量、权限和历史检查的普通文本回复可以留作下次续接。只缓存连接和校验摘要，空闲五分钟释放。压缩、改写、模型或凭据变化都不能复用旧游标。缓存命中量由回执决定。
+
+HTTP 响应类型显式不匹配时拒绝。缺失时只检查未重定向的固定 HTTPS 地址和 200 状态的流，首帧限 512 KiB，必须是请求模型的 response.created，终态须属于同一回复。回执独立于正文是否通过最终校验。没有可见输出的计时与网络空闲分开，内部增量不会无限延长等待。手动延长只影响当前未显示首段的请求。
