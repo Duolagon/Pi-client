@@ -36,7 +36,7 @@ const unsubscribe = window.pi.tools.onEvent(async (event) => {
 
 `permissions.onEvent` 与 `tools.onEvent` 订阅同一 `pi:controls:event`；按 type 区分。重载后重新读取清单，不靠事件缓存推断状态。设置已保存但 Pi 声明刷新失败时 API 会报错；执行守卫已经按新设置生效，重开会话后恢复声明。
 
-`ToolSearch` 支持关键词和 `select:ToolA,ToolB`，`max_results` 对两种方式均生效（默认 8，最多 30）。新一轮根据本条用户消息的意图预加载相应工具声明，也可在本轮调用中通过搜索按需加载。显式启用的低频工具保持直接声明，其余低频工具在新一轮按需加载。工具始终遵守权限与工具启停配置。
+`ToolSearch` 支持关键词和 `select:ToolA,ToolB`，`max_results` 对两种方式均生效（默认 8，最多 30）。关键词使用 Pi 的 searchCatalog 排序。用户输入触发的预加载只在当轮生效。工具搜索命中或成功调用后，Pi 当前分支的工具回执会让对应声明在后续轮次继续可见。回到加载前或切换到其他分支时，按目标分支重新计算。显式启用的低频工具保持直接声明。停用、子会话范围和权限审批在执行时仍然生效。
 
 ## 细粒度权限
 

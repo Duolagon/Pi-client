@@ -56,5 +56,13 @@
 | PI-050 | test/transcript-window.test.ts | 失败后分别接收流式片段、取消、API 回复、完整订阅回复，再重载长会话 | 仅完整订阅正文能证明后续成功，旧失败保留详情，当前失败仍可见。打包版另跑 --subscription-smoke 和 --siwc |
 | PI-051 | test/subscription-stream.test.ts | 分段答案后分别返回累计前缀、独立文本与跨块工具参数，再用 --subscription-stream 挡住结束事件 | 校验后的分段能在结束前显示，无重复、无参数泄漏，重载后仍显示准备工具，取消后提示消失 |
 | PI-052 | test/subscription-silence.test.ts | 在 8.42 秒出现首段后断流或送入空白、不可见字符、重复片段、事件噪声和工具流，另测正常长回复、确认缺失和迟到回执 | 无进展 120 秒或无新正文 180 秒发出一次中断，确认独立限时，回执至多结算一次。另跑 --subscription-stream --subscription-stall 和 test/subscription-controller.test.ts |
-| PI-053 | test/siwc-live.test.ts | 直连在首段后持续返回空白、交替片段、工具和推理，另跑 --siwc --siwc-stall | 到期切断流，无自动重发，无未确认工具。正常长回复超过十分钟可完成 |
+| PI-053 | test/siwc-live.test.ts | 直连在首段后持续返回空白、交替片段、工具和推理，另跑 --siwc --siwc-stall 和 test/siwc-socket.test.ts 中每 30 秒收包的五种场景 | 到期切断流，无自动重发，无未确认工具。正常长回复超过十分钟可完成 |
 | PI-054 | test/siwc-integration.test.ts | 交叉使用不同会话和编号，撤销授权。另跑 --subscription-stream --subscription-extend 和 --siwc | 仅当前请求可延长一次，重载保留确认，工具仅显示分类和字符数，停止后恢复空闲 |
+| PI-055 | test/tool-control-extension.test.ts | 先加载 ProcessQuery，重载并回复“要”，执行一次无副作用的模拟操作后复测。另跑 --subscription-process、--process-query 和 --siwc | 两次查询均成功，中间操作只执行一次。订阅和 Codex 主控保留声明，显式禁用、子会话及其他工具的延迟加载不受影响 |
+| PI-056 | test/tool-control-extension.test.ts | 覆盖全部延迟声明工具、并发精确搜索、失败回执、撤权、跨提供商、重启和切换分支 | 回退至加载前时隐藏，回到原分支时恢复。仅关键词匹配不保留。禁用后旧调用不能到达宿主 |
+| PI-057 | test/native-controller-loop.test.ts | 通过 CLI、订阅兼容和独立授权将写入、隐藏工具、未知工具、拒绝和参数错误放在同一批 | Pi 给每个调用独立回执，写入仅一次，未授权和非法调用零执行，下一次请求携带错误，模拟模型可继续 |
+| PI-058 | test/controller-safety.test.ts | 联跑 --siwc --siwc-guards 和 test/siwc-socket.test.ts，覆盖串行、并发、缓存轮换、跨传输重放及新引擎复用调用编号 | 仅交付一次，新响应和独立引擎可正常执行 |
+| PI-059 | test/controller-safety.test.ts | 对调 read 和 write，变更编号、命名空间、参数和完成顺序 | 整批拒绝并保留可信用量，合法终态正常执行 |
+| PI-060 | test/controller-safety.test.ts | 三条主控路径连续缺失 12 轮或换编号重排混合批次，另测成功纠正 | 不发起第 3 次相同失败请求，已成功的写入只执行一次，纠正后能继续 |
+| PI-061 | test/controller-safety.test.ts | 三条主控路径声明中文、标点、长名称工具并返回调用 | Pi 按原名调度并保存回执，直连声明与历史别名一致 |
+| PI-062 | test/controller-safety.test.ts | 仅历史含带点工具和回执，当前工具为空 | 发送成功，历史工具名有效，回执对应且不增加可执行工具 |

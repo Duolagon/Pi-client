@@ -146,7 +146,7 @@ await window.pi.mcp.save({
 
 `pi.mcp.list` 合并用户 `~/.pi/agent/mcp.json` 与项目 `.pi/mcp.json`；项目条目可只写 `enabled/exposure` 覆盖用户条目。`save` 保留已有 `env/headers/oauth/timeout` 等字段，只更新名称、命令、参数、URL、描述和启停；保存或删除后重启当前项目会话以重新加载 MCP。OAuth 型服务器仍需在终端运行 `pi mcp login <server>`；项目级 MCP 还要求项目信任。
 
-Pi 1.10.0 在后台连接 MCP。对于 `codemode` 或 `deferred` 服务，脚本按名称调用工具或用 `api()` 查询时才等待相应服务就绪。直接暴露给模型的工具可能延迟首轮请求，跨服务搜索也可能等待全部服务。桌面端沿用已有的工具权限与审批，暴露方式由 MCP 配置文件控制。详见[上游 MCP 说明](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/docs/mcp.md)。
+Pi 1.12.0 在后台连接 MCP。对于 `codemode` 或 `deferred` 服务，脚本按名称调用工具或用 `api()` 查询时才等待相应服务就绪。直接暴露给模型的工具可能延迟首轮请求，跨服务搜索也可能等待全部服务。桌面端沿用已有的工具权限与审批，暴露方式由 MCP 配置文件控制。详见[上游 MCP 说明](https://github.com/earendil-works/pi/blob/v1.12.0/packages/coding-agent/docs/mcp.md)。
 
 ## 会话分支、克隆和树导航
 
@@ -447,7 +447,7 @@ npm run check
 node --test test/*.test.ts
 ```
 
-Pi 引擎来自精确锁定的 `@earendil-works/pi-coding-agent@1.10.0` 与 `@earendil-works/pi-ai@1.10.0`，构建从已安装的 npm 包组装运行时，无需额外构建上游仓库。`package-lock.json` 记录解析结果和发布包 integrity；升级步骤见 [UPSTREAM.md](../UPSTREAM.md)。
+Pi 引擎来自精确锁定的 `@earendil-works/pi-coding-agent@1.12.0` 与 `@earendil-works/pi-ai@1.12.0`，构建从已安装的 npm 包组装运行时，无需额外构建上游仓库。`package-lock.json` 记录解析结果和发布包 integrity；升级步骤见 [UPSTREAM.md](../UPSTREAM.md)。
 
 `npm run build:backend` 只编译后端、preload、权限／导航扩展、会话读取辅助程序和原生 PTY helper，保留已有 UI 构建产物。首次构建使用完整的 `npm run build`。
 

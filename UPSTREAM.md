@@ -6,10 +6,11 @@
 
 | 依赖 | 精确版本 | 用途 |
 | --- | --- | --- |
-| `@earendil-works/pi-coding-agent` | `1.10.0` | RPC 进程、原生会话管理及扩展 API |
-| `@earendil-works/pi-ai` | `1.10.0` | 模型类型、目录和内容处理 |
-| `@earendil-works/pi-agent-core` | `1.10.0` | 消息协议类型 |
-| `@earendil-works/pi-schema` | `1.10.0` | 扩展工具参数与模式定义 |
+| `@earendil-works/pi-coding-agent` | `1.12.0` | RPC 进程、原生会话管理及扩展 API |
+| `@earendil-works/pi-ai` | `1.12.0` | 模型类型、目录、内容处理和 Responses 工具声明转换 |
+| `@earendil-works/pi-agent-core` | `1.12.0` | 消息协议和执行循环回归测试 |
+| `@earendil-works/pi-codemode` | `1.12.0` | 工具检索复用上游 searchCatalog 排序 |
+| `@earendil-works/pi-schema` | `1.12.0` | 扩展工具参数与模式定义 |
 | `undici` | `8.12.4` | 与 Pi 一致的 HTTP 客户端 |
 | `@anthropic-ai/claude-agent-sdk` | `0.3.325` | 本机 Claude Code 的 core SDK / helper |
 
@@ -25,7 +26,7 @@
 
 工具参数中的前导 `@` 属于文件名。桌面端按字面路径检查权限，在交给可能把 `@` 当作引用前缀的原生文件工具前给这类相对路径加上 `./`。输入框的 `@` 文件引用另行解析。升级时应验证 `@dir` 和 `dir` 同时存在时的读、写、编辑与符号链接权限。
 
-桌面扩展通过 `session_before_compact` 和 `session_before_tree` 调用上游 `compact` 与 `generateBranchSummary`，在每段请求前检查额度，返回后用公开接口 [pi.appendUsage](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/docs/extensions.md#piappendusagerecord) 写入用量。该接口同步执行，返回值为空。写入后从只读会话视图核对新条目，用其 ID 合并额度回执和 `entry_appended` 事件。缺少接口或无法核对写入时停止摘要。
+桌面扩展通过 `session_before_compact` 和 `session_before_tree` 调用上游 `compact` 与 `generateBranchSummary`，在每段请求前检查额度，返回后用公开接口 [pi.appendUsage](https://github.com/earendil-works/pi/blob/v1.12.0/packages/coding-agent/docs/extensions.md#piappendusagerecord) 写入用量。该接口同步执行，返回值为空。写入后从只读会话视图核对新条目，用其 ID 合并额度回执和 `entry_appended` 事件。缺少接口或无法核对写入时停止摘要。
 
 后台子任务的用量按任务 ID 和轮次去重。已写入原生会话的费用由 Pi 统计，桌面端另计尚未写入的子任务消耗。恢复时分别核对用量和通知交付，避免通知重试产生重复费用。
 
@@ -57,6 +58,7 @@ node --test test/*.test.ts
 
 | 日期 | Pi 版本 | 变更与验证范围 |
 | --- | --- | --- |
+| 2026-12-31 | [`1.12.0`](https://github.com/earendil-works/pi/releases/tag/v1.12.0) | 对齐 Pi 直接依赖，显式引用已随引擎分发的 pi-codemode。验证工具发现、分支恢复、混合调用、执行权限、模型别名和订阅等待。新版内置目录不含 openai/o3，旧配置测试通过 models.json 明确注册。 |
 | 2026-12-12 | [`1.10.0`](https://github.com/earendil-works/pi/releases/tag/v1.10.0) | 四项 Pi 依赖同步更新。接入公开用量接口、DeepSeek 模型配置与响应事件。验证摘要去重、子任务停止与恢复、HTTP 重试、旧会话和打包后的交互。 |
 | 2026-11-17 | `1.5.2` | 建立独立客户端仓库，保留桌面源码与原型入口；通过 npm 精确版本集成。后端回归和打包验收流程见接口文档。 |
 
