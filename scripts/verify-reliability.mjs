@@ -66,6 +66,88 @@ export function reliabilityCases({ application, page, project, snapshot, ready, 
 				await resize(...size);
 			}
 		},
+		async "job-steering"() {
+			await page.evaluate(() => window.pi.saveSettings({ permission: "auto", theme: "light" }));
+			await ready();
+			try {
+				await submit("下一步追问验证");
+				await page.waitForFunction(async () => (await window.pi.snapshot()).state?.isStreaming === true);
+				const end = Date.now() + 10000;
+				while (!await access(join(project, "step.started")).then(() => true, () => false)) {
+					assert.ok(Date.now() < end, "foreground tool failed to start");
+					await page.waitForTimeout(50);
+				}
+				const question = "当前作业进度如何";
+				await input().fill(question);
+				await input().press("Enter");
+				await page.getByRole("region", { name: "排队的指令" }).getByText(question).waitFor();
+				assert.deepEqual((await snapshot()).queuedPromptGroups.steering, [question]);
+				await writeFile(join(project, "step.finish"), "");
+				await page.getByText("已在第一个工具结束后收到追问", { exact: true }).waitFor();
+				await idle();
+				const state = await snapshot();
+				assert.deepEqual(state.queuedMessages, []);
+				assert.equal(state.messages.filter(m => m.role === "user" && JSON.stringify(m.content).includes(question)).length, 1);
+				assert.doesNotMatch(JSON.stringify(state.messages), /未在下一步收到追问/);
+			} finally {
+				await page.evaluate(() => window.pi.saveSettings({ permission: "ask", theme: "light" }));
+			}
+		},
+		async "job-progress"() {
+			await page.evaluate(() => window.pi.saveSettings({ permission: "auto", theme: "light" }));
+			await ready();
+			const id = (await snapshot()).active.id;
+			const jobs = () => page.evaluate(id => window.pi.monitors.list(id), id);
+			try {
+				await submit("后台作业与前台轮询验证");
+				const status = page.getByRole("region", { name: "本轮本机后台命令" });
+				await status.getByText(/进度 1\/2/).waitFor({ timeout: 8000 });
+				await idle();
+				const pending = await jobs();
+				assert.equal(pending.length, 1);
+				assert.equal(pending[0].status, "running");
+				const state = await snapshot();
+				assert.ok(state.messages.some(m => m.role === "toolResult" && m.details?.waiting_for === pending[0].id));
+				assert.doesNotMatch(JSON.stringify(state.messages), /意外的轮询续轮/);
+				await shot("progress");
+				// Interrupt an unrelated new turn while the older job continues.
+				// Its notification must not consume the paused question.
+				await submit("停止生成验证");
+				await page.locator(".cl-transcript").getByText(/^流式恢复验证：/).first().waitFor();
+				const question = "为啥执行了这么久";
+				await input().fill(question);
+				await input().press("Enter");
+				await page.getByRole("region", { name: "排队的指令" }).getByText(question).waitFor();
+				await button("停止任务").click();
+				await idle();
+				const paused = page.getByText("1 条已暂停，需撤回后发送", { exact: true });
+				await paused.waitFor();
+				await status.getByText(/进度 1\/2/).waitFor();
+				assert.equal((await jobs())[0].status, "running");
+				await input().fill("进度查询期间保留的草稿");
+				await application.evaluate(({ powerMonitor }) => {
+					powerMonitor.emit("suspend");
+					powerMonitor.emit("resume");
+				});
+				assert.ok((await jobs())[0].resumedAt);
+				await writeFile(join(project, "job.finish"), "done");
+				await page.getByText("已收到一次后台完成通知", {exact:true}).waitFor({timeout: 10000});
+				await idle();
+				assert.equal(await input().inputValue(), "进度查询期间保留的草稿");
+				assert.equal((await jobs())[0].progress.completed, 2);
+				const result = await snapshot();
+				assert.equal(result.messages.filter(m => m.customType === "desktop_shell_event").length, 1);
+				assert.equal(result.messages.filter(m => m.role === "user" && JSON.stringify(m.content).includes(question)).length, 0);
+				assert.deepEqual(result.queuedMessages, [question]);
+				await paused.waitFor();
+				await shot("wake-paused");
+				await button("撤回到输入框").click();
+				await page.waitForFunction(q => document.querySelector('[aria-label="输入任务"]')?.value.includes(q), question);
+				await input().fill("");
+			} finally {
+				await page.evaluate(() => window.pi.saveSettings({permission: "ask", theme: "light"}));
+			}
+		},
 		async queue() {
 			const text = "重启前排队验证";
 			await submit(text);
@@ -79,6 +161,7 @@ export function reliabilityCases({ application, page, project, snapshot, ready, 
 			await ready();
 			assert.deepEqual((await snapshot()).queuedMessages, [text]);
 			await restart();
+			await page.getByText("1 条已暂停，需撤回后发送", {exact:true}).waitFor();
 			await shot("recovered");
 			const state = await snapshot();
 			assert.deepEqual(state.queuedMessages, [text]);
@@ -101,15 +184,15 @@ export function reliabilityCases({ application, page, project, snapshot, ready, 
 			const before = await snapshot();
 			assert.deepEqual(before.queuedMessages, [queued]);
 			assert.ok(before.turn?.active);
-			const originalId = before.queuedPromptGroups.items.followUp[0].id;
+			const originalId = before.queuedPromptGroups.items.steering[0].id;
 			await shot("kill-before");
 			for (const crash of [true, false]) {
 				await restart(crash);
 				await button("撤回到输入框").waitFor();
 				const current = await snapshot();
 				assert.deepEqual(current.queuedMessages, [queued]);
-				assert.equal(current.queuedPromptGroups.items.followUp[0].id, originalId);
-				assert.equal(current.queuedPromptGroups.items.followUp[0].paused, true);
+				assert.equal(current.queuedPromptGroups.items.steering[0].id, originalId);
+				assert.equal(current.queuedPromptGroups.items.steering[0].paused, true);
 				const users = current.messages.filter(m => m.role === "user");
 				assert.equal(users.length, 1);
 				assert.ok(JSON.stringify(users[0].content).includes(first));

@@ -201,6 +201,9 @@ interface LiveMonitor {
 	partialChunk: string;
 	flushTimer?: NodeJS.Timeout;
 	timeoutTimer?: NodeJS.Timeout;
+	remainingMs?: number;
+	armedAt?: number;
+	suspendedAt?: number;
 	recentSentAt: number[];
 	flushing: boolean;
 	terminated: boolean;
@@ -218,6 +221,7 @@ export class MonitorService {
 	private monitors = new Map<string, LiveMonitor>();
 	private listeners = new Set<(event: MonitorEvent) => void>();
 	private closing = false;
+	private suspended = false;
 	private coalesceMs: number;
 	private guard: HostResourceGuard;
 
@@ -415,13 +419,44 @@ export class MonitorService {
 			shell: { entries: [], baseSeq: 0, cursor: 0, chars: 0, partial: { stdout: "", stderr: "" } },
 		};
 		this.monitors.set(id, live);
-		live.timeoutTimer = setTimeout(() => {
-			void this.terminate(id, "timed_out", { reason: "timed_out", notify: true, confirmExit: true });
-		}, timeoutMs);
-		live.timeoutTimer.unref?.();
+		live.remainingMs = timeoutMs;
+		if (this.suspended) live.suspendedAt = now;
+		else this.armShellTimeout(live);
 		this.startCommand(live, command, params.workingDirectory, params.env, params.sandboxProfileFile);
 		this.emit({ type: "monitor_updated", monitor: structuredClone(record) });
 		return structuredClone(record);
+	}
+
+	private armShellTimeout(live: LiveMonitor) {
+		live.armedAt = performance.now();
+		const timer = setTimeout(() => {
+			if (live.timeoutTimer !== timer || live.terminated) return;
+			void this.terminate(live.record.id, "timed_out", { reason: "timed_out", notify: true, confirmExit: true });
+		}, Math.max(1, Math.ceil(live.remainingMs!)));
+		live.timeoutTimer = timer;
+		timer.unref?.();
+	}
+
+	// Freeze only managed shell deadlines. Never restart a command on wake.
+	setSuspended(suspended: boolean) {
+		if (this.closing || this.suspended === suspended) return;
+		this.suspended = suspended;
+		const now = Date.now();
+		for (const live of this.monitors.values()) {
+			if (!live.shell || live.terminated) continue;
+			if (suspended) {
+				clearTimeout(live.timeoutTimer);
+				live.timeoutTimer = undefined;
+				live.remainingMs = Math.max(0, live.remainingMs! - (performance.now() - live.armedAt!));
+				live.suspendedAt = now;
+			} else if (live.suspendedAt !== undefined) {
+				live.record.suspendedMs = (live.record.suspendedMs ?? 0) + Math.max(0, now - live.suspendedAt);
+				live.record.resumedAt = now;
+				live.suspendedAt = undefined;
+				this.armShellTimeout(live);
+				this.emit({ type: "monitor_updated", monitor: structuredClone(live.record) });
+			}
+		}
 	}
 
 	shellOutputStatus(id: string) {
@@ -510,6 +545,13 @@ export class MonitorService {
 		return matching.length;
 	}
 
+	// An unrelated conversation, a previous turn, or multiple possible targets
+	// cannot establish which command the model is waiting on.
+	waitTarget(conversationId: string, runId: string): string | undefined {
+		const running = this.runningShellsForRun(conversationId, runId);
+		return running.length === 1 && !running[0].terminated ? running[0].record.id : undefined;
+	}
+
 	countRunningShellsForRun(conversationId: string, runId: string): number {
 		return this.runningShellsForRun(conversationId, runId).length;
 	}
@@ -539,6 +581,12 @@ export class MonitorService {
 	private pushShellLine(live: LiveMonitor, stream: "stdout" | "stderr", raw: string): void {
 		const buffer = live.shell!;
 		const text = raw.length > MAX_SHELL_LINE_CHARS ? `${raw.slice(0, MAX_SHELL_LINE_CHARS)}…` : raw;
+		// Accept an explicit progress marker only. Line counts and elapsed time
+		// cannot establish the number of completed steps.
+		const marker = stream === "stdout" && /^progress[ :=]+(\d{1,9})\s*\/\s*(\d{1,9})\s*$/i.exec(text.trim());
+		if (marker && +marker[2] > 0 && +marker[1] <= +marker[2]) {
+			live.record.progress = { completed: +marker[1], total: +marker[2] };
+		}
 		buffer.entries.push({ stream, text });
 		buffer.chars += text.length;
 		while (buffer.chars > MAX_SHELL_OUTPUT_CHARS && buffer.entries.length > 1) {
@@ -586,6 +634,15 @@ export class MonitorService {
 			observer.observe(source, chunk);
 			if (live.shell) {
 				const text = chunk.toString("utf8").replace(/\0/g, "");
+				if (!text) return;
+				live.record.lastOutputAt = live.record.updatedAt = Date.now();
+				if (!live.flushTimer) {
+					live.flushTimer = setTimeout(() => {
+						live.flushTimer = undefined;
+						if (!live.terminated) this.emit({ type: "monitor_updated", monitor: structuredClone(live.record) });
+					}, 500);
+					live.flushTimer.unref?.();
+				}
 				const parts = (live.shell.partial[source] + text).split(/\r?\n/);
 				live.shell.partial[source] = parts.pop() ?? "";
 				for (const line of parts) this.pushShellLine(live, source, line);

@@ -224,20 +224,23 @@ export function isChecklistStale(opts: {
 
 /** Compute live elapsed + silence/activity status for a background shell or monitor. */
 export function computeMonitorTiming(
-	mon: { status: string; createdAt?: number; updatedAt?: number; timeoutMs?: number },
+	mon: { status: string; createdAt?: number; updatedAt?: number; timeoutMs?: number; suspendedMs?: number; resumedAt?: number; kind?: string; lastOutputAt?: number },
 	now: number,
 ): MonitorTiming {
 	const createdAt = typeof mon.createdAt === "number" && mon.createdAt > 0 ? mon.createdAt : now;
 	const updatedAt = typeof mon.updatedAt === "number" && mon.updatedAt > 0 ? mon.updatedAt : createdAt;
 	const isRunning = mon.status === "running";
 	const endTime = isRunning ? now : updatedAt;
-	const elapsedMs = Math.max(0, endTime - createdAt);
-	const idleMs = isRunning ? Math.max(0, now - updatedAt) : 0;
+	const elapsedMs = Math.max(0, endTime - createdAt - (mon.suspendedMs ?? 0));
+	const idleMs = isRunning ? Math.max(0, now - Math.max(updatedAt, mon.resumedAt ?? 0)) : 0;
 	const stale = isRunning && idleMs >= 120_000;
 
 	const elapsedLabel = isRunning ? `已运行 ${formatDurationBrief(elapsedMs)}` : `用时 ${formatDurationBrief(elapsedMs)}`;
 	const activityLabel = isRunning
-		? stale
+		? mon.kind === "shell" && mon.resumedAt && (!mon.lastOutputAt || mon.lastOutputAt < mon.resumedAt)
+			? "唤醒后暂无输出"
+			: mon.kind === "shell" && !mon.lastOutputAt ? "等待首次输出"
+			: stale
 			? `静默 ${formatDurationBrief(idleMs)}`
 			: idleMs < 5000
 				? "刚刚有输出"

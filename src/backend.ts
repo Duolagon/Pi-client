@@ -208,6 +208,7 @@ import { rootCertificates } from "node:tls";
 import type { SkillDefinitionEntry, SkillRemoveInput, SkillSaveInput } from "./skill-registry.ts";
 import { TodoService } from "./todo-service.ts";
 import type { TodoCreateInput, TodoEvent, TodoGetInput, TodoListInput, TodoRecord, TodoUpdateInput } from "./todo-types.ts";
+import { delayedShell } from "./delayed-shell.ts";
 import { MonitorService, shellStatus } from "./monitor-service.ts";
 import type { MonitorEvent, MonitorRecord, MonitorStartInput } from "./monitor-types.ts";
 import { assessExecution } from "./sandbox-diagnostic.ts";
@@ -3906,6 +3907,9 @@ export class DesktopService {
 			const task = this.store.tasks.find((item) => item.conversationId === conv.id);
 			const runtime = this.runtimes.get(conv.id);
 			const ownerRunId = this.shellRunOwner(runtime, context.signal);
+			const delay = ownerRunId && !task ? delayedShell(String(input.command)) : undefined;
+			const pending = ownerRunId && delay?.checking ? this.monitors.waitTarget(conv.id, ownerRunId) : undefined;
+			if (pending && delay?.simple) return { shell_id: pending, waiting_for: pending, status: "running" };
 			const record = this.monitors.startShell({
 				conversationId: conv.id,
 				rootConversationId: this.rootConversationId(conv.id),
@@ -3917,7 +3921,7 @@ export class DesktopService {
 				description: typeof input.description === "string" ? input.description : undefined,
 				timeout: input.timeout as number | undefined,
 			});
-			return { shell_id: record.id, status: "running", description: record.description };
+			return { shell_id: record.id, status: "running", description: record.description, ...(pending && { yieldTurn: true }) };
 		}
 		if (request.tool === "BashOutput" || request.tool === "KillShell") {
 			const id = String(request.tool === "BashOutput" ? input.bash_id : input.shell_id);
@@ -4019,6 +4023,7 @@ export class DesktopService {
 		return this.delegation.handle(context, request.tool, input);
 	}
 
+	setSystemSuspended(suspended: boolean) { this.monitors.setSuspended(suspended); }
 	subscribeMonitors(listener: (event: MonitorEvent) => void): () => void { return this.monitors.subscribe(listener); }
 	async listMonitors(conversationId?: string): Promise<MonitorRecord[]> {
 		await this.operation;

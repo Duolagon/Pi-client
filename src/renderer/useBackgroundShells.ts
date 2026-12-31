@@ -14,7 +14,7 @@ export function useBackgroundShells(api: DesktopAPI): Record<string, MonitorReco
 				const record = event.monitor;
 				setShells((current) => {
 					const previous = current[id];
-					if (record.status === "running" && previous?.status === "running") return current;
+					if (record.status === "running" && previous && previous.status !== "running") return current;
 					return { ...current, [id]: record };
 				});
 			} else {

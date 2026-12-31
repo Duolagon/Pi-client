@@ -1576,7 +1576,8 @@ function describeTool(name: string, args: unknown, output: string | undefined, s
 		return {
 			verb: a.outside_sandbox_reason ? "申请沙箱外命令" : "命令",
 			target: cmd,
-			badge: status === "done" ? (asRecord(details).background === true || a.run_in_background === true ? "后台运行" : "完成") : undefined,
+			badge: status === "done" ? (asRecord(details).waiting_for ? "等待完成通知"
+				: asRecord(details).background === true || a.run_in_background === true ? "后台运行" : "完成") : undefined,
 			treeSummary: firstLine,
 		};
 	}

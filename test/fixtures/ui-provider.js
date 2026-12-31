@@ -59,6 +59,31 @@ export default function uiProvider(pi) {
 				fast.setResponses([fauxAssistantMessage("当前工具列表没有进程查询工具，只有网页搜索类工具。")]);
 				return fast.provider.streamSimple(model, context, streamOptions);
 			}
+			if (prompt === "下一步追问验证" || prompt === "当前作业进度如何") {
+				const response = prompt === "当前作业进度如何" ? fauxAssistantMessage("已在第一个工具结束后收到追问") :
+					!results.length ? fauxAssistantMessage(fauxToolCall("bash", {
+						command: "echo started > step.started; while [ ! -f step.finish ]; do sleep 0.1; done",
+						timeout: 30,
+					}), { stopReason: "toolUse" }) : fauxAssistantMessage("未在下一步收到追问");
+				fast.setResponses([response]);
+				return fast.provider.streamSimple(model, context, streamOptions);
+			}
+			if (prompt.includes("后台进度演示") && prompt.includes("shell_id=")) {
+				fast.setResponses([fauxAssistantMessage("已收到一次后台完成通知")]);
+				return fast.provider.streamSimple(model, context, streamOptions);
+			}
+			if (prompt === "后台作业与前台轮询验证") {
+				const call = args => fauxAssistantMessage(fauxToolCall("bash", args), { stopReason: "toolUse" });
+				const done = context.messages.slice(index + 1).some(m =>
+					JSON.stringify(m.content ?? "").includes("后台命令已完成"));
+				fast.setResponses([done ? fauxAssistantMessage("已收到一次后台完成通知") :
+					!results.length ? call({ command: "echo 'progress 1/2'; while [ ! -f job.finish ]; do sleep 0.1; done; echo 'progress 2/2'",
+						description: "后台进度演示", timeout: 30, run_in_background: true }) :
+					results.length === 1 ? call({ command: 'sleep 280; cd "." && wc -l job.finish; ls -la job* 2>/dev/null; date',
+						timeout: 320, run_in_background: false, outside_sandbox_reason: null, description: "延时查询" }) :
+					fauxAssistantMessage("意外的轮询续轮")]);
+				return fast.provider.streamSimple(model, context, streamOptions);
+			}
 			if (prompt.startsWith("本地执行链回归 ")) {
 				const { name, args } = JSON.parse(prompt.slice("本地执行链回归 ".length));
 				if (!["bash", "read", "BashOutput"].includes(name)) throw new Error("Unexpected execution fixture");

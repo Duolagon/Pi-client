@@ -242,6 +242,27 @@ test("bash wrapper keeps foreground runs native and sends run_in_background to t
 	for (const command of ["sleep 29 && date", "sleep 30oops", "echo 'sleep 60'", "sleep 30 | cat"])
 		assert.deepEqual(prepare({ command }), { command });
 	assert.deepEqual(prepare({ command: "sleep 100", run_in_background: false }), { command: "sleep 100", run_in_background: false });
+	for (const command of [
+		'sleep 280; cd "/tmp/sample job" && wc -l result.jsonl; ls choices_* 2>/dev/null; date',
+		'cd "/tmp/sample job" && sleep 420 && date && wc -l result.jsonl && python3 -c "print(1)"',
+		"cd '/tmp/test' && sleep 240; date; wc -l result.jsonl",
+		'sleep 25; cd "/tmp/sample job" && ls -la choices_* 2>/dev/null; wc -l result.jsonl; date',
+		"sleep 60; date",
+		"cd /tmp && cat > sample.py <<'PY'\nprint(1)\nPY\nsleep 45; wc -l data.jsonl; date",
+	]) {
+		for (const flags of [{}, { run_in_background: false }, { outside_sandbox_reason: null },
+			{ run_in_background: false, outside_sandbox_reason: null }]) {
+			assert.deepEqual(prepare({ command, timeout: 500, ...flags }), { command, timeout: 500, run_in_background: true });
+		}
+	}
+	for (const input of [
+		{ command: "sleep 60; date", outside_sandbox_reason: "ask" },
+		{ command: "cat > test.py <<'EOF'\nsleep 60; date\nEOF", run_in_background: false },
+		{ command: "sleep 60; touch file", run_in_background: false },
+		{ command: "cd /tmp && sleep 60; rm file", run_in_background: false },
+		{ command: "printf 'sleep 60; date'", run_in_background: false },
+		{ command: "sleep 60; date", run_in_background: "false" },
+	]) assert.deepEqual(prepare(input), input);
 	assert.deepEqual(prepare({ command: "sleep 100", timeout: 90_000 }), { command: "sleep 100", timeout: 90_000 });
 	for (settings of [{ shellPath: "/bin/zsh" }, { shellCommandPrefix: "set -e" }]) {
 		const input = { command: "sleep 60; items=(a b); print -l $items" };
@@ -409,4 +430,50 @@ test("an implicit long sleep releases the foreground and its stop receipt surviv
 		await desktop.close();
 		await fixture.cleanup();
 	}
+});
+
+test("sleep freezes remaining shell time through duplicate suspend/resume without relaunch or duplicate notification", async t => {
+	const { monitors, delivered } = service();
+	t.after(() => monitors.close());
+	const opts = { conversationId: "parent", rootConversationId: "parent", ownerRunId: "turn", workingDirectory: tmpdir() };
+	const job = monitors.startShell({ ...opts, command: "sleep 10", timeout: 1.2 });
+	assert.equal(monitors.waitTarget("parent", "turn"), job.id);
+	assert.equal(monitors.waitTarget("parent", "old"), undefined);
+	assert.equal(monitors.waitTarget("sibling", "turn"), undefined);
+	await delay(550);
+	monitors.setSuspended(true);
+	monitors.setSuspended(true);
+	const other = monitors.startShell({ ...opts, command: "sleep 10", timeout: 0.1 });
+	assert.equal(monitors.waitTarget("parent", "turn"), undefined);
+	await delay(850);
+	assert.equal(monitors.get(job.id)?.status, "running");
+	assert.equal(monitors.get(other.id)?.status, "running");
+	await monitors.stop(other.id);
+	monitors.setSuspended(false);
+	monitors.setSuspended(false);
+	assert.ok(monitors.get(job.id)!.suspendedMs! >= 800);
+	assert.equal(monitors.get(other.id)?.status, "stopped");
+	await delay(200);
+	assert.equal(monitors.get(job.id)?.status, "running");
+	await waitFor(() => monitors.get(job.id)?.status === "timed_out", 900);
+	assert.equal(monitors.waitTarget("parent", "turn"), undefined);
+	await waitFor(() => delivered.some(item => item.details.shell_id === job.id));
+	assert.equal(delivered.filter(item => item.details.shell_id === job.id).length, 1);
+});
+
+test("bounded live progress events never consume output or treat stderr, invalid counts or elapsed time as progress", async t => {
+	const { monitors } = service();
+	t.after(() => monitors.close());
+	const updates: number[] = [];
+	monitors.subscribe(ev => {
+		if (ev.type === "monitor_updated" && ev.monitor.status === "running") updates.push(ev.monitor.eventCount);
+	});
+	const job = monitors.startShell({ conversationId: "parent", rootConversationId: "parent", workingDirectory: tmpdir(),
+		command: "echo 'progress 2/5'; echo 'progress 9/5'; echo 'progress 0/0'; echo 'progress 4/5' >&2; echo 'step 3/5'; sleep 10" });
+	await waitFor(() => updates.includes(5));
+	assert.deepEqual(updates, [0, 5]);
+	assert.deepEqual(monitors.get(job.id)?.progress, { completed: 2, total: 5 });
+	assert.ok(monitors.get(job.id)?.lastOutputAt);
+	assert.match(monitors.readShell(job.id).stdout, /progress 2\/5/);
+	assert.equal(monitors.readShell(job.id).stdout, "");
 });

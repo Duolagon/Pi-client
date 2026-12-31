@@ -248,7 +248,8 @@ export function LiveComposer({
 	const [referenceStatus, setReferenceStatus] = useState<{ key: string; statuses: FileReferenceAvailability[] }>();
 	const [selection, setSelection] = useState({ start: draft.length, end: draft.length });
 	const [editorFocused, setEditorFocused] = useState(false);
-	const [delivery, setDelivery] = useState<NonNullable<Prompt["streamingBehavior"]>>("followUp");
+	const [delivery, setDelivery] = useState<NonNullable<Prompt["streamingBehavior"]>>("steer");
+	useEffect(() => setDelivery("steer"), [snapshot.active?.id]);
 	const [addMenu, setAddMenu] = useState<"add" | "tier" | null>(null);
 	const addOpen = addMenu !== null;
 	const tier = tierChoices.find(item => item.value === snapshot.active?.codingTier) ?? tierChoices[0];
@@ -1377,8 +1378,8 @@ export function LiveComposer({
 									value={delivery}
 									disabled={disabled}
 									options={[
-										{ value: "followUp", label: "本轮结束后" },
 										{ value: "steer", label: "下一工具步骤" },
+										{ value: "followUp", label: "本轮结束后" },
 									]}
 									onChange={(val) => setDelivery(val as NonNullable<Prompt["streamingBehavior"]>)}
 								/>

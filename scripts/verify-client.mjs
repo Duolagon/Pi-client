@@ -2528,13 +2528,13 @@ async function verifyClient() {
 		await startStream();
 		const text = withImage ? "带图的立即发送回归检查" : "纯文本立即发送回归检查";
 		const timing = selectControl("补充指令发送时机");
-		assert.equal((await timing.textContent()).trim(), "本轮结束后");
+		assert.equal((await timing.textContent()).trim(), "下一工具步骤");
 		if (withImage) {
 			await timing.press("Enter");
 			await timing.press("ArrowDown");
 			const activeId = await timing.getAttribute("aria-activedescendant");
-			const steeringOption = page.getByRole("option", { name: /下一工具步骤/ });
-			assert.equal(activeId, await steeringOption.getAttribute("id"));
+			const followUpOption = page.getByRole("option", { name: /本轮结束后/ });
+			assert.equal(activeId, await followUpOption.getAttribute("id"));
 			const response = page.locator(".cl-transcript").getByText(/^流式恢复验证：/).first();
 			const length = (await response.textContent()).length;
 			await until(async () => (await response.textContent()).length > length + 5, "new streaming output");
@@ -2545,7 +2545,7 @@ async function verifyClient() {
 		if (withImage) await attachPicture();
 		await input.press("Enter");
 		await queue.waitFor();
-		await queue.getByText(withImage ? "下一工具步骤" : "本轮结束后", { exact: true }).waitFor();
+		await queue.getByText(withImage ? "本轮结束后" : "下一工具步骤", { exact: true }).waitFor();
 		await queue.getByRole("button", { name: "停止并发送队列", exact: true }).click();
 		await until(async () => Boolean(queuedUserMessage((await snapshot()).messages, text)), text);
 		await idle();

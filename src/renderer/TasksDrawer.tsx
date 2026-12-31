@@ -259,10 +259,11 @@ export function TasksDrawer({
 				setExtDetail((prev) => prev?.id === updated.id && updated.eventSequence >= prev.eventSequence ? updated : prev);
 			}
 		});
-		const unsubMonitors = window.pi.monitors?.onEvent?.(() => {
-			if (window.pi.monitors?.list) {
-				void window.pi.monitors.list().then(setMonitors).catch(() => {});
-			}
+		const unsubMonitors = window.pi.monitors?.onEvent?.(event => {
+			if (event.type === "monitor_removed") setMonitors(items => items.filter(item => item.id !== event.id));
+			else setMonitors(items => items.some(item => item.id === event.monitor.id)
+				? items.map(item => item.id === event.monitor.id ? event.monitor : item)
+				: [event.monitor, ...items]);
 		});
 		const unsubCron = window.pi.cron?.onEvent?.(() => {
 			if (window.pi.cron?.list) {
@@ -803,6 +804,7 @@ export function TasksDrawer({
 															{monTiming.activityLabel}
 														</span>
 													)}
+													{mon.progress && <span className="cc-eta-pill">进度 {mon.progress.completed}/{mon.progress.total}</span>}
 													{monTiming.timeoutLabel && <span className="cc-eta-pill">{monTiming.timeoutLabel}</span>}
 												</div>
 												<p className="cc-tool-ctrl-desc">

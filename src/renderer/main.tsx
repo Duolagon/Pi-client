@@ -196,7 +196,9 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const activeShellRecords = useMemo(() => Object.values(shellRecords)
 		.filter((shell) => shell.conversationId === snapshot?.active?.id), [shellRecords, snapshot?.active?.id]);
 	const turn = snapshot?.turn;
-	const liveTurnShells = activeShellRecords.filter((shell) => shell.ownerRunId === turn?.id && shell.status === "running");
+	const liveShells = activeShellRecords.filter(shell => shell.status === "running");
+	const liveTurnShells = liveShells.filter(shell => shell.ownerRunId === turn?.id);
+	const pausedCount = Object.values(snapshot?.queuedPromptGroups?.items ?? {}).flat().filter(item => item?.paused).length;
 	const stopInProgress = useRef<string | undefined>(undefined);
 	const [stoppingRunId, setStoppingRunId] = useState<string>();
 	const [sidebar, setSidebar] = useState(true);
@@ -2957,13 +2959,17 @@ function Desktop({ api }: { api: DesktopAPI }) {
 											</div>
 										</section>
 									)}
-									{turn && liveTurnShells.length > 0 && (
+									{liveShells.length > 0 && (
 										<section className="cc-turn-jobs" aria-label="本轮本机后台命令">
-											<div><strong>{liveTurnShells.length} 条本机后台命令正在运行</strong>
-												<small>{liveTurnShells.map((shell) => shell.description).join(" · ")}</small></div>
+											<div><strong>{liveShells.length} 条本机后台命令正在运行</strong>
+												<small title={liveShells.map(shell => shell.description).join(" · ")}>
+													{liveShells[0].progress ? `进度 ${liveShells[0].progress.completed}/${liveShells[0].progress.total}`
+														: liveShells[0].lastOutputAt ? `输出 ${liveShells[0].eventCount} 行` : "等待首次输出"}
+													{" · "}{liveShells[0].description}
+												</small></div>
 											<div className="cc-completion-actions">
 												<button type="button" className="secondary-button" onClick={openTaskManager}>查看后台任务</button>
-												{!running && <button type="button" className="secondary-button" disabled={stoppingRunId === turn.id}
+												{!running && turn && liveTurnShells.length > 0 && <button type="button" className="secondary-button" disabled={stoppingRunId === turn.id}
 													onClick={() => void stopTurn()}>停止本轮后台命令</button>}
 											</div>
 										</section>
@@ -2978,15 +2984,15 @@ function Desktop({ api }: { api: DesktopAPI }) {
 								<div ref={queueRef} className="cc-queue" role="region" aria-label="排队的指令">
 									<div className="cc-queue-head">
 										<span>
-											{running
-												? `${snapshot.state?.pendingMessageCount ?? 0} 条待发送指令`
-												: `已停止，${snapshot.state?.pendingMessageCount ?? 0} 条指令还在排队，可撤回后继续编辑`}
+											{pausedCount
+												? `${pausedCount} 条已暂停，需撤回后发送`
+												: `${snapshot.state?.pendingMessageCount ?? 0} 条待发送指令`}
 										</span>
 										<span className="cc-queue-actions">
 											<button type="button" className="cc-mini-btn" disabled={Boolean(queueActionId)} onClick={() => void actOnQueue("withdraw")}>
 												撤回到输入框
 											</button>
-											{running && !Object.values(snapshot.queuedPromptGroups?.items ?? {}).some(items => items.some(item => item?.paused)) && (
+											{running && !pausedCount && (
 												<button type="button" className="cc-mini-btn primary" title="中止现在的任务并发送所有排队指令" disabled={Boolean(queueActionId)} onClick={() => void actOnQueue("send")}>
 													停止并发送队列
 												</button>

@@ -25,6 +25,10 @@ export interface MonitorRecord {
 	error?: string;
 	/** Background shells: characters of output produced so far (including dropped ones). */
 	outputChars?: number;
+	lastOutputAt?: number;
+	suspendedMs?: number;
+	resumedAt?: number;
+	progress?: { completed: number; total: number };
 }
 
 export interface MonitorStartInput {

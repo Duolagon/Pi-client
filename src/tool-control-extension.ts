@@ -1,3 +1,4 @@
+import { delayedShell } from "./delayed-shell.ts";
 import { timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile, rename, writeFile } from "node:fs/promises";
@@ -927,7 +928,7 @@ function registerBackgroundBash(pi: ExtensionAPI, host: { url: string; token: st
 			...(template.promptGuidelines ?? []),
 			child
 				? "Keep delayed checks in the foreground and await their output before returning to the parent. Any shells still running when this task finishes will be stopped."
-				: "For a delayed status check with the default shell settings, set run_in_background=true and continue on the completion notice. For a later check without a running shell, use ScheduleWakeup. Check a known shell with BashOutput status_only=true and read new lines only when needed.",
+				: "For multi-step jobs you write, print progress N/T on its own line as each step finishes. After launching a background job, report its status and end the turn. Completion wakes you automatically. Never sleep or poll for a tracked job. For a later check without a running shell, use ScheduleWakeup. Check a known shell with BashOutput status_only=true and read new lines only when needed.",
 			"Never detach heavy jobs with nohup ... & in foreground bash (use run_in_background: true so the host tracks and cleans up the process tree). Reserve at least 2-3 CPU cores and bound total memory well below 50% of host RAM for parallel workloads.",
 		],
 		parameters: {
@@ -937,25 +938,25 @@ function registerBackgroundBash(pi: ExtensionAPI, host: { url: string; token: st
 				...(!child && process.env.PI_DESKTOP_HOST_APPROVAL === "1" ? {
 					outside_sandbox_reason: { type: "string", minLength: 1, maxLength: 180, description: "Request explicit one-time user approval to run one foreground executable by absolute path outside the macOS sandbox (no shell wrappers, expansions, redirects or pipelines). Explain why the sandbox prevents it. For process inspection use ProcessQuery instead. Never replay a compound command or retry a denial." },
 				} : {}),
-				run_in_background: { type: "boolean", description: "Return a shell_id immediately. With default Unix shell settings, parent calls beginning with a sleep of 30s or longer default to background. Subagents default to foreground. Set false to wait for the result inline." },
+				run_in_background: { type: "boolean", description: "Return a shell_id immediately. Parent delayed status checks run in the background even with false. A running job can supply its completion notice instead of a redundant poll. Subagents default to foreground." },
 				description: { type: "string", maxLength: 160, description: "Optional short label for the command" },
 			},
 			required: base.required ?? ["command"],
 		} as JsonSchema,
 		// Prepare before validation and permission hooks, so they see the same mode as the executor.
 		prepareArguments(raw) {
-			if (child || process.platform === "win32" || !raw || typeof raw !== "object" || !("command" in raw) || typeof raw.command !== "string" || "run_in_background" in raw || "outside_sandbox_reason" in raw) return raw;
-			const wait = /^\s*(?:(?:\/usr)?\/bin\/)?sleep[ \t]+(\d+(?:\.\d+)?)([smhd]?)[ \t]*(?=$|&&|;|\r?\n)/.exec(raw.command);
-			if (!wait) return raw;
-			const seconds = Number(wait[1]) * ({ s: 1, m: 60, h: 3600, d: 86400 }[wait[2] || "s"] ?? 1);
-			if (seconds < 30) return raw;
-			// Foreground callers can supply commands or timeouts outside the host shell's bounds.
+			if (child || process.platform === "win32" || !raw || typeof raw !== "object" ||
+				!("command" in raw) || typeof raw.command !== "string") return raw;
+			const { run_in_background: mode, outside_sandbox_reason: reason, ...args } = raw as Record<string, unknown>;
+			if (reason != null || (mode != null && mode !== false)) return raw;
+			const wait = delayedShell(raw.command);
+			if (!wait || (mode === false && !wait.checking)) return raw;
 			try {
 				const settings = pi.getSettings();
 				if (settings.shellPath || settings.shellCommandPrefix) return raw;
-				validateDesktopToolInput("BashBackground", raw);
+				validateDesktopToolInput("BashBackground", args);
 			} catch { return raw; }
-			return { ...raw, run_in_background: true };
+			return { ...args, run_in_background: true };
 		},
 		async execute(toolCallId, input, signal, onUpdate, ctx) {
 			const { run_in_background: background, description, outside_sandbox_reason: _reason, ...args } = input as { outside_sandbox_reason?: unknown; command: string; timeout?: number; run_in_background?: unknown; description?: unknown };
@@ -985,14 +986,21 @@ function registerBackgroundBash(pi: ExtensionAPI, host: { url: string; token: st
 				...(args.timeout === undefined ? {} : { timeout: args.timeout }),
 			});
 			const response = await postLoopbackJson(host.url, "/invoke", host.token, { tool: "BashBackground", toolCallId, input: params }, signal);
-			const record = response.body as { ok?: boolean; data?: { shell_id?: unknown }; error?: string } | undefined;
+			const record = response.body as { ok?: boolean; data?: { shell_id?: unknown; waiting_for?: unknown; yieldTurn?: boolean }; error?: string } | undefined;
 			if (!record || response.status < 200 || response.status >= 300 || record.ok !== true || typeof record.data?.shell_id !== "string")
 				throw new Error(record?.error ?? `Background Bash failed (${response.status})`);
 			const id = record.data.shell_id;
+			if (record.data.waiting_for === id) {
+				return {
+					content: [{ type: "text", text: "已跳过重复的延时查询，等待后台任务 " + id + " 完成通知。未执行查询命令。" }],
+					details: { background: true, waiting_for: id }, terminate: true,
+				};
+			}
 			return {
-				content: [{ type: "text", text: `Command running in background with ID: ${id}. Use BashOutput with bash_id "${id}" to read its output and KillShell to stop it.` }],
+				content: [{ type: "text", text: `Command running in background with ID: ${id}. Use BashOutput with bash_id "${id}" to read its output and KillShell to stop it. End this turn when waiting. Completion sends one notice. Do not sleep or poll.` }],
 				details: { ...record.data, background: true },
 				structuredContent: { shell_id: id, status: "running", background: true },
+				...(record.data.yieldTurn === true && { terminate: true }),
 			};
 		},
 	} as ToolDefinition);

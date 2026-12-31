@@ -134,8 +134,11 @@
 .cc-turn-jobs > div:first-child {
 	min-width: 0;
 }
+.cc-turn-jobs > div:first-child { flex: 1 1 170px; }
 .cc-turn-jobs small {
-	overflow-wrap: anywhere;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 .cc-task-attention {
 	padding-block: 0 8px;

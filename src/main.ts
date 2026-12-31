@@ -3,7 +3,7 @@ import { subscriptionId } from "./subscription-trace.ts";
 import { CHATGPT_PROVIDER } from "./chatgpt-types.ts";
 import { parseMultiAgentSettings } from "./multi-agent.ts";
 import { maximumImageDataLength, maximumPromptLength, type ComposerAttachment, type PromptImage } from "./composer-draft.ts";
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, Notification, safeStorage, screen, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, Notification, powerMonitor, safeStorage, screen, shell } from "electron";
 import { readFileSync, watch, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mkdir, stat } from "node:fs/promises";
@@ -868,6 +868,8 @@ void app.whenReady().then(async () => {
 		logDir,
 		onDiagnostic: (level, event, details) => log.write(level, event, details),
 	});
+	powerMonitor.on("suspend", () => service.setSystemSuspended(true));
+	powerMonitor.on("resume", () => service.setSystemSuspended(false));
 	ready = captureShellEnvironment().then(({ path, network }) => {
 		environment.PATH = path;
 		mergeNetworkEnvironment(environment, network);
