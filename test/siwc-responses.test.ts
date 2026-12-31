@@ -66,7 +66,9 @@ test("only a terminal validated call is replayed with encrypted reasoning, never
 			return sse(done);
 		}, AbortSignal.timeout(2000), () => {});
 	assert.deepEqual(input, [...base.projection.messages, reasoning, call, { type:"function_call_output",call_id:"call_1",output:"result" }]);
-	for (const bad of [{...call,name:"unauthorized"}, {...call,arguments:'{"a":1'}, {...call,arguments:'[]'}]) {
+	// Unregistered names are rejected by Pi (native-controller-loop.test.ts).
+	// Wire errors, including malformed names, still reject the entire response.
+	for (const bad of [{...call,name:"invalid name"}, {...call,arguments:'{"a":1'}, {...call,arguments:'[]'}]) {
 		const res = await run([{ ...done, response: { ...done.response, output: [bad] } }]);
 		assert.equal(res.reply, undefined);
 		assert.ok(res.error);

@@ -374,7 +374,12 @@ async function verifyClient() {
 		assert.deepEqual(pageErrors, []);
 		return;
 	}
-	const subscriptionStream = process.argv.includes("--subscription-stream");
+	const subscriptionProcess = process.argv.includes("--subscription-process");
+	if (subscriptionProcess && process.platform !== "darwin") {
+		console.log("Skipping macOS-only subscription process query");
+		return;
+	}
+	const subscriptionStream = subscriptionProcess || process.argv.includes("--subscription-stream");
 	if (subscriptionStream || process.argv.includes("--subscription-smoke")) {
 		const binary = join(root, "subscription-fixture.mjs");
 		await cp(join(repo, "test/fixtures/chatgpt-codex.mjs"), binary);
@@ -404,6 +409,33 @@ async function verifyClient() {
 			assert.equal(selected.contextWindow, 828400);
 			const text = value => page.getByText(value, { exact: true });
 			const events = () => readFile(join(root, "stream-events"), "utf8");
+			if (subscriptionProcess) {
+				await writeFile(join(root, "process-steps"), "");
+				await writeFile(join(project, "operation.txt"), "synthetic operation completed");
+				await submit("查看当前电脑为什么这么烫");
+				await text("是否复测？").waitFor();
+				await idle();
+				await page.reload();
+				await text("是否复测？").waitFor();
+				await submit("要");
+				await until(async () => {
+					const last = (await snapshot()).messages.at(-1);
+					return last?.role === "assistant" && (last.stopReason === "error" ||
+						last.content.some(block => block.text === "复测完成"));
+				}, "subscription process follow-up");
+				await idle();
+				const { messages } = await snapshot();
+				const last = messages.at(-1);
+				assert.equal(last.stopReason, "stop", last.errorMessage);
+				await text("复测完成").waitFor();
+				const receipts = messages.filter(m => m.role === "toolResult");
+				assert.deepEqual(receipts.map(m => m.toolName), ["ToolSearch", "ProcessQuery", "read", "ProcessQuery"]);
+				assert.ok(receipts.every(m => !m.isError));
+				assert.equal((await readFile(join(root, "process-steps"), "utf8")).trim().split("\n").length, 6);
+				assert.deepEqual(pageErrors, []);
+				console.log("✓ Subscription follow-up can recheck processes after a one-word confirmation without replay");
+				return;
+			}
 			await submit("SUB_FIRST");
 			await text("实时片段甲").waitFor();
 			await page.reload();

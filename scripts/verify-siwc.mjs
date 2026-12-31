@@ -29,7 +29,7 @@ export async function verifySiwc({ application, page, root, project, submit, idl
 				new Headers(options.headers).get("authorization") !== "Bearer mock-access-1" || options.redirect !== "error") throw Error("bad request");
 			const stream = new ReadableStream({ start(c) {
 				const send = data => c.enqueue(Buffer.from("data: " + JSON.stringify(data) + "\n\n"));
-				const response = {id:"resp_" + n, model:body.model};
+				const response = {id:"resp_" + (test.guards && n === 2 ? 1 : n), model:body.model};
 				send({ type:"response.created", response:{ ...response, status:"in_progress" } });
 				if (test.stall) {
 					test.started = Date.now();
@@ -47,18 +47,43 @@ export async function verifySiwc({ application, page, root, project, submit, idl
 				const id = "msg_" + n;
 				const message = { type: "message", id, phase:"final_answer", content:[] };
 				const text = value => done([{...message,content:[{type:"output_text",text:value}]}]);
+				if (test.guards) {
+					const read = { type:"function_call", namespace:"pi", id:"fc_1", name:"read", call_id:"call_same",
+						status:"completed", arguments:JSON.stringify({path:"plan-proof.txt"}) };
+					if (n <= 2) return done([read]);
+					if (n === 3) {
+						const item = {...read, id:"fc_3", call_id:"call_changed"};
+						send({type:"response.output_item.added", output_index:0, item:{...item,name:"WorktreeList",status:"in_progress",arguments:""}});
+						send({type:"response.function_call_arguments.delta", item_id:item.id, output_index:0, delta:"{}"});
+						return done([item]);
+					}
+					if (n <= 11 && !test.recovered) return done([{...read,name:"MissingFixture",id:"fc_"+n,call_id:"call_"+n,arguments:"{}"}]);
+					if (n === 6) return done([{ ...read, call_id: "call_user" }]);
+					return text("fixture end");
+				}
 				if (n === 2) {
 					const group = body.tools.find(t => t.type === "namespace" && t.name === "pi");
+					test.processDeclared = group.tools.some(t => t.name === "ProcessQuery");
+					test.deferred = !group.tools.some(t => t.name === "WorktreeList");
 					const name = group.tools.find(t => t.name.toLowerCase() === "read")?.name;
-					send({type:"response.output_item.added",output_index:1,item:{id:"f",type:"function_call",name,namespace:"pi"}});
-					send({type:"response.function_call_arguments.delta",output_index:1,item_id:"f",delta:JSON.stringify({path:"plan-proof.txt"})});
-					test.allowTool = () => done([{ type:"reasoning", encrypted_content:"synthetic-reasoning", summary:[] },
-						{ type:"function_call", namespace:"pi", name, call_id:"call_read1",arguments:JSON.stringify({path:"plan-proof.txt"}) }]);
+					const read = { id:"f", type:"function_call", namespace:"pi", name, call_id:"call_read1",
+						arguments:JSON.stringify({path:"plan-proof.txt"}), status:"completed" };
+					send({type:"response.output_item.added",output_index:1,item:{...read, status:"in_progress", arguments:""}});
+					send({type:"response.function_call_arguments.delta",output_index:1,item_id:"f",delta:read.arguments});
+					test.allowTool = () => {
+						send({type:"response.output_item.done",output_index:1,item:read});
+						done([{ type:"reasoning", encrypted_content:"synthetic-reasoning", summary:[] }, read,
+							{ type:"function_call", namespace:"pi", name:"WorktreeList", call_id:"call_hidden", arguments:"{}" },
+							{ type:"function_call", namespace:"pi", name:"MissingFixture", call_id:"call_absent", arguments:"{}" }]);
+					};
 					return;
 				}
 				if (n === 3) {
 					test.read = body.input.some(m => m.type === "function_call" && m.namespace === "pi") && body.input.some(m => m.type === "function_call_output" && m.call_id === "call_read1" && m.output.includes("ONLY_FROM_PI_READ"));
 					test.reasoning = body.input.some(m => m.encrypted_content === "synthetic-reasoning");
+					const outputs = body.input.filter(m => m.type === "function_call_output");
+					test.recovered = outputs.length === 3 && outputs.some(m => m.call_id === "call_hidden" && !m.output.includes("[Pi tool error]")) &&
+						outputs.some(m => m.call_id === "call_absent" && m.output.startsWith("[Pi tool error]") && m.output.includes("MissingFixture"));
 					text("工具已返回");
 					return;
 				}
@@ -102,6 +127,31 @@ export async function verifySiwc({ application, page, root, project, submit, idl
 	await button("连接并使用").click();
 	await page.getByRole("dialog").waitFor({ state:"hidden" });
 	assert.equal((await snapshot()).settings.chatgpt.transport, "direct");
+	if (process.argv.includes("--siwc-guards")) {
+		await application.evaluate(() => { globalThis.planTest.guards = true; });
+		const verify = async (prompt, count, error) => {
+			await submit(prompt);
+			await idle();
+			const {messages} = await snapshot();
+			const last = messages.at(-1);
+			assert.equal(await application.evaluate(() => globalThis.planTest.calls), count, JSON.stringify(last));
+			assert.equal(last.stopReason, error ? "error" : "stop");
+			if (error) assert.match(last.errorMessage, error);
+			return messages.filter(m => m.role === "toolResult");
+		};
+		const first = await verify("读取 plan-proof.txt，复测响应重放", 2, /重复/);
+		assert.equal(first.length, 1);
+		assert.ok(first[0].content[0].text.includes("ONLY_FROM_PI_READ"));
+		assert.equal((await verify("测试工具名称冲突", 3, /格式异常/)).length, 1);
+		const receipts = await verify("测试缺失工具", 5, /连续/);
+		assert.deepEqual(receipts.slice(1).map(m => [m.toolName, m.isError]), [["MissingFixture", true], ["MissingFixture", true]]);
+		await application.evaluate(() => { globalThis.planTest.recovered = true; });
+		const recovered = await verify("重新读取 plan-proof.txt", 7);
+		assert.equal(recovered.length, 4);
+		assert.ok(recovered.at(-1).content[0].text.includes("ONLY_FROM_PI_READ"));
+		console.log("✓ Packaged replay suppressed, identity mismatch blocked, missing tool bounded and fresh user request completed");
+		return;
+	}
 	if (process.argv.includes("--siwc-stall")) {
 		await application.evaluate(() => { globalThis.planTest.stall = true; });
 		await submit("等待测试");
@@ -153,13 +203,18 @@ export async function verifySiwc({ application, page, root, project, submit, idl
 	const first = await snapshot();
 	assert.equal(first.messages.at(-1).usage.totalTokens, 301000);
 	assert.equal(first.modelUsage.find(m => m.provider === "desktop-chatgpt").equivalent, 4.86);
-	await submit("请读取 plan-proof.txt");
+	await submit("请读取 plan-proof.txt，然后准备复查 CPU 占用");
 	await page.locator(".cc-dock-state-label").filter({hasText:/正在准备工具参数.*读取.*字符/}).waitFor();
 	assert.equal(await application.evaluate(() => globalThis.planTest.calls), 2);
 	await application.evaluate(() => globalThis.planTest.allowTool());
 	await exact("工具已返回").waitFor();
 	await idle();
 	assert.deepEqual(await application.evaluate(() => [globalThis.planTest.read, globalThis.planTest.reasoning]), [true,true]);
+	if (process.platform === "darwin") assert.equal(await application.evaluate(() => globalThis.planTest.processDeclared), true);
+	assert.deepEqual(await application.evaluate(() => [globalThis.planTest.deferred, globalThis.planTest.recovered, globalThis.planTest.calls]), [true, true, 3]);
+	const receipts = (await snapshot()).messages.filter(m => m.role === "toolResult");
+	assert.deepEqual(receipts.map(m => [m.toolName, m.isError]), [["read", false], ["WorktreeList", false], ["MissingFixture", true]]);
+	console.log("✓ Pi dispatched hidden and visible tools once, returned missing-tool error and finished the same turn");
 	await submit("额度耗尽");
 	await page.getByText(/订阅额度已达上限/).first().waitFor();
 	await idle();

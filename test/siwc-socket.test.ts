@@ -16,6 +16,9 @@ type FakeSocket = {
 	send(data: string): void;
 };
 function harness(mode = "ok") {
+	const replay = { type: "response.completed", response: { id: "resp_1", model, status: "completed",
+		output: [{ type: "function_call", namespace: "pi", name: "read", call_id: "same", arguments: "{}" }],
+		usage: { input_tokens: 20, output_tokens: 1 } } };
 	const sent: Payload[] = [],
 		sockets: FakeSocket[] = [],
 		http: Payload[] = [];
@@ -29,6 +32,8 @@ function harness(mode = "ok") {
 		() => true,
 		async (_, init) => {
 			http.push(JSON.parse(String(init?.body)));
+			if (mode === "replay") return new Response("data: " + JSON.stringify(replay) + "\n\n",
+				{ headers: { "content-type": "text/event-stream" } });
 			return new Response(null, { status: 503 });
 		},
 		undefined,
@@ -48,6 +53,7 @@ function harness(mode = "ok") {
 					const emit = (event: unknown) => this.onmessage?.({ data: JSON.stringify(event) });
 					emit({ type: "codex.response.metadata", metadata: { opaque: "never published" } });
 					emit({ type: "response.created", response: { ...response, status: "in_progress" } });
+					if (mode === "replay") return emit(replay);
 					emit({
 						type: "response.completed",
 						response: {
@@ -102,6 +108,21 @@ function harness(mode = "ok") {
 		handler,
 	};
 }
+for (const httpFirst of [true, false]) {
+	test("tool replay stays blocked across transport changes, HTTP first = " + httpFirst, async () => {
+		const h = harness("replay");
+		const first = await h.ask(undefined, httpFirst ? "short" : large);
+		const second = await h.ask(h.first, httpFirst ? large : "short");
+		assert.equal(first.reply?.calls[0]?.id, "same");
+		assert.equal(second.reply, undefined);
+		assert.equal(second.replayed, true);
+		assert.equal(h.sent.length, 1);
+		assert.equal(h.http.length, 1);
+		assert.equal(h.sockets[0].readyState, 3);
+		h.handler.close?.();
+	});
+}
+
 test("235659 characters followed by two characters use one authenticated socket and just the suffix", async () => {
 	const h = harness();
 	assert.equal((await h.ask()).reply?.text, "yes");
@@ -173,3 +194,55 @@ for (const mode of ["unmetered", "blocked"])
 		await h.ask(h.first);
 		assert.equal(h.sent[1].previous_response_id, undefined);
 	});
+
+for (const mode of ["no-frame", "metadata", "space", "tool", "completion"]) {
+	test("socket after first visible text, 30s packet cadence: " + mode, async t => {
+		t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
+		const h = harness("hang");
+		const flush = () => new Promise(resolve => setImmediate(resolve));
+		let settled = false;
+		const task = h.ask().then(result => { settled = true; return result; });
+		await flush();
+		const socket = h.sockets[0];
+		const emit = (event: object) => socket.onmessage!({ data: JSON.stringify(event) });
+		const response = { id: "resp_test", model, status: "in_progress" };
+		const message = { id: "msg", type: "message" };
+		const delta = { type: "response.output_text.delta", output_index: 0, item_id: message.id };
+		emit({ type: "response.created", response });
+		emit({ type: "response.output_item.added", output_index: 0, item: message });
+		emit({ ...delta, delta: "start" });
+		await flush();
+		if (mode === "completion") {
+			emit({ type: "response.completed", response: { ...response, status: "completed",
+				output: [{ ...message, content: [{ type: "output_text", text: "start" }] }],
+				usage: { input_tokens: 10, output_tokens: 1 } } });
+			assert.equal((await task).reply?.text, "start");
+			h.handler.close?.();
+		} else {
+			if (mode === "tool") emit({ type: "response.output_item.added", output_index: 1,
+				item: { type: "function_call", id: "f", name: "read", call_id: "call_1", namespace: "pi" } });
+			const deadline = mode === "tool" ? 180000 : 120000;
+			for (let ms = 30000; ms < deadline; ms += 30000) {
+				t.mock.timers.tick(30000);
+				if (mode === "metadata") emit({ type: "response.in_progress", response });
+				if (mode === "space") emit({ ...delta, delta: " " });
+				if (mode === "tool") emit({ type: "response.function_call_arguments.delta", output_index: 1, delta: "fragment" + ms });
+				await flush();
+			}
+			t.mock.timers.tick(29999);
+			await flush();
+			assert.equal(settled, false);
+			t.mock.timers.tick(1);
+			await flush();
+			assert.equal(settled, true);
+			const result = await task;
+			assert.equal(result.timeout?.bodyChars, 5);
+			assert.equal(result.reply, undefined);
+			assert.match(result.error!, mode === "tool" ? /三分钟/ : /两分钟/);
+			assert.equal(socket.readyState, 3);
+			t.mock.timers.tick(603000 - deadline);
+		}
+		assert.equal(h.sent.length, 1);
+		assert.equal(h.http.length, 0);
+	});
+}

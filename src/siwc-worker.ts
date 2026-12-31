@@ -45,7 +45,7 @@ export async function runPlanRequest(
 	const packet = result?.body as { ok?: boolean; data?: PlanOutcome } | undefined;
 	if (result?.status !== 200 || !packet?.ok || !packet.data) throw new Error("订阅传输中断，未切换至 API。");
 	const data = packet.data;
-	hooks.unconfirmed = !data.usage && !data.notSent;
+	hooks.unconfirmed = !data.usage && !data.notSent && !data.replayed;
 	if (data.actualModel) {
 		hooks.actualModel = data.actualModel;
 		report?.("rerouted");

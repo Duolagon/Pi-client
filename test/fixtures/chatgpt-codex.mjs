@@ -58,6 +58,38 @@ else if (args[0] === "login") {
 			const input = params.input[0].text;
 			const payload = JSON.parse(input);
 			turns++;
+			const steps = join(root, "process-steps");
+			if (existsSync(steps)) {
+				// A tool declaration change can start a new isolated thread. Count
+				// fixture steps across threads, without relying on thread reuse.
+				const step = readFileSync(steps, "utf8").split("\n").length;
+				const last = payload.messages.at(-1);
+				assert.equal(last.role, [null, "user", "toolResult", "toolResult", "user", "toolResult", "toolResult"][step]);
+				if (step === 4) assert.match(JSON.stringify(last), /要/);
+				if (step >= 2 && payload.tools) assert.ok(payload.tools.some(t => t.name === "ProcessQuery"));
+				const query = { name: "ProcessQuery", arguments: '{"pid":1}' };
+				const reply = [
+					null,
+					{ text: "", calls: [{ name: "ToolSearch", arguments: '{"query":"select:ProcessQuery"}' }] },
+					{ text: "", calls: [query] },
+					{ text: "是否复测？", calls: [] },
+					{ text: "完成后复测负载。", calls: [{ name: "read", arguments: '{"path":"operation.txt"}' }] },
+					{ text: "", calls: [query] },
+					{ text: "复测完成", calls: [] },
+				][step];
+				appendFileSync(steps, step + "\n");
+				const turnId = "turn-" + turns;
+				const turn = { id: turnId, status: "inProgress", items: [], error: null };
+				console.log(JSON.stringify({ id, result: { turn } }));
+				const item = { id: "m-" + turns, type: "agentMessage", phase: "final_answer", text: JSON.stringify(reply) };
+				notify("item/started", { turnId, item: { ...item, text: "" } });
+				notify("item/completed", { turnId, item });
+				notify("thread/tokenUsage/updated", { turnId, tokenUsage: {
+					total: { inputTokens: 40 * turns, cachedInputTokens: 0, outputTokens: 5 * turns, totalTokens: 45 * turns },
+				} });
+				notify("turn/completed", { turn: { ...turn, status: "completed", items: [item] } });
+				continue;
+			}
 			if (turns === 1) {
 				assert.ok(payload.system && payload.tools?.length);
 				assert.match(JSON.stringify(payload.messages.at(-1)), /SUB_FIRST/);

@@ -105,3 +105,9 @@ export function parseControllerArguments(text: string): JsonObject | undefined {
 export const controllerArgumentsRetry = (names: string[]) =>
 	`Pi Desktop could not parse the arguments of your previous tool calls (${names.join(", ")}) as JSON objects. ` +
 	"Return the whole turn again. Encode each arguments value as a valid JSON object string and escape every backslash.";
+
+// Local Pi names are not Responses function identifiers. Keep the original
+// spelling for dispatch, permission checks and history, including extensions.
+export function controllerToolName(name: unknown): name is string {
+	return typeof name === "string" && !!name.trim() && !/\p{Cc}/u.test(name);
+}

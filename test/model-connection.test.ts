@@ -289,8 +289,9 @@ for (const { provider, api, path } of protocols) {
 	);
 }
 
-test(
-	"desktop alias preserves native Pi model capabilities while owning its endpoint and credentials",
+// Pi 1.12 no longer lists o3. Exercise both a built-in and a legacy entry supplied by models.json.
+for (const [modelId, contextWindow, maxTokens] of [["gpt-5.2", 400000, 128000], ["o3", 200000, 100000]] as const) test(
+	"desktop alias preserves native Pi model capabilities while owning its endpoint and credentials: " + modelId,
 	{ timeout: 30000 },
 	async () => {
 		const endpoint = await createModelEndpoint();
@@ -307,19 +308,22 @@ test(
 							baseUrl: "http://127.0.0.1:1/native-upstream",
 							apiKey: originalKey,
 							headers: { "x-native-only": originalHeader },
+							...(modelId === "o3" ? { models: [{
+								id: modelId, api: "openai-responses", reasoning: true, input: ["text", "image"], contextWindow, maxTokens,
+							}] } : {}),
 						},
 					},
 				}),
 			);
 			await service.saveSettings({ permission: "read", theme: "light", agentDir: fixture.agentDir });
-			await service.command({ type: "set_model", provider: "openai", modelId: "o3" });
+			await service.command({ type: "set_model", provider: "openai", modelId });
 			const native = (await service.snapshot()).state?.model;
 			assert.ok(native);
 			assert.equal(native.api, "openai-responses");
 			assert.equal(native.reasoning, true);
 			assert.deepEqual(native.input, ["text", "image"]);
-			assert.equal(native.contextWindow, 200000);
-			assert.equal(native.maxTokens, 100000);
+			assert.equal(native.contextWindow, contextWindow);
+			assert.equal(native.maxTokens, maxTokens);
 			assert.equal(endpoint.requests.length, 0);
 			const saved = await service.saveSettings({
 				permission: "read",

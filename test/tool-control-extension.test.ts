@@ -161,7 +161,7 @@ test("a follow-up result is deferred while the parent runs, so an aborted run ca
 		const deferred = await item.request("notify", notice);
 		assert.ok(deferred.ok && deferred.delivery === "deferred");
 		assert.equal(item.sent.length, 0, "nothing is parked in Pi's in-memory follow-up queue");
-		assert.deepEqual(item.entries, [], "not acknowledged, so a later delivery is not a duplicate");
+		assert.equal(item.entries.length, 0, "not acknowledged, so a later delivery is not a duplicate");
 		item.session.idle = true;
 		const sent = await item.request("notify", notice);
 		assert.ok(sent.ok && sent.delivery === "sent");
@@ -179,7 +179,7 @@ test("next-turn results queue without a run and are acknowledged when the next r
 		assert.ok((await item.request("notify", notice)).ok);
 		assert.equal(item.sent.length, 1, "the same key is queued once per process");
 		assert.deepEqual((item.sent[0] as { options: unknown }).options, { deliverAs: "nextTurn", triggerTurn: false });
-		assert.deepEqual(item.entries, [], "not acknowledged before a run consumes it");
+		assert.equal(item.entries.length, 0, "not acknowledged before a run consumes it");
 		await item.handlers.get("before_agent_start")!();
 		assert.deepEqual(item.entries.map((entry) => entry.data), [{ key: "child:1" }]);
 		const replay = await item.request("notify", notice);
@@ -202,7 +202,8 @@ test("a delivered background result counts the child's usage into the parent ses
 		assert.deepEqual(item.usages, [["subagent", "fixture", "child-model", usage, "background agent child:1"]]);
 		assert.deepEqual(item.entries.map(entry => entry.type), ["usage", "custom"]);
 		item.entries.pop(); // Crash between appending the receipt and acknowledging delivery.
-		assert.equal((await item.request("notify", notice)).delivery, "sent");
+		const redelivered = await item.request("notify", notice);
+		assert.ok(redelivered.ok && redelivered.delivery === "sent");
 		assert.equal(item.usages.length, 1);
 		assert.ok((await item.request("notify", notice)).ok, "a replay is a duplicate");
 		assert.equal(item.usages.length, 1);
@@ -502,6 +503,11 @@ const api = "desktop-test-tool-search";
 const model = { id: "desktop-test-1" };
 const local = fauxProvider({ provider, api, models: [model], tokensPerSecond: 2000 });
 export default function (pi) {
+	pi.registerCommand("test-visit", { handler: async (args, ctx) => {
+		const assistants = ctx.sessionManager.getEntries().filter(e => e.type === "message" && e.message.role === "assistant");
+		const result = await ctx.navigateTree(assistants[Number(args)].id, { summarize: false });
+		if (result.cancelled) throw Error("fixture navigation cancelled");
+	} });
 	pi.registerProvider(provider, {
 		api, apiKey: "synthetic", baseUrl: "http://127.0.0.1:0", models: local.models,
 		streamSimple(model, request, options) {
@@ -525,18 +531,20 @@ export default function (pi) {
 	});
 }
 `);
-	const run = async (prompts: string[]) => {
+	let sessionFile: string | undefined;
+	const run = async (prompts: string[], persist = false) => {
 		const harness = new RpcHarness({
 			executable: process.execPath, entry: core.entry, cwd: core.project,
-			args: ["--no-session", "--extension", resolve(import.meta.dirname, "../src/permission-extension.ts"), "--extension", resolve(import.meta.dirname, "../src/tool-control-extension.ts")],
+			args: [...(persist ? (sessionFile ? ["--session", sessionFile] : []) : ["--no-session"]), "--extension", resolve(import.meta.dirname, "../src/permission-extension.ts"), "--extension", resolve(import.meta.dirname, "../src/tool-control-extension.ts")],
 			env: { ...core.env, ...item.env, PI_DESKTOP_TEST_TOOL_REQUESTS: requestsFile }, onEvent: () => {},
 		});
 		try {
 			for (const message of prompts) {
 				const since = harness.events.length;
 				await harness.request({ type: "prompt", message });
-				await harness.waitFor("agent_settled", since);
+				if (!message.startsWith("/test-visit ")) await harness.waitFor("agent_settled", since);
 			}
+			if (persist) sessionFile = (await harness.request<{ sessionFile: string }>({ type: "get_state" })).sessionFile;
 			return await harness.request<{ messages: { role: string; customType?: string; display?: boolean }[] }>({ type: "get_messages" });
 		} finally { await harness.stop(); }
 	};
@@ -554,7 +562,10 @@ export default function (pi) {
 	assert.ok(requests[4].names.includes("CronList"));
 	assert.ok(!requests[4].names.includes("CronCreate"));
 	assert.match(requests[4].results[0], /Loaded 1 tool schema\(s\):[\s\S]*### CronList/);
-	assert.ok(!requests[5].names.includes("CronList"));
+	assert.ok(requests[5].names.includes("CronList"), "successful search stays on the branch");
+	assert.ok(requests[5].names.includes("WorktreeList"), "successful hidden call stays on the branch");
+	assert.ok(!requests[5].names.includes("WorktreeMerge"), "intent alone must not persist");
+	assert.ok(!requests[6].names.includes("CronList"), "another session starts clean");
 	assert.ok(requests.slice(0, 6).every((request) => request.names.includes("Monitor")), "explicit overrides survive each run");
 	const guidelines = requests[0].sections.rules.split("\n").filter((line) =>
 		/Inspect target files|Make minimal, surgical|After modifying code/.test(line));
@@ -577,6 +588,15 @@ export default function (pi) {
 		assert.equal(followup[1].sections.desktop_process_query, undefined);
 		assert.deepEqual(directInvocations, ["WorktreeList"], "correction must not perform a query");
 	}
+	// A real persisted Pi tree, then a new process and two moves across
+	// the discovery boundary. No desktop-side session cache can satisfy this.
+	await run(["Before search.", "Find one feature."], true);
+	assert.ok(sessionFile);
+	await run(["Continue.", "/test-visit 0", "Sibling.", "/test-visit 2", "Return."], true);
+	const replay = (await readFile(requestsFile, "utf8")).trim().split("\n").slice(-3).map(line => JSON.parse(line));
+	assert.deepEqual(replay.map(r => [r.user, r.names.includes("CronList")]), [
+		["Continue.", true], ["Sibling.", false], ["Return.", true],
+	]);
 });
 
 test("ProcessQuery appears only on demand in the macOS owner and cannot be enabled by a child", { skip: process.platform !== "darwin" }, async context => {
@@ -591,7 +611,7 @@ test("ProcessQuery appears only on demand in the macOS owner and cannot be enabl
 	const hidden = () => search.prepareLoadout?.({} as never)?.hiddenDeclarations?.includes("ProcessQuery");
 	assert.ok(hidden());
 	const start = (prompt: string) => item.handlers.get("before_agent_start")!({ messageType: "user", prompt }, {});
-	for (const prompt of ["看一下进程", "我电脑为什么发热", "Which process is using CPU?"]) {
+	for (const prompt of ["看一下进程", "我电脑为什么发热", "查看当前电脑为什么这么烫", "ProcessQuery", "Which process is using CPU?"]) {
 		await start(prompt);
 		assert.ok(!hidden());
 		await start("Review changes.");
@@ -684,4 +704,88 @@ test("a false no-tools answer yields one local correction only when ProcessQuery
 	await start(prompt, [], child);
 	assert.equal(await finish(denial, "stop", child), undefined);
 	assert.deepEqual(root.sent, []);
+});
+
+test("strict desktop controllers retain the process schema through short follow-ups without granting access", {
+	skip: process.platform !== "darwin",
+}, async t => {
+	const host = new ToolHostServer({ handle: async () => assert.fail("declaring a tool must not run it") });
+	await host.start();
+	t.after(() => host.close());
+	const registration = host.register("owner");
+	const env = { PI_DESKTOP_HOST_URL: registration.url, PI_DESKTOP_HOST_TOKEN: registration.token };
+	const owner = await fixture(env);
+	const child = await fixture({ ...env, PI_DESKTOP_CHILD: "1" });
+	t.after(owner.cleanup);
+	t.after(child.cleanup);
+	const branch: unknown[] = [];
+	const start = async (provider: string, prompt: string, item = owner) => {
+		await item.handlers.get("before_agent_start")!({ messageType: "user", prompt }, { model: { provider }, sessionManager: { getBranch: () => branch } });
+		const hidden = item.definitions.get("ToolSearch")!.prepareLoadout?.({} as never)?.hiddenDeclarations ?? [];
+		return item.active().filter(name => !hidden.includes(name));
+	};
+	for (const provider of ["desktop-chatgpt", "desktop-codex-cli"]) {
+		await start(provider, "查看当前电脑为什么这么烫");
+		const loaded = await owner.definitions.get("ToolSearch")!.execute("lookup", { query: "select:ProcessQuery" }, undefined, undefined, {} as never);
+		branch.push({ type: "message", message: { role: "toolResult", toolName: "ToolSearch", isError: false, details: loaded.details } });
+		for (const prompt of ["要", "继续", "再测一次"]) {
+			const declared = await start(provider, prompt);
+			assert.ok(declared.includes("ProcessQuery"), provider + ": " + prompt);
+			assert.ok(!declared.includes("WorktreeCreate"));
+		}
+		assert.ok((await start("ordinary", "继续")).includes("ProcessQuery"), "provider switch preserves the selected branch");
+		await owner.write({ ProcessQuery: false });
+		assert.ok(!(await start(provider, "要")).includes("ProcessQuery"));
+		await owner.write({});
+		assert.ok((await start(provider, "要")).includes("ProcessQuery"));
+		await child.write({ ProcessQuery: true });
+		assert.ok(!(await start(provider, "要", child)).includes("ProcessQuery"));
+		branch.length = 0;
+		assert.ok(!(await start(provider, "要")).includes("ProcessQuery"), "rewind before discovery");
+	}
+});
+
+test("all specialist declarations follow successful branch receipts, never stale grants or failed searches", async t => {
+	const host = new ToolHostServer({ handle: async () => assert.fail("no host calls allowed") });
+	await host.start();
+	t.after(() => host.close());
+	const reg = host.register("owner");
+	const item = await fixture({ PI_DESKTOP_HOST_URL: reg.url, PI_DESKTOP_HOST_TOKEN: reg.token });
+	t.after(item.cleanup);
+	const search = item.definitions.get("ToolSearch")!;
+	const lookup = async (query: string) => {
+		const { details } = await search.execute("lookup", { query, max_results: 1 }, undefined, undefined, {} as never);
+		assert.ok(details && typeof details === "object" && "matched" in details && Array.isArray(details.matched));
+		return details.matched;
+	};
+	const visible = () => {
+		const hidden = search.prepareLoadout?.({} as never)?.hiddenDeclarations ?? [];
+		return deferredSpecialistTools.filter(name => item.active().includes(name) && !hidden.includes(name));
+	};
+	const start = async (messages: unknown[]) => item.handlers.get("before_agent_start")!({ messageType: "user", prompt: "继续" },
+		{ sessionManager: { getBranch: () => messages.map(message => ({ type: "message", message })) } });
+	const result = (matched: unknown, isError = false) => ({ role: "toolResult", toolName: "ToolSearch", details: { matched }, isError });
+	await start([result(deferredSpecialistTools, true), result("Monitor"), result([null, "bash", "madeUp"]),
+		{ role: "toolResult", toolName: "Monitor", isError: true }]);
+	assert.deepEqual(visible(), []);
+	const receipts = await Promise.all(deferredSpecialistTools.filter(name => item.active().includes(name)).map(async name => {
+		const found = await lookup("select:" + name);
+		assert.deepEqual(found, [name]);
+		return result(found);
+	}));
+	await start(receipts);
+	assert.deepEqual(visible(), deferredSpecialistTools.filter(name => item.active().includes(name)));
+	await start([]);
+	assert.deepEqual(visible(), []);
+	assert.deepEqual((await lookup("worktree")).length, 1);
+	const target = item.definitions.get("WorktreeList")!;
+	assert.equal(await item.handlers.get("tool_call")!({ toolName: target.name }), undefined);
+	await item.write({ WorktreeList: false });
+	await assert.rejects(target.execute("revoked", {}, undefined, undefined, {} as never), /禁用/);
+	assert.deepEqual(await lookup("select:WorktreeList"), []);
+	await start(receipts);
+	assert.ok(!item.active().includes(target.name));
+	await item.write({});
+	await start(receipts);
+	assert.ok(visible().includes("WorktreeList"));
 });

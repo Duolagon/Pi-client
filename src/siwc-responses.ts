@@ -1,3 +1,6 @@
+import { convertResponsesTools } from "@earendil-works/pi-ai/api/openai-responses-shared";
+import type { Tool } from "@earendil-works/pi-ai";
+import { PlanToolNames, PlanToolStream } from "./siwc-tools.ts";
 import { SubscriptionWatch, visibleDelta } from "./subscription-watch.ts";
 import type { MeterUsage } from "./model-budget.ts";
 import { isExternalModelId } from "./external-model-options.ts";
@@ -6,7 +9,8 @@ import { createHash } from "node:crypto";
 import { publicTool, type PlanStage, type SubscriptionProgress } from "./subscription-trace.ts";
 export type PlanTurn = { localId?: string; priorId?: string; model: string; effort?: string; projection: { system?: string; tools: unknown[]; messages: unknown[] } };
 type Row = Record<string, unknown>;
-export type PlanRequest = { model: string; instructions?: string; stream: true; store: false; include: string[]; input: Row[]; tools: { type: "namespace"; name: string; description: string; tools: Row[] }[]; reasoning?: { effort: string } };
+type PlanFunction = Extract<ReturnType<typeof convertResponsesTools>[number], { type: "function" }>;
+export type PlanRequest = { model: string; instructions?: string; stream: true; store: false; include: string[]; input: Row[]; tools: { type: "namespace"; name: string; description: string; tools: PlanFunction[] }[]; reasoning?: { effort: string } };
 type Call = { id: string; name: string; arguments: string };
 export type PlanOutcome = {
 	timeout?: SubscriptionProgress;
@@ -16,11 +20,11 @@ export type PlanOutcome = {
 	error?: string;
 	limited?: boolean;
 	notSent?: boolean;
+	replayed?: boolean;
 };
 const invalid = "订阅回复格式异常，未执行工具。";
 const interrupted = "订阅流提前中断，未确认完成。请检查网络后手动重试。";
 function row(v: unknown): v is Row { return !!v && typeof v === "object" && !Array.isArray(v); }
-function validName(v: unknown): v is string { return typeof v === "string" && /^[\w-]{1,64}$/.test(v); }
 function validId(v: unknown): v is string { return typeof v === "string" && /^[\w-]{1,128}$/.test(v); }
 function count(v: unknown): v is number { return Number.isSafeInteger(v) && Number(v) >= 0; }
 
@@ -130,12 +134,16 @@ export class SiwcResponses {
 	}
 
 	private replay = new Map<string, { key: string; items: Row[] }>();
-	private request({ model, effort, projection }: PlanTurn): PlanRequest {
-		const functions = projection.tools.map(t => {
-			if (!row(t) || !validName(t.name) || !row(t.parameters)) throw Error();
-			return { type: "function", name: t.name, description: typeof t.description === "string" ? t.description : "",
-				parameters: t.parameters, strict: false };
-		});
+	// Separate from the short-lived reasoning cache. Only one engine grant
+	// owns this set. Claim a response before yielding to async settlement.
+	private readonly delivered = new Set<string>();
+	private request({ model, effort, projection }: PlanTurn, names: PlanToolNames): PlanRequest {
+		const functions = convertResponsesTools(projection.tools.map(t => {
+			if (!row(t) || !row(t.parameters)) throw Error();
+			return { name: names.encode(t.name), description: typeof t.description === "string" ? t.description : "",
+				parameters: t.parameters as Tool["parameters"] };
+		}));
+		if (!functions.every(t => t.type === "function")) throw Error();
 		const tools: PlanRequest["tools"] = functions.length ? [{
 			type: "namespace", name: "pi", description: "Tools executed locally by Pi Desktop under the user's permission settings.", tools: functions,
 		}] : [];
@@ -149,10 +157,10 @@ export class SiwcResponses {
 				const text = plain(m.content);
 				const blocks = Array.isArray(m.content) ? m.content.filter(b => b?.type === "toolCall") : [];
 				const exchange = blocks.map(b => {
-					if (!validName(b.name) || typeof b.id !== "string" || !row(b.arguments)) throw Error();
+					if (typeof b.id !== "string" || !row(b.arguments)) throw Error();
 					const id = validId(b.id) ? b.id : "call_pi_" + ++k;
 					calls.set(b.id, id);
-					return { type: "function_call", namespace: "pi", call_id: id, name: b.name, arguments: JSON.stringify(b.arguments) };
+					return { type: "function_call", namespace: "pi", call_id: id, name: names.encode(b.name), arguments: JSON.stringify(b.arguments) };
 				});
 				const prior = exchange.length ? this.replay.get(exchange[0].call_id) : undefined;
 				if (prior && prior.key === digest([model, projection.system || undefined, tools, input, text, exchange])) {
@@ -163,8 +171,11 @@ export class SiwcResponses {
 				}
 			} else if (m.role === "toolResult" && typeof m.toolCallId === "string") {
 				const id = calls.get(m.toolCallId);
-				if (id) input.push({ type: "function_call_output", call_id: id, output: plain(m.content) });
-				else input.push({ role: "user", content: "[Earlier tool result]\n" + plain(m.content) });
+				// Responses has no isError field. Keep Pi's failure signal in the
+				// output so a failed call cannot look like a successful empty read.
+				const output = (m.isError === true ? "[Pi tool error]\n" : "") + plain(m.content);
+				if (id) input.push({ type: "function_call_output", call_id: id, output });
+				else input.push({ role: "user", content: "[Earlier tool result]\n" + output });
 			} else throw Error();
 		}
 		if (!input.length) throw Error();
@@ -173,9 +184,10 @@ export class SiwcResponses {
 			...(effort ? { reasoning: { effort } } : {}) };
 	}
 
-	private complete(request: PlanRequest, output: unknown, preview: string) {
+	private complete(request: PlanRequest, output: unknown, preview: string, names: PlanToolNames, responseId?: string) {
 		if (!Array.isArray(output)) throw Error();
 		let text = "", refused = false;
+		const itemIds = new Set<string>();
 		const calls: Call[] = [], replay: Row[] = [], exchange: Row[] = [];
 		for (const item of output) {
 			if (!row(item) || (item.status != null && item.status !== "completed")) throw Error();
@@ -193,12 +205,18 @@ export class SiwcResponses {
 				text += content;
 				if (content) replay.push({ role: "assistant", content });
 			} else if (item.type === "function_call") {
+				// Validate the wire envelope here. The Pi loop owns availability,
+				// argument schema, permission hooks and per-call error results.
 				const { name, call_id, arguments: args } = item;
-				if (!validId(call_id) || !validName(name) || item.namespace !== "pi" || !request.tools[0]?.tools.some(t => t.name === name) ||
+				if (item.id !== undefined) {
+					if (!validId(item.id) || itemIds.has(item.id)) throw Error();
+					itemIds.add(item.id);
+				}
+				if (!validId(call_id) || item.namespace !== "pi" ||
 					typeof args !== "string" || calls.some(c => c.id === call_id)) throw Error();
 				const parsed: unknown = JSON.parse(args);
 				if (!row(parsed)) throw Error();
-				calls.push({ id: call_id, name, arguments: args });
+				calls.push({ id: call_id, name: names.decode(name), arguments: args });
 				const wire = { type: "function_call", namespace: "pi", call_id, name, arguments: JSON.stringify(parsed) };
 				replay.push(wire);
 				exchange.push(wire);
@@ -207,6 +225,8 @@ export class SiwcResponses {
 		if ((!text.trim() && !calls.length) || !text.startsWith(preview)) throw Error();
 		if (refused && calls.length) throw Error();
 		if (calls.length) {
+			if (!validId(responseId)) throw Error();
+			this.delivered.add(responseId);
 			if (this.replay.size >= 64) this.replay.clear();
 			this.replay.set(calls[0].id, { key: digest([request.model, request.instructions, request.tools, request.input, text, exchange]), items: replay });
 		} else this.replay.clear();
@@ -216,7 +236,8 @@ export class SiwcResponses {
 	async run(turn: PlanTurn, dispatch: (request: PlanRequest, signal: AbortSignal) => Promise<Response>,
 		signal: AbortSignal, publish: (text: string) => void, stage?: (value: PlanStage, progress?: SubscriptionProgress) => void): Promise<PlanOutcome> {
 		let request: PlanRequest;
-		try { request = this.request(turn); }
+		const names = new PlanToolNames();
+		try { request = this.request(turn, names); }
 		catch { return { error: "订阅输入或工具定义无效，请检查会话。", notSent: true }; }
 		const timeout = new AbortController();
 		const combined = AbortSignal.any([signal, timeout.signal]);
@@ -261,10 +282,8 @@ export class SiwcResponses {
 			}
 			let preview = "", responseId: string | undefined;
 			const visible = new Map<string, number>();
-			const toolNames = new Map<number, string>();
-			const finalized = new Map<number, Row>();
-			const finishedItems = new Set<number>();
-			let inconsistent = false;
+			const tools = new PlanToolStream();
+			let lastSequenced: Row | undefined;
 			let sequence = -1;
 			let opening = missing;
 			for await (const event of events(response.body, combined, missing)) {
@@ -277,13 +296,24 @@ export class SiwcResponses {
 				} else if (missing && event.type === "response.created") return { error: invalid };
 				watch.packet();
 				if (count(event.sequence_number)) {
-					if (event.sequence_number <= sequence) continue;
+					if (event.sequence_number <= sequence) {
+						if (event.sequence_number !== sequence || digest(event) !== digest(lastSequenced)) tools.reject();
+						continue;
+					}
+					lastSequenced = event;
 					sequence = event.sequence_number;
 				}
 				if (event.type === "response.created") progress("directStream");
-				if (event.type === "response.output_item.added" && row(event.item) && count(event.output_index) &&
-					event.item.type === "function_call" && typeof event.item.name === "string")
-					toolNames.set(event.output_index, publicTool(event.item.name) ?? "");
+				if (event.type === "response.output_item.added" || event.type === "response.output_item.done" ||
+					event.type === "response.function_call_arguments.delta" || event.type === "response.function_call_arguments.done") {
+					const item = row(event.item) ? event.item : undefined;
+					if (count(event.output_index)) {
+						if (event.type === "response.output_item.done" && !tools.finished(event.output_index) && typeof item?.type === "string")
+							watch.activity();
+						tools.observe(event, event.output_index, item);
+					} else if (item?.type === "function_call" || event.item_id !== undefined || event.output_index !== undefined ||
+						event.type === "response.function_call_arguments.done") tools.reject();
+				}
 				if (typeof data.id === "string") {
 					if (responseId && responseId !== data.id) return { error: invalid };
 					responseId = data.id;
@@ -292,17 +322,8 @@ export class SiwcResponses {
 					event.item.type === "message" && typeof event.item.id === "string" &&
 					(event.item.phase == null || event.item.phase === "partial_answer" || event.item.phase === "final_answer"))
 					visible.set(event.item.id, event.output_index);
-				if (event.type === "response.output_item.done" && row(event.item) && count(event.output_index)) {
-					if (!finishedItems.has(event.output_index) && typeof event.item.type === "string") {
-						finishedItems.add(event.output_index);
-						watch.activity();
-					}
-					if (event.item.type === "function_call") {
-						if (finalized.has(event.output_index)) inconsistent = true;
-						finalized.set(event.output_index, event.item);
-					}
-					if (typeof event.item.id === "string") visible.delete(event.item.id);
-				}
+				if (event.type === "response.output_item.done" && row(event.item) && typeof event.item.id === "string")
+					visible.delete(event.item.id);
 				if (event.type === "response.output_text.delta" && typeof event.delta === "string" && event.delta) {
 					if (!count(event.output_index) || typeof event.item_id !== "string" || visible.get(event.item_id) !== event.output_index) continue;
 					preview += event.delta;
@@ -313,8 +334,8 @@ export class SiwcResponses {
 				} else if ((event.type === "response.function_call_arguments.delta" || event.type === "response.reasoning_summary_text.delta") &&
 					typeof event.delta === "string" && event.delta.length > 0) {
 					const tool = event.type === "response.function_call_arguments.delta";
-					if (tool && count(event.output_index) && finishedItems.has(event.output_index)) continue;
-					watch.delta(tool ? "tool" : "reasoning", event.delta, tool && count(event.output_index) ? toolNames.get(event.output_index) : undefined);
+					if (tool && count(event.output_index) && tools.finished(event.output_index)) continue;
+					watch.delta(tool ? "tool" : "reasoning", event.delta, tool && count(event.output_index) ? publicTool(tools.name(event.output_index)) : undefined);
 					progress(tool ? "directTool" : "directReasoning");
 				}
 				if (!["response.completed", "response.failed", "response.incomplete", "response.cancelled", "error"].includes(String(event.type))) continue;
@@ -327,12 +348,11 @@ export class SiwcResponses {
 				if (event.type === "response.cancelled") return { ...measured, error: "订阅生成已中断。" };
 				if (event.type !== "response.completed" || data.status !== "completed" || data.error)
 					return { ...measured, ...planFailure(response.status, row(data.error) ? data.error.code : event.code, response.headers) };
-				for (const [index, item] of finalized) {
-					const terminal = Array.isArray(data.output) && data.output[index];
-					if (!terminal || ["id", "type", "namespace", "name", "call_id", "arguments"].some(key => terminal[key] !== item[key])) inconsistent = true;
-				}
-				if (inconsistent) return { ...measured, error: invalid };
-				try { return { ...measured, reply: this.complete(request, data.output, preview) }; }
+				if (!tools.matches(data.output)) return { ...measured, error: invalid };
+				if (responseId && this.delivered.has(responseId) && Array.isArray(data.output) &&
+					data.output.some(item => item?.type === "function_call"))
+					return { error: "收到重复的订阅响应，已阻止再次执行工具。请先核对上一次操作。", replayed: true };
+				try { return { ...measured, reply: this.complete(request, data.output, preview, names, responseId) }; }
 				catch { return { ...measured, error: invalid }; }
 			}
 			return { error: interrupted };

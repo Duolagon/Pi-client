@@ -8,7 +8,8 @@ import {
 	type AssistantMessage,
 } from "@earendil-works/pi-ai";
 import type { ProviderConfig } from "@earendil-works/pi-coding-agent";
-import { controllerArgumentsRetry, controllerTranscript, parseControllerArguments, type ControllerBlock, type ControllerMessage } from "./multi-controller-input.ts";
+import { controllerRecovery } from "./controller-recovery.ts";
+import { controllerToolName, controllerArgumentsRetry, controllerTranscript, parseControllerArguments, type ControllerBlock, type ControllerMessage } from "./multi-controller-input.ts";
 import { CHATGPT_PROVIDER, subscriptionWindow, type SubscriptionModel } from "./chatgpt-types.ts";
 import { CODEX_CONTROLLER } from "./multi-agent.ts";
 
@@ -143,6 +144,7 @@ function cliProvider(models: SubscriptionModel[], nativeEffort: string | undefin
 							};
 						});
 					stream.push({ type: "start", partial: { ...message, content: [] } });
+					const checkRecovery = controllerRecovery(messages);
 					const ask = async (history: ControllerMessage[]) => {
 						if (subscription) {
 							options?.signal?.throwIfAborted();
@@ -210,8 +212,11 @@ function cliProvider(models: SubscriptionModel[], nativeEffort: string | undefin
 						)
 							throw new Error("Codex 主控返回了无效的回复。");
 						const parsed = reply.calls.map((call) => {
-							if (!tools.some((tool) => tool.name === call.name))
-								throw new Error("主控请求了当前不可用的工具：" + call.name);
+							// getCurrentTools() describes the model projection only. Pi resolves
+							// names against the live loadout and records a result for every call.
+							if (!controllerToolName(call?.name) ||
+								typeof call.arguments !== "string")
+								throw new Error("Codex 主控返回了无效的工具调用。");
 							return { id: direct ? call.id : undefined, name: call.name, args: parseControllerArguments(call.arguments) };
 						});
 						return { reply, parsed };
@@ -228,6 +233,7 @@ function cliProvider(models: SubscriptionModel[], nativeEffort: string | undefin
 						return { type: "toolCall" as const, id: call.id ?? randomUUID(), name: call.name, arguments: call.args };
 					});
 					options?.signal?.throwIfAborted();
+					checkRecovery(calls);
 					report?.("deliver");
 					if (reply.text || preview) {
 						if (reply.text.startsWith(preview)) appendText(reply.text.slice(preview.length));

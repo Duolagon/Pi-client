@@ -72,7 +72,7 @@ export function planHandler(auth: PlanAuth, account: string, models: Subscriptio
 		try {
 			if (denied) return { error: denied, notSent: true };
 			if (outcome.limited && isActive()) pause?.();
-			if (!outcome.notSent) {
+			if (!outcome.notSent && !outcome.replayed) {
 				const usage = outcome.usage ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, unconfirmed: true as const };
 				const stop = await permit({ at: "model", meter: { ...ref, usage }, spent: 0, anticipated: 0 });
 				if (stop) return { ...outcome, reply: undefined, error: stop.content };

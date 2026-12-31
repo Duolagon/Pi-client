@@ -124,7 +124,9 @@ for (const system of ["demo", ""]) {
 			const item = { ...call, id: "fc_" + i, call_id: "call_" + i };
 			const result = await responses.run(request, async body => {
 				replay.push(body.input.some(part => part.type === "reasoning" && part.encrypted_content === "opaque_" + (i - 1)));
-				return sse(done({ type: "reasoning", encrypted_content: "opaque_" + i, summary: [] }, item));
+				const completed = done({ type: "reasoning", encrypted_content: "opaque_" + i, summary: [] }, item);
+				completed.response.id = "response_" + i;
+				return sse(completed);
 			}, session().signal, () => {});
 			assert.equal(result.reply?.calls[0]?.id, item.call_id);
 			assert.doesNotMatch(JSON.stringify(result), /opaque_/);
@@ -136,3 +138,25 @@ for (const system of ["demo", ""]) {
 		assert.deepEqual(replay, [false, true, true, true, true]);
 	});
 }
+
+test("a duplicate arriving during settlement cannot be delivered or metered twice", async () => {
+	const host = bridge(async () => sse(done(call)));
+	const entered = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	let settlements = 0;
+	const run = () => host.handle(turn(), async check => {
+		if (check.at === "model" && ++settlements === 1) {
+			entered.resolve();
+			await release.promise;
+		}
+	}, session().signal, () => {});
+	const first = run();
+	await entered.promise;
+	const second = await run();
+	release.resolve();
+	assert.equal((await first).reply?.calls.length, 1);
+	assert.equal(second.reply, undefined);
+	assert.equal(second.replayed, true);
+	assert.equal(settlements, 1);
+	host.handle.close?.();
+});

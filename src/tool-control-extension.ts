@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { createBashToolDefinition, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionContext, ToolDefinition, ToolInfo } from "@earendil-works/pi-coding-agent";
+import { searchCatalog } from "@earendil-works/pi-codemode/discovery";
 import { knownExternalProviders } from "./external-registry.ts";
 import {
 	agentIsolationValues, asModelToolResult, batchedToolNames, deferredSpecialistTools, delegatingToolNames, desktopModelToolNames, validateControlRequest,
@@ -35,7 +36,6 @@ import type { TaskProgress } from "./task-types.ts";
 const NOTIFICATION_WAKE = "desktop_task_notification_wake";
 /** Name of the structured system prompt section that lists agent types (see Pi's section names). */
 export const AGENT_LISTING_SECTION = "agent_types";
-const nativeTools = new Set(["read", "bash", "edit", "write", "grep", "find", "ls", "powershell"]);
 const safeChildTools = new Set(["read", "grep", "find", "ls", "AgentExecutors", "TaskOutput", "TaskStop", "TaskList", "WorktreeList", "TodoGet", "TodoList", "LSP", "ReadToolOutput"]);
 const worktreeMutationTools = new Set(["WorktreeCreate", "WorktreeMerge", "WorktreeRemove"]);
 const cronChildBlockedTools = new Set<string>(cronToolNames);
@@ -381,24 +381,38 @@ export default function toolControl(pi: ExtensionAPI): void {
 		return (shared ? ["TodoWrite"] : sharedChecklistTools).filter((name) => overrides[name] !== true);
 	};
 	let hiddenChecklistDeclarations = hiddenChecklists({});
-	const unlockedSpecialistTools = new Set<string>();
-	const hiddenSpecialists = (overrides: Record<string, boolean>): string[] =>
-		deferredSpecialistTools.filter((name) => overrides[name] !== true && !unlockedSpecialistTools.has(name));
-	let hiddenSpecialistDeclarations = hiddenSpecialists({});
-	const autoUnlockFromPrompt = (promptText: string) => {
-		if (/进程|耗电|发热|风扇|卡顿|内存占用|资源占用|负载|\b(?:cpu|pid|ppid|ps|top|pgrep|process(?:es)?|memory usage|overheating|activity monitor)\b/i.test(promptText))
-			unlockedSpecialistTools.add("ProcessQuery");
+	// Only declaration hints live here. Pi owns activation, branch selection,
+	// persisted results and dispatch. Never restore permissions from history.
+	const specialists = new Set<string>(deferredSpecialistTools);
+	const declared = new Set<string>();
+	function restoreDeclarations(ctx: ExtensionContext) {
+		declared.clear();
+		for (const entry of ctx?.sessionManager?.getBranch?.() ?? []) {
+			if (entry.type !== "message" || entry.message.role !== "toolResult") continue;
+			const { toolName, details, isError } = entry.message;
+			if (isError !== false) continue;
+			if (specialists.has(toolName)) declared.add(toolName);
+			if (toolName !== "ToolSearch" || !details || typeof details !== "object" || !("matched" in details) ||
+				!Array.isArray(details.matched)) continue;
+			for (const name of details.matched) if (specialists.has(name)) declared.add(name);
+		}
+	}
+	const hiddenSpecialists = () => deferredSpecialistTools.filter(name =>
+		previousOverrides[name] !== true && !declared.has(name));
+	const suggestDeclarations = (promptText: string) => {
+		if (/进程|耗电|发热|发烫|这么烫|风扇|卡顿|内存占用|资源占用|负载|\b(?:cpu|pid|ppid|ps|top|pgrep|processquery|process(?:es)?|memory usage|overheating|activity monitor)\b/i.test(promptText))
+			declared.add("ProcessQuery");
 		if (/worktree|工作树|分支隔离/i.test(promptText)) {
-			for (const t of ["WorktreeCreate", "WorktreeList", "WorktreeMerge", "WorktreeRemove"]) unlockedSpecialistTools.add(t);
+			for (const t of ["WorktreeCreate", "WorktreeList", "WorktreeMerge", "WorktreeRemove"]) declared.add(t);
 		}
 		if (/\/loop\b|\bcron\b|schedule|wakeup|定时|唤醒|每隔/i.test(promptText)) {
-			for (const t of ["ScheduleWakeup", "CronCreate", "CronList", "CronDelete"]) unlockedSpecialistTools.add(t);
+			for (const t of ["ScheduleWakeup", "CronCreate", "CronList", "CronDelete"]) declared.add(t);
 		}
-		if (/\/preview\b|localhost|127\.0\.0\.1|浏览器|预览|页面检查|截图/i.test(promptText)) unlockedSpecialistTools.add("PreviewCheck");
+		if (/\/preview\b|localhost|127\.0\.0\.1|浏览器|预览|页面检查|截图/i.test(promptText)) declared.add("PreviewCheck");
 		if (/\bkaggle\b|\bnotebooks?\b|\bcomputer\s*use\b|\brun\s+all\b|运行全部|全部运行|单元格输出/i.test(promptText))
-			unlockedSpecialistTools.add("KaggleComputerUse");
-		if (/\bmonitor\b|监听日志|websocket|\bwss?:\/\//i.test(promptText)) unlockedSpecialistTools.add("Monitor");
-		if (/\bcodex\b|\bkimi\b|\bantigravity\b|claude\s*code|外部.*agent|\bexecutor/i.test(promptText)) unlockedSpecialistTools.add("AgentExecutors");
+			declared.add("KaggleComputerUse");
+		if (/\bmonitor\b|监听日志|websocket|\bwss?:\/\//i.test(promptText)) declared.add("Monitor");
+		if (/\bcodex\b|\bkimi\b|\bantigravity\b|claude\s*code|外部.*agent|\bexecutor/i.test(promptText)) declared.add("AgentExecutors");
 	};
 	const structuredOutputEnabled = process.env.PI_DESKTOP_STRUCTURED_OUTPUT === "1";
 	const canDelegate = !forkChild && delegationDepth < maxDepth;
@@ -416,6 +430,23 @@ export default function toolControl(pi: ExtensionAPI): void {
 		const writers = batches.get(toolCallId);
 		return writers === undefined ? undefined : { writers };
 	};
+	// Forks retain parent declarations for prompt reuse. Their actual calls
+	// always go through the stricter execution scope.
+	function scopeDenial(name: string, phase: "declaration" | "execution" = "execution"): string | undefined {
+		const mirror = forkChild && phase === "declaration";
+		const canTeamMessage = name === "SendMessage" && teamMember && agentTeams && !forkChild;
+		if (!mirror && forkChild && delegating(name)) return "Forked agents cannot fork or spawn agents";
+		if (!mirror && !canDelegate && delegating(name) && !canTeamMessage) return `Subagent nesting limit reached (depth ${delegationDepth}). Complete this task directly; subagents cannot delegate, and cannot spawn nested agents.`;
+		if (!mirror && name === "WorkflowRun" && child) return "WorkflowRun is disabled for subagents";
+		if (name === "ProcessQuery" && !canQueryProcesses(child)) return "ProcessQuery 仅供 macOS 主会话使用。";
+		if (name === "KaggleComputerUse" && child) return "KaggleComputerUse is only available in the owning conversation";
+		if (name === "StructuredOutput" && !structuredOutputEnabled) return "StructuredOutput is only enabled inside structured workflow steps";
+		if (teamTools.has(name) && (!agentTeams || (child && !mirror))) return "Team management tools require experimental agentTeams setting in root conversation";
+		if (!mirror && child && cronChildBlockedTools.has(name)) return "Cron and ScheduleWakeup tools are disabled for subagents";
+		if (!mirror && child && worktreeMutationTools.has(name)) return "Subagents cannot spawn nested agents or manage additional worktrees";
+		if (readOnlyChild && !safeChildTools.has(name) && !(canDelegate && delegating(name)) && !(name === "StructuredOutput" && structuredOutputEnabled)) return "This subagent is read-only";
+		if (scopedReadChild && !scopedReadToolNames.has(name)) return "This subagent is limited to scoped reads";
+	}
 	if (host && canDelegate) {
 		pi.on("message_end", (event) => {
 			const message = event?.message as { role?: string; content?: unknown } | undefined;
@@ -434,8 +465,8 @@ export default function toolControl(pi: ExtensionAPI): void {
 			if (!child && event.toolName === "bash" && event.isError &&
 				event.details && typeof event.details === "object" && "exitCode" in event.details &&
 				typeof event.details.exitCode === "number" && validatedExecution(event.details, event.details.exitCode)?.processDenied) {
-				unlockedSpecialistTools.add("ProcessQuery");
-				hiddenSpecialistDeclarations = hiddenSpecialists(previousOverrides);
+				declared.add("ProcessQuery");
+				pi.setActiveTools(pi.getActiveTools());
 			}
 			if (event.isError || (event.toolName !== "edit" && event.toolName !== "write")) return undefined;
 			const filePath = typeof (event.input as { path?: unknown })?.path === "string"
@@ -477,40 +508,29 @@ export default function toolControl(pi: ExtensionAPI): void {
 				name, label: name, description: descriptions[name],
 				promptSnippet: promptSnippets[name] ?? descriptions[name].split(/\.\s|\n/)[0],
 				promptGuidelines: promptGuidelines[name],
-				parameters: toolSchemas[name], exposure: "model-only", defaultActive: (name !== "ProcessQuery" || canQueryProcesses(child)) && (name !== "KaggleComputerUse" || !child) && (forkChild ? (
-					name === "StructuredOutput"
-						? structuredOutputEnabled
-						: teamTools.has(name)
-							? agentTeams
-							: true
-				) : (
-					name === "StructuredOutput"
-						? structuredOutputEnabled
-						: name === "ToolSearch"
-							? !readOnlyChild
-							: name === "WorkflowRun"
-								? !child
-								: teamTools.has(name)
-									? (agentTeams && !child)
-									: delegating(name)
-										? (canDelegate || (name === "SendMessage" && teamMember && agentTeams))
-										: !(child && (worktreeMutationTools.has(name) || cronChildBlockedTools.has(name)))
-				)),
+				parameters: toolSchemas[name], exposure: "model-only", defaultActive: !scopeDenial(name, "declaration"),
 				executionMode: [...delegatingToolNames, "TaskOutput", "ToolSearch"].includes(name) ? "parallel" : "sequential",
 				// AgentSend stays callable for older prompts, but SendMessage is the declared tool.
 				// Specialist tools stay callable while ToolSearch defers their heavy schemas until needed.
 				...(name === "AgentSend" ? { prepareLoadout: () => ({ hiddenDeclarations: ["AgentSend"] }) }
-					: name === "ToolSearch" ? { prepareLoadout: () => ({ hiddenDeclarations: hiddenSpecialistDeclarations }) }
+					: name === "ToolSearch" ? { prepareLoadout: () => ({ hiddenDeclarations: hiddenSpecialists() }) }
 					: sharedChecklistTools.includes(name) ? { prepareLoadout: () => ({ hiddenDeclarations: hiddenChecklistDeclarations }) } : {}),
 				prepareArguments: (input) => validateDesktopToolInput(name, input),
 				async execute(toolCallId, input, signal, onUpdate) {
 					const params = validateDesktopToolInput(name, input);
+					const reason = scopeDenial(name);
+					if (reason) throw new Error(reason);
+					// Settings can change during approval or an earlier call in this batch.
+					const { overrides } = await config();
+					signal?.throwIfAborted();
+					if (overrides[name] === false || !pi.getActiveTools().includes(name))
+						throw new Error("此工具已被客户端禁用。");
 					if (name === "ToolSearch") {
 						const rawQuery = String(params.query ?? "").trim();
 						const maxResults = typeof params.max_results === "number" ? params.max_results : 8;
 						const activeSet = new Set(pi.getActiveTools());
 						const candidates = desktopModelToolNames.filter(
-							(candidate) => candidate !== "ToolSearch" && candidate !== "AgentSend" && activeSet.has(candidate),
+							(candidate) => candidate !== "ToolSearch" && candidate !== "AgentSend" && overrides[candidate] !== false && !scopeDenial(candidate) && activeSet.has(candidate),
 						);
 						let matched: DesktopModelToolName[] = [];
 						if (/^select:/i.test(rawQuery)) {
@@ -524,40 +544,20 @@ export default function toolControl(pi: ExtensionAPI): void {
 							const byName = new Map(candidates.map((candidate) => [candidate.toLowerCase(), candidate]));
 							matched = [...wanted].flatMap((requested) => byName.get(requested) ?? []).slice(0, maxResults);
 						} else {
-							const terms = rawQuery.toLowerCase().split(/[\s,]+/).filter(Boolean);
-							const scored = candidates
-								.map((c) => {
-									const hayName = c.toLowerCase();
-									const hayDesc = descriptions[c].toLowerCase();
-									let score = 0;
-									for (const term of terms) {
-										if (hayName === term) score += 10;
-										else if (hayName.includes(term)) score += 5;
-										else if (hayDesc.includes(term)) score += 2;
-									}
-									return { name: c, score };
-								})
-								.filter((entry) => entry.score > 0)
-								.sort((a, b) => b.score - a.score);
-							matched = scored.slice(0, maxResults).map((entry) => entry.name);
+							// Match native tool_search ranking, still scoped to enabled desktop tools.
+							const tools = candidates.map(name => ({ name, description: descriptions[name], inputSchema: { ...toolSchemas[name] } }));
+							matched = searchCatalog({ tools, namespaces: [] }, rawQuery, maxResults)
+								.map(tool => tool.name as DesktopModelToolName);
 						}
 						if (!matched.length) {
 							return {
-								content: [{ type: "text", text: `No matching active specialist tools for "${rawQuery}". Available deferred tools: ${deferredSpecialistTools.filter((c) => activeSet.has(c)).join(", ")}.` }],
+								content: [{ type: "text", text: `No matching active specialist tools for "${rawQuery}". Available deferred tools: ${deferredSpecialistTools.filter((c) => candidates.includes(c)).join(", ")}.` }],
 								details: { query: rawQuery, matched: [] },
 							};
 						}
-						let newlyUnlocked = false;
-						for (const item of matched) {
-							if ((deferredSpecialistTools as readonly string[]).includes(item) && !unlockedSpecialistTools.has(item)) {
-								unlockedSpecialistTools.add(item);
-								newlyUnlocked = true;
-							}
-						}
-						if (newlyUnlocked) {
-							hiddenSpecialistDeclarations = hiddenSpecialists(previousOverrides);
-							pi.setActiveTools(pi.getActiveTools());
-						}
+						const before = declared.size;
+						for (const item of matched) if (specialists.has(item)) declared.add(item);
+						if (declared.size !== before) pi.setActiveTools(pi.getActiveTools());
 						const schemaBlocks = matched.map((item) =>
 							`### ${item}\n${descriptions[item]}\nParameters JSON Schema:\n${JSON.stringify(toolSchemas[item])}`,
 						);
@@ -566,18 +566,6 @@ export default function toolControl(pi: ExtensionAPI): void {
 							details: { query: rawQuery, matched },
 						};
 					}
-					const canTeamMessage = name === "SendMessage" && teamMember && agentTeams && !forkChild;
-					if (forkChild && delegating(name)) throw new Error("Forked agents cannot fork or spawn agents");
-					if (!canDelegate && delegating(name) && !canTeamMessage) throw new Error(`Subagent nesting limit reached (depth ${delegationDepth}). Complete this task directly; subagents cannot delegate, and cannot spawn nested agents.`);
-					if (name === "WorkflowRun" && child) throw new Error("WorkflowRun is disabled for subagents");
-					if (name === "ProcessQuery" && !canQueryProcesses(child)) throw new Error("ProcessQuery 仅供 macOS 主会话使用。");
-					if (name === "KaggleComputerUse" && child) throw new Error("KaggleComputerUse is only available in the owning conversation");
-					if (name === "StructuredOutput" && !structuredOutputEnabled) throw new Error("StructuredOutput is only enabled inside structured workflow steps");
-					if (teamTools.has(name) && (!agentTeams || child)) throw new Error("Team management tools require experimental agentTeams setting in root conversation");
-					if (child && cronChildBlockedTools.has(name)) throw new Error("Cron and ScheduleWakeup tools are disabled for subagents");
-					if (child && worktreeMutationTools.has(name)) throw new Error("Subagents cannot spawn nested agents or manage additional worktrees");
-					if (readOnlyChild && !safeChildTools.has(name) && !(canDelegate && delegating(name)) && !(name === "StructuredOutput" && structuredOutputEnabled)) throw new Error("This subagent is read-only");
-					signal?.throwIfAborted();
 					onUpdate?.({ content: [{ type: "text", text: name === "Agent" ? "Delegating task…" : `Running ${name}…` }], details: { tool: name, toolCallId } });
 					const payload = {
 						tool: name, toolCallId, input: params,
@@ -668,7 +656,6 @@ export default function toolControl(pi: ExtensionAPI): void {
 		loadedBaseline = true;
 		const settings = await config();
 		hiddenChecklistDeclarations = hiddenChecklists(settings.overrides);
-		hiddenSpecialistDeclarations = hiddenSpecialists(settings.overrides);
 		const all = pi.getAllTools();
 		const active = new Set([...pi.getActiveTools(), ...hiddenByMode]);
 		hiddenByMode.clear();
@@ -683,23 +670,7 @@ export default function toolControl(pi: ExtensionAPI): void {
 			if (!(name in previousOverrides) && !baseline.has(name)) baseline.set(name, active.has(name));
 			if (enabled) active.add(name); else active.delete(name);
 		}
-		if (!canDelegate && !forkChild) {
-			for (const name of delegatingToolNames) {
-				if (name === "SendMessage" && teamMember && agentTeams) continue;
-				active.delete(name);
-			}
-		}
-		if (!agentTeams || (child && !forkChild)) for (const name of teamTools) active.delete(name);
-		if (child && !forkChild) {
-			active.delete("WorkflowRun");
-			for (const name of cronChildBlockedTools) active.delete(name);
-		}
-		if (child) active.delete("KaggleComputerUse");
-		if (!canQueryProcesses(child)) active.delete("ProcessQuery");
-		if (!structuredOutputEnabled) active.delete("StructuredOutput");
-		if (child && !forkChild) for (const name of worktreeMutationTools) active.delete(name);
-		if (readOnlyChild) for (const name of active) if (!safeChildTools.has(name) && !(canDelegate && delegating(name)) && !(name === "StructuredOutput" && structuredOutputEnabled)) active.delete(name);
-		if (scopedReadChild) for (const name of active) if (!scopedReadToolNames.has(name)) active.delete(name);
+		for (const name of active) if (scopeDenial(name, "declaration")) active.delete(name);
 		if (dynamicPermission) {
 			const policy = await loadRuntimePermissionPolicy();
 			active.delete("ExitPlanMode");
@@ -725,10 +696,10 @@ export default function toolControl(pi: ExtensionAPI): void {
 	}
 	function inventory(settings: ToolOverrides): DesktopToolInfo[] {
 		const active = new Set(pi.getActiveTools());
-		const deferring = active.has("ToolSearch");
+		const hiddenSpecialistDeclarations = active.has("ToolSearch") ? hiddenSpecialists() : [];
 		return pi.getAllTools().map((tool) => {
-			const details = describeTool(tool, active, settings.overrides, child, canDelegate, readOnlyChild, agentTeams, teamMember, structuredOutputEnabled);
-			const specialistDeferred = deferring && hiddenSpecialistDeclarations.includes(tool.name);
+			const details = describeTool(tool, active, settings.overrides, !!scopeDenial(tool.name));
+			const specialistDeferred = hiddenSpecialistDeclarations.some(name => name === tool.name);
 			if (specialistDeferred || hiddenChecklistDeclarations.includes(tool.name)) details.modelVisible = false;
 			if (details.enabled && !details.modelVisible && (specialistDeferred || details.exposure === "deferred"))
 				details.deferred = true;
@@ -745,7 +716,12 @@ export default function toolControl(pi: ExtensionAPI): void {
 		if (usage && !hasUsage(key, ctx)) pi.appendUsage({ kind: "subagent", ...usage, note: BACKGROUND_USAGE_PREFIX + key });
 		pi.appendEntry(NOTIFICATION_ACK, { key });
 	};
-	pi.on("session_start", async () => { await apply(); });
+	const restoreBranch = async (_event: unknown, ctx: ExtensionContext) => {
+		restoreDeclarations(ctx);
+		await apply();
+	};
+	pi.on("session_start", restoreBranch);
+	pi.on("session_tree", restoreBranch);
 	if (host) {
 		// Wait for the desktop's atomic handoff before Pi drains its native queue.
 		// No extra IPC on normal turns when there is nothing to deliver.
@@ -788,8 +764,8 @@ export default function toolControl(pi: ExtensionAPI): void {
 		if (failed) ctx.ui.notify("未能保存部分后台任务回执，将在下轮重试。", "warning");
 		// The new user message is not yet in the session branch at this boundary.
 		offeredQuery = undefined;
-		unlockedSpecialistTools.clear();
-		if (event?.messageType === "user") autoUnlockFromPrompt(visiblePromptText(event.prompt));
+		restoreDeclarations(ctx);
+		if (event?.messageType === "user") suggestDeclarations(visiblePromptText(event.prompt));
 		await apply();
 		// List the agent types the model can delegate to as a named prompt section. Returning
 		// `systemPrompt` would force an opaque prompt that drops the other extensions'
@@ -797,7 +773,7 @@ export default function toolControl(pi: ExtensionAPI): void {
 		// a section is diffed like the rest and is byte-stable for the same definitions.
 		const sections = event?.systemPromptOptions?.sections;
 		if (sections && event.messageType === "user" && processSuggestion(visiblePromptText(event.prompt)) &&
-			!hiddenSpecialistDeclarations.includes("ProcessQuery") && await queryAllowed())
+			!hiddenSpecialists().includes("ProcessQuery") && await queryAllowed())
 			sections.desktop_process_query = "For a permitted local process lookup, use ProcessQuery directly with the requested PID. It does not require network access or a shell. Distinguish a denied query, zero matches and no attempt. Never claim the tool is missing without checking the current tool list.";
 		if (!sections || (!canDelegate && !forkChild) || !host || !pi.getActiveTools().includes("Agent")) return;
 		let listing: string;
@@ -809,36 +785,10 @@ export default function toolControl(pi: ExtensionAPI): void {
 	// The active set changes what is declared to the model. A fresh guard also denies stale or nested calls.
 	pi.on("tool_call", async (event) => {
 		try {
-			const canTeamMessage = event.toolName === "SendMessage" && teamMember && agentTeams && !forkChild;
-			if (forkChild && delegating(event.toolName)) return { block: true, reason: "Forked agents cannot fork or spawn agents" };
-			if (!canDelegate && delegating(event.toolName) && !canTeamMessage) {
-				return { block: true, reason: `Subagent nesting limit reached (depth ${delegationDepth}). Complete this task directly; subagents cannot delegate, and cannot spawn nested agents.` };
-			}
-			if (event.toolName === "WorkflowRun" && child) {
-				return { block: true, reason: "WorkflowRun is disabled for subagents" };
-			}
-			if (event.toolName === "ProcessQuery" && !canQueryProcesses(child)) {
-				return { block: true, reason: "ProcessQuery 仅供 macOS 主会话使用。" };
-			}
-			if (event.toolName === "KaggleComputerUse" && child) {
-				return { block: true, reason: "KaggleComputerUse is only available in the owning conversation" };
-			}
-			if (event.toolName === "StructuredOutput" && !structuredOutputEnabled) {
-				return { block: true, reason: "StructuredOutput is only enabled inside structured workflow steps" };
-			}
-			if (teamTools.has(event.toolName) && (!agentTeams || child)) {
-				return { block: true, reason: "Team management tools require experimental agentTeams setting in root conversation" };
-			}
-			if (child && cronChildBlockedTools.has(event.toolName)) {
-				return { block: true, reason: "Cron and ScheduleWakeup tools are disabled for subagents" };
-			}
-			if (child && worktreeMutationTools.has(event.toolName)) {
-				return { block: true, reason: "Subagents cannot spawn nested agents or manage additional worktrees" };
-			}
+			const reason = scopeDenial(event.toolName);
+			if (reason) return { block: true, reason };
 			const settings = await config();
-			if (settings.overrides[event.toolName] === false || (readOnlyChild && !safeChildTools.has(event.toolName) && !(canDelegate && delegating(event.toolName)) && !(event.toolName === "StructuredOutput" && structuredOutputEnabled))) {
-				return { block: true, reason: "此工具已被客户端禁用。" };
-			}
+			if (settings.overrides[event.toolName] === false) return { block: true, reason: "此工具已被客户端禁用。" };
 		} catch { return { block: true, reason: "无法读取工具启停设置，已阻止执行。" }; }
 	});
 	const expectedToken = Buffer.from(token);
@@ -1048,27 +998,16 @@ function registerBackgroundBash(pi: ExtensionAPI, host: { url: string; token: st
 	} as ToolDefinition);
 }
 
-function describeTool(tool: ToolInfo, active: Set<string>, overrides: Record<string, boolean>, child: boolean, canDelegate: boolean, readOnlyChild: boolean, agentTeams: boolean, teamMember: boolean, structuredOutputEnabled: boolean): DesktopToolInfo {
+function describeTool(tool: ToolInfo, active: Set<string>, overrides: Record<string, boolean>, outsideScope: boolean): DesktopToolInfo {
 	const sourcePath = tool.sourceInfo?.path;
 	const source: DesktopToolInfo["source"] = tool.name.startsWith("mcp__") ? "mcp" :
 		desktopModelToolNames.includes(tool.name as DesktopModelToolName) && sourcePath?.includes("tool-control-extension") ? "desktop" :
-		nativeTools.has(tool.name) && sourcePath?.startsWith("builtin:") || sourcePath?.startsWith("builtin:") ? "builtin" :
+		sourcePath?.startsWith("builtin:") ? "builtin" :
 		// Pi's bash, wrapped only to add run_in_background.
 		tool.name === "bash" && sourcePath?.includes("tool-control-extension") ? "builtin" : "extension";
-	const canTeamMessage = tool.name === "SendMessage" && teamMember && agentTeams;
-	const blocked =
-		overrides[tool.name] === false ||
-		(!canDelegate && delegating(tool.name) && !canTeamMessage) ||
-		(tool.name === "WorkflowRun" && child) ||
-		(tool.name === "KaggleComputerUse" && child) ||
-		(tool.name === "ProcessQuery" && !canQueryProcesses(child)) ||
-		(tool.name === "StructuredOutput" && !structuredOutputEnabled) ||
-		(teamTools.has(tool.name) && (!agentTeams || child)) ||
-		(child && worktreeMutationTools.has(tool.name)) ||
-		(child && cronChildBlockedTools.has(tool.name)) ||
-		(readOnlyChild && !safeChildTools.has(tool.name) && !(canDelegate && delegating(tool.name)) && !(tool.name === "StructuredOutput" && structuredOutputEnabled));
+	const blocked = overrides[tool.name] === false || outsideScope;
 	// AgentSend is an active, callable alias whose declaration requests leave out.
-	const modelVisible = active.has(tool.name) && tool.exposure !== "hidden" && tool.name !== "AgentSend";
+	const modelVisible = overrides[tool.name] !== false && active.has(tool.name) && tool.exposure !== "hidden" && tool.name !== "AgentSend";
 	return {
 		name: tool.name, description: tool.description, parameters: tool.parameters, source, sourcePath,
 		exposure: tool.exposure, namespace: tool.namespace?.name,

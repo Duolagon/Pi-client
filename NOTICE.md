@@ -1,6 +1,6 @@
 # 上游归属与许可声明
 
-Pi Desktop 是集成 Pi 编码引擎的独立桌面客户端。Pi 上游项目为 [earendil-works/pi](https://github.com/earendil-works/pi)，本版本使用 `@earendil-works/pi-coding-agent@1.10.0` 和 `@earendil-works/pi-ai@1.10.0`。依赖及升级记录见 [UPSTREAM.md](UPSTREAM.md)。
+Pi Desktop 是集成 Pi 编码引擎的独立桌面客户端。Pi 上游项目为 [earendil-works/pi](https://github.com/earendil-works/pi)，本版本使用 `@earendil-works/pi-coding-agent@1.12.0` 和 `@earendil-works/pi-ai@1.12.0`。依赖及升级记录见 [UPSTREAM.md](UPSTREAM.md)。
 
 以下保留 Pi 上游的 MIT 版权及许可声明。其他依赖的版权及许可分别以其发布包内的文件为准；此声明不将所有第三方依赖统一许可为 MIT。
 
