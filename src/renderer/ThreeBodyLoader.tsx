@@ -19,6 +19,6 @@ function followTheme(loader: HTMLElement | null) {
 	return () => observer.disconnect();
 }
 
-export function ThreeBodyLoader({ size = 32 }: { size?: 24 | 32 }) {
-	return createElement("three-body-loader", { ref: followTheme, size, active: true, "aria-hidden": "true" });
+export function ThreeBodyLoader({ size = 32, paused = false }: { size?: 24 | 32; paused?: boolean }) {
+	return createElement("three-body-loader", { ref: followTheme, size, paused: paused || undefined, active: true, "aria-hidden": "true" });
 }

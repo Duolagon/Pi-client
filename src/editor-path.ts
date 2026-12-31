@@ -18,3 +18,14 @@ export function resolveEditorPath(project: string | undefined, path: string): st
 	}
 	return `/${parts.join("/")}`;
 }
+
+/** Only send a file inside the selected project to its read-only workspace. */
+export function workspaceLineTarget(project: string | undefined, path: string, line?: number) {
+	if (!project || !line || line < 1 || !Number.isSafeInteger(line)) return;
+	const root = resolveEditorPath(undefined, project);
+	const full = resolveEditorPath(project, path);
+	if (!root || !full) return;
+	const prefix = root === "/" ? "/" : root + "/";
+	if (!full.startsWith(prefix) || full.length === prefix.length) return;
+	return { path: full.slice(prefix.length), line };
+}

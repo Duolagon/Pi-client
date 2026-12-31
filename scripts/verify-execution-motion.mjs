@@ -1,0 +1,209 @@
+import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
+export async function verifyExecutionMotion({ page, project, application, snapshot, ready, idle, submit, openMore, screenshots }) {
+	const shot = async name => {
+		if (screenshots) await page.screenshot({ path: join(screenshots, "motion-" + name + ".png"), scale: "css" });
+	};
+	const win = await application.browserWindow(page);
+	const resize = async w => {
+		await win.evaluate((window, width) => window.setSize(width, 780), w);
+		await page.waitForFunction(width => innerWidth === width && !document.documentElement.dataset.resizing, w);
+	};
+	const theme = async theme => {
+		await page.evaluate(theme => window.pi.saveSettings({ permission: "ask", theme }), theme);
+		await page.reload();
+		await ready();
+		await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
+	};
+	const focus = async locator => assert.ok(await locator.evaluate(el => el === document.activeElement));
+	const input = page.getByRole("textbox", { name: "输入任务", exact: true });
+	const loader = page.locator(".cl-working three-body-loader");
+	await page.emulateMedia({ reducedMotion: "no-preference" });
+	await theme("light");
+	await submit("首字前等待动效验证");
+	await page.waitForFunction(() => document.querySelector(".cl-working three-body-loader")?.frame != null);
+	await input.fill("编辑草稿不被抢焦点");
+	await shot("orbit");
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	await page.waitForFunction(() => document.querySelector(".cl-working three-body-loader")?.frame === null);
+	await page.emulateMedia({ reducedMotion: "no-preference" });
+	await page.locator('[data-motion="stream"] three-body-loader[paused]').waitFor();
+	const sample = await loader.evaluate(async el => {
+		const input = document.querySelector('[aria-label="输入任务"]');
+		const top = input.getBoundingClientRect().top;
+		const start = el.time;
+		let movement = 0;
+		for (let i = 0; i < 10; i++) {
+			await new Promise(requestAnimationFrame);
+			movement = Math.max(movement, Math.abs(input.getBoundingClientRect().top - top));
+		}
+		return { movement, elapsed: el.time - start, frame: el.frame, mounted: el.isConnected };
+	});
+	assert.equal(sample.mounted, true);
+	assert.equal(sample.frame, null);
+	assert.equal(sample.elapsed, 0);
+	assert.ok(sample.movement <= 1);
+	console.log("✓ 10 streaming frames", sample);
+	await focus(input);
+	assert.equal(await input.inputValue(), "编辑草稿不被抢焦点");
+	await page.getByRole("button", { name: "停止任务", exact: true }).click();
+	await idle();
+	await input.fill("");
+	console.log("✓ first text, motion preference, focus and stop");
+
+	await page.evaluate(() => window.pi.command({ type: "set_auto_retry", enabled: true }));
+	await submit("验证取消重试");
+	const retry = page.locator(".cc-retry-banner");
+	const ring = retry.locator(".cc-retry-orbit circle[stroke-dasharray]");
+	await ring.waitFor();
+	const fraction = () => ring.evaluate(el => parseFloat(el.getAttribute("stroke-dasharray")));
+	const before = await fraction();
+	assert.ok(before > 0 && before <= 1);
+	await resize(780);
+	await shot("retry");
+	await page.reload();
+	await ready();
+	await ring.waitFor();
+	assert.ok(await fraction() <= before);
+	assert.equal(await page.locator(".cl-working three-body-loader:not([paused])").count(), 0);
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	await ring.waitFor({ state: "hidden" });
+	await retry.getByRole("timer").waitFor();
+	const cancel = retry.getByRole("button", { name: "取消重试" });
+	await cancel.press("Enter");
+	await retry.waitFor({ state: "detached" });
+	await idle();
+	assert.equal((await snapshot()).retryWait, undefined);
+	await page.evaluate(() => window.pi.command({ type: "set_auto_retry", enabled: false }));
+	console.log("✓ retry survives reload with correct arc, keyboard cancellation and reduced motion");
+
+	await page.emulateMedia({ reducedMotion: "no-preference" });
+	await resize(1220);
+	await submit("动效跳转验证");
+	const link = page.getByRole("link", { name: "定位第 2 行" });
+	await link.waitFor();
+	await idle();
+	const group = page.locator(".cc-tool-group-head").last();
+	await group.press("Enter");
+	const entry = page.locator(".cl-tool.done .cc-tool-row").last();
+	await entry.waitFor();
+	await entry.press("Enter");
+	await page.locator(".cl-tool.done .cc-tool-fold.is-expanded").last().waitFor();
+	await focus(entry);
+	const params = page.locator(".cc-tool-args-details summary").last();
+	await params.press("Space");
+	const reveal = page.locator(".cc-tool-args-details .cc-tool-fold[data-reveal].is-expanded");
+	await reveal.waitFor();
+	assert.equal(await reveal.evaluate(el => getComputedStyle(el, "::before").animationDuration), "0.14s");
+	await focus(params);
+	await params.evaluate(async el => {
+		await Promise.allSettled(el.closest("details").getAnimations({ subtree: true }).map(animation => animation.finished));
+	});
+	await shot("tools");
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	assert.equal(await reveal.evaluate(el => getComputedStyle(el, "::before").animationName), "none");
+	await page.emulateMedia({ reducedMotion: "no-preference" });
+	await entry.evaluate(el => { el.focus(); el.click(); el.click(); });
+	await params.waitFor();
+	await focus(entry);
+	await group.press("Enter");
+	await entry.waitFor({ state: "hidden" });
+	await focus(group);
+	console.log("✓ keyboard disclosures and interruption");
+
+	await page.evaluate(() => {
+		window.landings = [];
+		const animate = Element.prototype.animate;
+		Element.prototype.animate = function(frames, options) {
+			const animation = animate.call(this, frames, options);
+			if (this.matches(".cc-code-num") && options?.pseudoElement === "::after") {
+				window.landings.push([this.textContent, options.duration]);
+			}
+			return animation;
+		};
+	});
+	await link.click();
+	await page.locator(".live-file-content #workspace-line-2.active").waitFor();
+	await link.click();
+	await page.getByRole("link", { name: "定位第 3 行" }).click();
+	await page.locator(".live-file-content #workspace-line-3.active").waitFor();
+	await shot("line");
+	await page.getByRole("link", { name: "缺失行" }).click();
+	await page.locator(".live-file-content .cc-code-line.active").waitFor({ state: "detached" });
+	assert.deepEqual(await page.evaluate(() => window.landings), [["2",220],["2",220],["3",220]]);
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	await link.click();
+	await page.locator(".live-file-content #workspace-line-2.active").waitFor();
+	assert.equal(await page.evaluate(() => window.landings.length), 3);
+	console.log("✓ repeated, changed and missing destinations, static selection with reduced motion");
+
+	await page.emulateMedia({ reducedMotion: "no-preference" });
+	await page.getByRole("button", {name:"关闭工作区面板", exact:true}).click();
+	await theme("dark");
+	await resize(780);
+	await verifyReviewFocus(page);
+	await openMore("会话分支树");
+	const nodes = page.locator(".cc-tree-node-main");
+	await nodes.first().waitFor();
+	const conversation = (await snapshot()).active.id;
+	const tree = async () => (await page.evaluate(id => window.pi.sessions.tree(id), conversation)).leafId;
+	const original = await tree();
+	const count = (await snapshot()).conversations.length;
+	assert.ok(await nodes.count() >= 2);
+	await nodes.nth(1).press("Enter");
+	await focus(nodes.nth(1));
+	assert.equal(await nodes.nth(1).getAttribute("aria-pressed"), "true");
+	assert.equal(await page.locator('.cc-tree-node[data-path="preview"]').count(), 2);
+	const pathAnimation = () => nodes.nth(1).evaluate(el => {
+		const style = getComputedStyle(el.parentElement, "::before");
+		return [style.animationName, style.animationDuration];
+	});
+	assert.deepEqual(await pathAnimation(), ["pi-path", "0.16s"]);
+	await shot("path");
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	assert.equal((await pathAnimation())[0], "none");
+	await page.emulateMedia({ reducedMotion: "no-preference" });
+	await nodes.first().press("Space");
+	assert.equal(await page.locator('.cc-tree-node[data-path="preview"]').count(), 1);
+	assert.equal(await tree(), original);
+	assert.equal((await snapshot()).conversations.length, count);
+	await nodes.first().press("Space");
+	assert.equal(await page.locator('.cc-tree-node[data-path="preview"]').count(), 0);
+	await page.keyboard.press("Escape");
+	console.log("✓ keyboard lineage preview preserves leaf and conversation count");
+
+	await Promise.all(Array.from({ length: 20 }, (_, i) => writeFile(join(project, "src/step-" + i + ".txt"), "fixture " + i)));
+	await submit("长工具组动效验证");
+	await page.getByText("长工具组读取完成", { exact: true }).waitFor();
+	await idle();
+	await group.press("Enter");
+	const long = page.locator(".cl-tool-group.is-open > .cc-tool-fold.is-expanded").last();
+	await long.waitFor();
+	assert.equal(await long.locator(".cl-tool.done").count(), 20);
+	const height = await long.evaluate(el => el.firstElementChild.scrollHeight);
+	assert.ok(height > 480);
+	assert.equal(await long.getAttribute("data-reveal"), null);
+	await focus(group);
+	await group.press("Enter");
+	await long.waitFor({ state: "hidden" });
+	console.log("✓ 20 completed tools shown without height interpolation", height);
+}
+
+export async function verifyReviewFocus(page) {
+	const input = page.getByRole("textbox", { name: "输入任务", exact: true });
+	for (let i = 0; i < 4; i++) {
+		await page.getByRole("button", { name: "代码修改", exact: true }).click();
+		const back = page.getByRole("button", { name: "返回聊天", exact: true });
+		await back.waitFor();
+		assert.equal(await back.evaluate(el => el === document.activeElement ? "back" : JSON.stringify({
+			target: [document.activeElement?.tagName, document.activeElement?.className, document.activeElement?.getAttribute("aria-label")],
+			inert: !!el.closest("[inert]"), modal: !!document.querySelector("dialog[open],[role=dialog],[role=alertdialog]"),
+		})), "back", "keyboard target after narrow open " + i);
+		await page.keyboard.press("Escape");
+		await input.waitFor({ timeout: 2500 });
+		await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "输入任务");
+	}
+	console.log("✓ four rapid narrow review round trips with keyboard focus");
+}

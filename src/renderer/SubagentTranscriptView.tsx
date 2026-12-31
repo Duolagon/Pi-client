@@ -5,6 +5,7 @@ import { formatCompactDuration, formatCompactTokens, formatTaskProgressSummary }
 import type { DesktopAPI, DesktopTask, TaskProgress } from "../shared.ts";
 import { useTaskTranscript } from "./useTaskTranscript.ts";
 import { useSurfaceExit } from "./Presence.tsx";
+import { liveOutput } from "./run-status.ts";
 import { ThreeBodyLoader } from "./ThreeBodyLoader.tsx";
 import { TranscriptView } from "./TranscriptView.tsx";
 import { pendingApprovalTool, PermissionDialog } from "./PermissionDialog.tsx";
@@ -212,7 +213,7 @@ export function SubagentTranscriptView({
 				)}
 				{view && active && !pending && task.status !== "waiting_for_input" && (
 					<div className="cc-subagent-progress" role="status">
-						{task.cancelState !== "retry" && <ThreeBodyLoader size={24} />}
+						{task.cancelState !== "retry" && <ThreeBodyLoader size={24} paused={Boolean(task.cancelState) || liveOutput(view.history) !== "waiting"} />}
 						<span>{task.cancelState === "retry" ? "尚未确认停止，请重试。" : task.cancelState ? "正在停止子 Agent…" : progress ? formatTaskProgressSummary(progress) : "子 Agent 正在运行…"}</span>
 					</div>
 				)}

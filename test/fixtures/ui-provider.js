@@ -129,6 +129,24 @@ export default function uiProvider(pi) {
 				})();
 				return metered;
 			}
+			if (prompt.includes("首字前等待动效验证")) {
+				slow.setResponses([fauxAssistantMessage([
+					fauxThinking("正在核对测试结果。".repeat(21)),
+					{ type: "text", text: "流式恢复验证：" + "正在检查项目结构与测试结果。".repeat(500) },
+				])]);
+				return slow.provider.streamSimple(model, context, streamOptions);
+			}
+			if (prompt === "长工具组动效验证") {
+				fast.setResponses([results.length ? fauxAssistantMessage("长工具组读取完成") :
+					fauxAssistantMessage(Array.from({ length: 20 }, (_, i) => fauxToolCall("read", { path: "src/step-" + i + ".txt" })),
+						{ stopReason: "toolUse" })]);
+				return fast.provider.streamSimple(model, context, streamOptions);
+			}
+			if (prompt === "动效跳转验证") {
+				fast.setResponses([results.length ? fauxAssistantMessage("[定位第 2 行](src/greeting.mjs#L2) · [定位第 3 行](src/greeting.mjs#L3) · [缺失行](src/greeting.mjs#L7777)")
+					: fauxAssistantMessage(fauxToolCall("read", { path: "src/greeting.mjs" }), { stopReason: "toolUse" })]);
+				return fast.provider.streamSimple(model, context, streamOptions);
+			}
 			if (prompt.includes("停止生成验证")) {
 				slow.setResponses([fauxAssistantMessage("流式恢复验证：" + "正在检查项目结构与测试结果。".repeat(500))]);
 				return slow.provider.streamSimple(model, context, streamOptions);

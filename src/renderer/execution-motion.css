@@ -1,0 +1,137 @@
+/* Quiet execution states keep the same 24px footprint as the orbit. */
+.cc-dock-header-left[data-motion="silent"] .cl-working {
+	position: relative;
+}
+.cc-dock-header-left[data-motion="silent"] .cl-working::after {
+	content: "";
+	position: absolute;
+	inset: 1px;
+	border: 1px dotted color-mix(in srgb, var(--cl-clay) 55%, transparent);
+	border-radius: 50%;
+	pointer-events: none;
+}
+.cc-dock-header-left[data-motion="silent"] .cc-dock-state-label {
+	font-variant-numeric: tabular-nums;
+}
+@container shortcuts (max-width: 395px) {
+	.cc-dock-header-left[data-motion="silent"] :is(.cc-dock-state-detail, .cc-dock-timer, .cc-multi-badge, .cc-ultracode-badge) {
+		display: none;
+	}
+}
+
+.cc-retry-orbit {
+	flex: none;
+	color: var(--cl-clay);
+	pointer-events: none;
+}
+
+/* Reveal along the existing rail. No change to line metrics or hit targets. */
+.cc-smooth-collapse.cc-tool-fold {
+	position: relative;
+	transition: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+	.cc-tool-fold[data-reveal] {
+		transition: grid-template-rows 140ms ease-out, opacity 100ms ease-out;
+	}
+	.cc-tool-fold[data-reveal].is-expanded::before,
+	.cc-tool-fold[data-reveal].is-expanded::after {
+		content: "";
+		position: absolute;
+		pointer-events: none;
+		left: 6px;
+		width: 2px;
+		height: 50%;
+		top: 0;
+		z-index: 1;
+		transform-origin: bottom;
+		background: linear-gradient(var(--cl-clay), transparent);
+		opacity: 0;
+		animation: pi-unfold 140ms ease-out;
+	}
+	.cc-tool-fold[data-reveal].is-expanded::after {
+		top: 50%;
+		transform-origin: top;
+		background: linear-gradient(transparent, var(--cl-clay));
+	}
+}
+@keyframes pi-unfold {
+	from { opacity: .85; transform: scaleY(.04); }
+	to { opacity: 0; transform: scaleY(1); }
+}
+
+/* Code destination, animated once from the navigation effect. */
+.workspace-review .cc-code-line.active .cc-code-num {
+	position: relative;
+	color: var(--cl-clay);
+}
+.workspace-review .cc-code-line.active .cc-code-num::after {
+	content: "";
+	position: absolute;
+	right: 2px;
+	top: calc(50% - 3px);
+	width: 5px;
+	height: 6px;
+	border-radius: 80% 15% 80% 80%;
+	background: var(--cl-clay);
+	box-shadow: 0 0 5px color-mix(in srgb, var(--cl-clay) 48%, transparent);
+	pointer-events: none;
+	opacity: 0;
+}
+
+/* Preview leaves the active branch and all mutation controls untouched. */
+.cc-tree-node > button.cc-tree-node-main {
+	border: none;
+	padding: 0;
+	background: transparent;
+	font: inherit;
+	color: inherit;
+	text-align: left;
+	min-height: 24px;
+	border-radius: 4px;
+	cursor: pointer;
+}
+.cc-tree-node > button.cc-tree-node-main:focus-visible {
+	outline: 2px solid var(--cl-clay);
+	outline-offset: 2px;
+}
+.cc-tree-node[data-path="preview"] {
+	box-shadow: inset 2px 0 var(--cl-clay);
+}
+.cc-tree-node[data-path="preview"] .cc-tree-rail {
+	--rail-color: var(--cl-clay);
+}
+.cc-tree-node-main[aria-pressed="true"] .cc-tree-node-text {
+	color: var(--cl-clay);
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+@media (prefers-reduced-motion: no-preference) {
+	.cc-session-tree-list .cc-tree-node {
+		transition: box-shadow 160ms ease-out, border-color 160ms ease-out, background 120ms ease-out;
+	}
+	.cc-tree-node[data-path="current"].active::before,
+	.cc-tree-node[data-path="preview"]:has(> [aria-pressed="true"])::before {
+		content: "";
+		position: absolute;
+		left: 0;
+		top: 5px;
+		bottom: 5px;
+		width: 3px;
+		border-radius: 3px;
+		pointer-events: none;
+		transform-origin: bottom;
+		background: var(--cl-clay);
+		opacity: 0;
+		animation: pi-path 160ms ease-out;
+	}
+}
+@keyframes pi-path {
+	from { opacity: 1; transform: scaleY(.18); }
+	to { opacity: 0; transform: scaleY(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+	.cc-retry-orbit { display: none; }
+	.workspace-review .cc-code-num::after { content: none !important; }
+	.cc-tree-node { transition: none; }
+}

@@ -312,10 +312,11 @@ const MarkdownContent = memo(function MarkdownContent({
 				if (fileLink && onOpenFile) {
 					return (
 						<a
+							title={fileLink.line ? "按住 ⌘ 或 Ctrl 点击，在外部编辑器中打开" : undefined}
 							href={href}
 							onClick={(event) => {
 								event.preventDefault();
-								onOpenFile(fileLink.path, fileLink.line);
+								onOpenFile(fileLink.path, fileLink.line, event.metaKey || event.ctrlKey ? undefined : "link");
 							}}
 							{...props}
 						>
@@ -1308,7 +1309,7 @@ function EditSpotlightRow({
 				)}
 				<ChevronRight size={13} className="cl-tool-chevron" />
 			</button>
-			<SmoothCollapse open={isOpen}>
+			<SmoothCollapse tool open={isOpen}>
 				<div className="cc-edit-spotlight-diff">
 					{item.kind === "edit" ? (
 						item.editPairs.map((pair, idx) => (
@@ -1402,7 +1403,7 @@ function ToolGroup({
 				)}
 				<ChevronRight size={13} className="cl-tool-chevron" />
 			</button>
-			<SmoothCollapse open={isOpen}>{children}</SmoothCollapse>
+			<SmoothCollapse tool open={isOpen}>{children}</SmoothCollapse>
 			{!isOpen && (live.length > 0 || (!waiting && editSpotlights.length > 0)) && (
 				<div className="cc-tool-group-body">
 					{!waiting && editSpotlights.map(item => (
@@ -1483,7 +1484,7 @@ function summarizeDesktopJson(output: string | undefined, fallback: string): str
 	return output.trim().split("\n")[0].slice(0, 110);
 }
 
-export type OpenFileHandler = (path: string, line?: number) => void;
+export type OpenFileHandler = (path: string, line?: number, origin?: "link") => void;
 
 /** File path (and starting line, when the input carries one) of read/edit/write tool calls. */
 export function toolFileTarget(name: string, args: unknown): { path: string; line?: number } | undefined {
@@ -1757,7 +1758,7 @@ function InlineBashBlock({
 					<span className="cc-tree-text" title={preview}>{preview}</span>
 				</div>
 			)}
-			<SmoothCollapse open={isOpen}>
+			<SmoothCollapse tool open={isOpen}>
 				<div className="cl-tool-body">
 					{issue && <p className="cl-truncated">{issue.reason}</p>}
 					<CommandResult command={command} output={output} partial={Boolean(logNotice)} empty="无输出" />
@@ -1980,7 +1981,7 @@ function ToolCard({
 					)}
 				</div>
 			)}
-			<SmoothCollapse open={Boolean(isOpen && (!waitingForApproval || open) && info.editPairs && info.editPairs.length > 0)}>
+			<SmoothCollapse tool open={Boolean(isOpen && (!waitingForApproval || open) && info.editPairs && info.editPairs.length > 0)}>
 				<div className="cl-tool-body cc-inline-edit-body">
 					{(info.editPairs ?? []).map((pair, idx) => (
 						<div key={idx} className={idx > 0 ? "cc-edit-hunk-sep" : undefined}>
@@ -1989,7 +1990,7 @@ function ToolCard({
 					))}
 				</div>
 			</SmoothCollapse>
-			<SmoothCollapse open={isOpen && !hasInlineBody}>
+			<SmoothCollapse tool open={isOpen && !hasInlineBody}>
 				<div className="cl-tool-body">
 					{images.map((img, idx) => {
 						const src = `data:${img.mimeType};base64,${img.data}`;
@@ -2031,7 +2032,7 @@ function ToolCard({
 					})()}
 					{logNotice && <p className="cl-truncated">{logNotice}</p>}
 					{(output || command || missingResult) && args != null && (
-						<AnimatedDetails className="cc-tool-args-details" summary="参数">
+						<AnimatedDetails tool className="cc-tool-args-details" summary="参数">
 							<pre className="cl-tool-args">{JSON.stringify(args, null, 2)}</pre>
 						</AnimatedDetails>
 					)}
@@ -2043,7 +2044,7 @@ function ToolCard({
 				</div>
 			</SmoothCollapse>
 			{archivedOutput && hasInlineBody && (
-				<SmoothCollapse open={isOpen}>
+				<SmoothCollapse tool open={isOpen}>
 					<div className="cl-tool-body">
 						<ArchivedToolOutput key={archivedOutput.id} reference={archivedOutput} />
 					</div>

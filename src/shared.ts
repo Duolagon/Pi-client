@@ -759,6 +759,7 @@ export interface TurnWorkState {
 }
 
 export interface RetryWait {
+	delayMs?: number;
 	id: string;
 	attempt: number;
 	maxAttempts: number;

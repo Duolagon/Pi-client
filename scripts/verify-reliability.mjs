@@ -1,3 +1,4 @@
+import { verifyReviewFocus } from "./verify-execution-motion.mjs";
 import assert from "node:assert/strict";
 import { access, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -56,6 +57,15 @@ export function reliabilityCases({ application, page, project, snapshot, ready, 
 		return r.width > 0 && r.height > 0 && el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
 	}), "Off-screen or obscured control: " + locator);
 	const cases = {
+		async "review-focus"() {
+			const size = await page.evaluate(() => [innerWidth, innerHeight]);
+			try {
+				await resize(800, 760);
+				await verifyReviewFocus(page);
+			} finally {
+				await resize(...size);
+			}
+		},
 		async queue() {
 			const text = "重启前排队验证";
 			await submit(text);

@@ -1,3 +1,4 @@
+import { verifyExecutionMotion } from "./verify-execution-motion.mjs";
 import { verifySidebar } from "./verify-sidebar.mjs";
 import { verifyExecutionChain } from "./verify-execution-chain.mjs";
 import { verifyProcessQuery } from "./verify-process-query.mjs";
@@ -233,6 +234,11 @@ async function verifyClient() {
 		await ready();
 		return { page, application };
 	};
+	if (process.argv.includes("--execution-motion")) {
+		await verifyExecutionMotion({ page, project, application, snapshot, ready, idle, submit, openMore, screenshots: workspaceScreenshots });
+		assert.deepEqual(pageErrors, []);
+		return;
+	}
 	if (process.argv.includes("--execution-chain")) {
 		await verifyExecutionChain({ page, project, snapshot, ready, idle, until, restartClient, screenshots: workspaceScreenshots });
 		assert.deepEqual(pageErrors, []);
@@ -442,6 +448,7 @@ async function verifyClient() {
 			await text("实时片段甲").waitFor();
 			const livePhase = page.locator(".cc-dock-state-label");
 			await livePhase.filter({hasText:"正在接收正文"}).waitFor({ timeout: 5000 });
+			await page.locator('[data-motion="stream"] three-body-loader[paused]').waitFor();
 			// Simulate a gap in the renderer only. The server is blocked on resume-stream.
 			await page.evaluate(() => {
 				const now = Date.now;
@@ -451,8 +458,11 @@ async function verifyClient() {
 			await livePhase.filter({hasText:/等待后续输出.*秒无新进展/}).waitFor({timeout: 4000});
 			assert.ok(await livePhase.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
 			if (workspaceScreenshots) await page.screenshot({ path: join(workspaceScreenshots, "subscription-stream-gap.png"), scale: "css" });
+			assert.equal(await page.locator(".cl-working three-body-loader").evaluate(el => el.frame == null && el.hasAttribute("paused")), true, "silent reply must pause the three-body indicator");
+			await page.locator('[data-motion="silent"]').waitFor();
 			await page.evaluate(() => window.restoreStreamClock());
 			await livePhase.filter({hasText:"正在接收正文"}).waitFor({ timeout: 4000 });
+			await page.locator('[data-motion="stream"]').waitFor();
 			assert.ok((await snapshot()).state.isStreaming);
 			assert.ok(await button("停止任务").isVisible());
 			assert.equal(await events(), "thread\nturn1\n");
@@ -1138,10 +1148,7 @@ async function verifyClient() {
 	await page.locator(".cc-turn-meta").last().locator('span[title*="本轮主任务 2 次"]').waitFor();
 	checks.push("restored checkpoint keeps history, drops stale review action and totals both model steps");
 
-	await submit("停止生成验证");
-	await page.waitForFunction(() =>
-		document.querySelector(".cl-transcript")?.textContent.includes("流式恢复验证：正在检查"),
-	);
+	await submit("首字前等待动效验证");
 	const waitingLoader = page.locator(".cl-working three-body-loader[active]");
 	await waitingLoader.waitFor();
 	assert.equal(await page.locator("three-body-loader[active]").count(), 1);
@@ -1158,6 +1165,10 @@ async function verifyClient() {
 	await page.waitForFunction(() => document.querySelector(".cl-working three-body-loader")?.frame === null);
 	await waitingLoader.locator("canvas").waitFor();
 	await page.emulateMedia({ reducedMotion: null });
+	await page.waitForFunction(() =>
+		document.querySelector(".cl-transcript")?.textContent.includes("流式恢复验证：正在检查"),
+	);
+	assert.ok(await waitingLoader.evaluate(el => el.hasAttribute("paused") && el.frame === null));
 	await page.reload();
 	await ready();
 	await page.waitForFunction(() => document.querySelector('button[aria-label="停止任务"]'));

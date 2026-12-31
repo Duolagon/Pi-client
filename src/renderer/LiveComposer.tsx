@@ -13,7 +13,7 @@ import { CommandSealIcon } from "./GrailIcons.tsx";
 import { ThreeBodyLoader } from "./ThreeBodyLoader.tsx";
 import { StarterActions } from "./Welcome.tsx";
 import { StatusLine } from "./StatusLine.tsx";
-import { subscriptionCountdown, subscriptionWait } from "./run-status.ts";
+import { dockPresentation, subscriptionCountdown, subscriptionWait, type liveOutput } from "./run-status.ts";
 import type { SessionUsage } from "../session-usage.ts";
 import { fileReferences, insertFileReference, isDesktopWorkspaceContext, referenceQuery, removeFileReference, visiblePromptText } from "../file-references.ts";
 import "./composer-controls.css";
@@ -208,6 +208,7 @@ export function LiveComposer({
 	dockStatus?: {
 		active: boolean;
 		stepBadge?: string;
+		output?: ReturnType<typeof liveOutput>;
 		subscriptionId?: string;
 		runStartedAt?: number;
 		subscriptionStart?: number;
@@ -748,14 +749,18 @@ export function LiveComposer({
 	const progress = dockStatus?.subscriptionProgress;
 	const wait = clock && subscriptionWait(dockStatus?.subscriptionStart, clock.now, dockStatus?.subscriptionStage, dockStatus?.subscriptionElapsedMs, progress);
 	const remaining = clock ? subscriptionCountdown(progress, clock.now) : undefined;
-	const dockLabel = !wait ? dockStatus?.label : stopping ? "正在停止"
-		: dockStatus?.stepBadge ? (wait.seconds >= 30 ? wait.label + " · " : "") + dockStatus.label : wait.label;
+	const presentation = dockStatus && dockPresentation(dockStatus, wait, Boolean(stopping), Boolean(snapshot.retryWait));
+	const dockLabel = presentation?.label;
+	const dockTitle = presentation?.motion === "silent" && dockStatus?.stepBadge
+		? `${dockLabel} · ${dockStatus.label}` : dockLabel;
 	const runElapsedSec = clock ? Math.max(0, Math.floor((clock.now - clock.startedAt) / 1000)) : 0;
 	const status = snapshot.active && showStatus && (
 		<div className={`cc-dock-header ${dockStatus?.active ? "is-live" : ""}`}>
-			<div className="cc-dock-header-left">
+			<div className="cc-dock-header-left" data-motion={presentation?.motion}>
 				{dockStatus?.active && (
-					<span className="cl-working"><ThreeBodyLoader key={snapshot.active.id} size={24} /></span>
+					<span className="cl-working">
+						<ThreeBodyLoader key={snapshot.active.id} size={24} paused={presentation?.motion !== "orbit"} />
+					</span>
 				)}
 				{dockStatus && !dockStatus.active && <span className="cc-dock-orb" aria-hidden="true" />}
 				{(snapshot.active?.codingTier === "ultracode" || snapshot.active?.turnTier === "ultracode") && (
@@ -772,7 +777,7 @@ export function LiveComposer({
 					<span className="cc-multi-badge" title="本会话为 multi 档位：主控模型拆分任务，交给 Codex / Claude Code / Kimi Code 执行">multi{snapshot.settings.multiProfiles?.active ? " · " + snapshot.settings.multiProfiles.active : ""}</span>
 				)}
 				{dockStatus?.stepBadge && <span className="cc-dock-step">{dockStatus.stepBadge}</span>}
-				{dockStatus && <span role="status" className="cc-dock-state-label" title={dockLabel}>{dockLabel}</span>}
+				{dockStatus && <span role="status" className="cc-dock-state-label" title={dockTitle}>{dockLabel}</span>}
 				{dockStatus?.detail && <span className="cc-dock-state-detail">· {dockStatus.detail}</span>}
 				{running && !waitingForInput && (
 					<span className="cc-dock-timer" aria-hidden="true">

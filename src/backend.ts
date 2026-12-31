@@ -10229,7 +10229,7 @@ export class DesktopService {
 		if (event.type === "auto_retry_start") {
 			runtime.retryWait = {
 				id: randomUUID(), attempt: event.attempt, maxAttempts: event.maxAttempts,
-				until: Date.now() + event.delayMs, reason: (event.errorMessage ?? "").slice(0, 300),
+				delayMs: event.delayMs, until: Date.now() + event.delayMs, reason: (event.errorMessage ?? "").slice(0, 300),
 			};
 		} else if (event.type === "auto_retry_end" || event.type === "agent_start" ||
 			event.type === "agent_settled" || event.type === "desktop_error") {

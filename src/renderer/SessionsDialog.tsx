@@ -170,6 +170,7 @@ export function SessionsDialog({
 	const [tab, setTab] = useState<"tree" | "cli" | "subagents">("tree");
 	const [treeData, setTreeData] = useState<SessionTreeResult | null>(null);
 	const [treeLoading, setTreeLoading] = useState<boolean>(Boolean(conversationId));
+	const [previewId, setPreviewId] = useState<string>();
 	const [showInternal, setShowInternal] = useState(false);
 	const [cliSessions, setCliSessions] = useState<CliSessionHistoryItem[]>([]);
 	const [busy, setBusy] = useState(false);
@@ -183,6 +184,7 @@ export function SessionsDialog({
 		try {
 			const res = await window.pi.sessions.tree(conversationId);
 			setTreeData(res);
+			setPreviewId(undefined);
 		} catch (error) {
 			fail(error);
 		} finally {
@@ -269,6 +271,7 @@ export function SessionsDialog({
 	};
 
 	const activeLineage = useMemo(() => collectActiveLineage(treeData?.tree ?? [], treeData?.leafId), [treeData]);
+	const previewLineage = useMemo(() => collectActiveLineage(treeData?.tree ?? [], previewId), [treeData, previewId]);
 	const visibleRoots = useMemo(() => buildVisibleTree(treeData?.tree ?? [], showInternal, treeData?.leafId), [treeData, showInternal]);
 
 	const renderVisibleChain = (chainStart: VisibleTreeNode, ancestorRails: Array<"line" | "empty">, branchHead?: "mid" | "last"): ReactNode[] => {
@@ -293,6 +296,7 @@ export function SessionsDialog({
 			out.push(
 				<div
 					key={node.entry.id}
+					data-path={previewLineage.has(node.entry.id) ? "preview" : !previewId && inLineage ? "current" : undefined}
 					className={`cc-tree-node kind-${info.kind} ${inLineage ? "in-lineage" : ""} ${isLeaf ? "active" : ""}`.trim()}
 				>
 					{rails.length > 0 && (
@@ -302,7 +306,10 @@ export function SessionsDialog({
 							))}
 						</span>
 					)}
-					<div className="cc-tree-node-main">
+					<button type="button" className="cc-tree-node-main" disabled={busy}
+						aria-label={`预览路径 · ${info.badge} · ${info.text}`}
+						aria-pressed={previewId === node.entry.id}
+						onClick={() => setPreviewId(previous => previous === node.entry.id ? undefined : node.entry.id)}>
 						<span className={`cc-tree-role-badge role-${info.kind}`}>
 							{nodeIcon(info.kind)}
 							<span>{info.badge}</span>
@@ -312,7 +319,7 @@ export function SessionsDialog({
 						{isLeaf && <span className="cc-source-tag cc-leaf-tag">当前位置</span>}
 						{!isLeaf && inLineage && <span className="cc-source-tag muted">当前主线</span>}
 						{info.time && <time className="cc-tree-node-time">{info.time}</time>}
-					</div>
+					</button>
 					<div className="cc-tool-ctrl-actions">
 						{!isLeaf && (
 							<button type="button" className="cc-mini-btn" disabled={busy} onClick={() => void navigate(node.entry.id)}>
@@ -352,7 +359,7 @@ export function SessionsDialog({
 		return visibleRoots.flatMap((root, idx) =>
 			renderVisibleChain(root, [], idx === visibleRoots.length - 1 ? "last" : "mid"),
 		);
-	}, [visibleRoots, activeLineage, busy, treeData?.leafId]);
+	}, [visibleRoots, activeLineage, previewLineage, previewId, busy, treeData?.leafId]);
 
 	return (
 		<Modal title="会话分支树与 CLI 历史导入 (/sessions)" close={close} wide>
@@ -373,10 +380,10 @@ export function SessionsDialog({
 			{tab === "tree" && (
 				<div className="cc-controls-body">
 					<div className="cc-rewind-head">
-						<span className="subtle-note">浏览对话时间线与分叉节点，支持跳转到任意历史轮次或克隆当前分支。</span>
+						<span className="subtle-note">点击节点预览路径。跳转或分叉需单独操作。</span>
 						<div className="cc-tool-ctrl-actions">
 							<label className="live-setting-toggle cc-inline-switch">
-								<input type="checkbox" checked={showInternal} onChange={(e) => setShowInternal(e.target.checked)} />
+								<input type="checkbox" checked={showInternal} onChange={(e) => { setPreviewId(undefined); setShowInternal(e.target.checked); }} />
 								<span>显示系统事件</span>
 							</label>
 							<button type="button" className="secondary-button" disabled={busy || !conversationId} onClick={() => void cloneSession()}>

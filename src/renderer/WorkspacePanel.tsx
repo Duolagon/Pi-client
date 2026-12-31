@@ -189,6 +189,14 @@ export function WorkspacePanel({
 	const [undo, setUndo] = useState<{ checkpoint: GitCheckpoint; path: string }>();
 	const workspaceError = (discard ? "" : error) || listError;
 	const scroller = useRef<HTMLDivElement>(null);
+	// Only explicit destinations get a pulse. A refresh or restored scroll anchor must stay still.
+	const [destination, setDestination] = useState<{ viewKey: string; path: string; line: number }>();
+	const landed = useRef<typeof destination>(undefined);
+	const jumpToLine = (line: number) => {
+		if (!selectedPath) return;
+		setDestination({ viewKey, path: selectedPath, line });
+		updateView(current => ({ ...current, files: { ...current.files, line } }));
+	};
 	const tree = useRef<HTMLDivElement>(null);
 	const restoreTreeFocus = useRef(false);
 	const inspectionSequence = useRef(0);
@@ -292,6 +300,7 @@ export function WorkspacePanel({
 		resetInspection();
 		setError("");
 		setFileFilter("");
+		setDestination(jump ? { viewKey, path, line: jump } : undefined);
 		setLine(String(jump ?? 1));
 		setColumn("1");
 		setTreeFocusPath(path);
@@ -503,11 +512,23 @@ export function WorkspacePanel({
 	useLayoutEffect(() => {
 		if (!content || !scroller.current) return;
 		if (pane === "files" && view.files.line !== undefined) {
-			scroller.current.querySelector(`#workspace-line-${view.files.line}`)?.scrollIntoView({ block: "center" });
+			const row = scroller.current.querySelector<HTMLElement>(`#workspace-line-${view.files.line}`);
+			row?.scrollIntoView({ block: "center", inline: "nearest" });
+			if (!destination || landed.current === destination || destination.viewKey !== viewKey ||
+				destination.path !== content.path || destination.line !== view.files.line) return;
+			landed.current = destination;
+			const gutter = row?.querySelector<HTMLElement>(".cc-code-num");
+			if (!gutter || document.hidden || prefersReducedMotion()) return;
+			const pulse = gutter.animate([
+				{ opacity: 1, transform: "scale(1.35)" },
+				{ opacity: .92, offset: .45 },
+				{ opacity: 0, transform: "scale(.65)" },
+			], { pseudoElement: "::after", duration: 220, easing: "ease-out" });
+			return () => pulse.cancel();
 		} else {
 			scroller.current.scrollTop = pane === "files" ? view.files.top : position.top;
 		}
-	}, [content, pane, view.files.line, view.diffMode]);
+	}, [content, pane, view.files.line, view.diffMode, destination, viewKey]);
 
 	useEffect(() => () => {
 		saveReviewView(viewKey, readReviewView(viewKey));
@@ -1016,10 +1037,10 @@ export function WorkspacePanel({
 										defaultOpen={intelligence.diagnostics.length > 0}
 										summary={intelligence.diagnosticsComplete === false ? "语言服务器尚未报告诊断" : `诊断 ${intelligence.diagnostics.length}`}
 									>
-										{intelligence.diagnostics.map((item, index) => <button type="button" key={index} onClick={() => updateView((current) => ({ ...current, files: { ...current.files, line: item.line } }))}>{item.line}:{item.column} {item.message}</button>)}
+										{intelligence.diagnostics.map((item, index) => <button type="button" key={index} onClick={() => jumpToLine(item.line)}>{item.line}:{item.column} {item.message}</button>)}
 									</AnimatedDetails>
 									<AnimatedDetails summary={`符号 ${intelligence.symbols.length}`}>
-										{intelligence.symbols.map((item, index) => <button type="button" key={index} onClick={() => updateView((current) => ({ ...current, files: { ...current.files, line: item.line } }))}>{item.name} · {item.line}</button>)}
+										{intelligence.symbols.map((item, index) => <button type="button" key={index} onClick={() => jumpToLine(item.line)}>{item.name} · {item.line}</button>)}
 									</AnimatedDetails>
 								</section>
 							)}

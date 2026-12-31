@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { prefersReducedMotion } from "./Presence.tsx";
 
 /**
@@ -9,16 +9,19 @@ import { prefersReducedMotion } from "./Presence.tsx";
 export function SmoothCollapse({
 	open,
 	keepMounted = false,
+	tool = false,
 	className = "",
 	innerClassName = "",
 	children,
 }: {
 	open: boolean;
 	keepMounted?: boolean;
+	tool?: boolean;
 	className?: string;
 	innerClassName?: string;
 	children: ReactNode;
 }) {
+	const body = useRef<HTMLDivElement>(null);
 	const [mounted, setMounted] = useState(open);
 	const [expanded, setExpanded] = useState(open);
 
@@ -31,7 +34,17 @@ export function SmoothCollapse({
 			return;
 		}
 		if (open) {
+			if (expanded) return;
 			setMounted(true);
+			// Measure once per disclosure, never per token. Skip layout interpolation for long output.
+			if (tool) {
+				if (!mounted) return;
+				const fold = body.current?.parentElement;
+				const reveal = Boolean(body.current && body.current.scrollHeight <= 480 && !document.hidden);
+				fold?.toggleAttribute("data-reveal", reveal);
+				setExpanded(true);
+				return;
+			}
 			let frame2 = 0;
 			const frame1 = requestAnimationFrame(() => {
 				frame2 = requestAnimationFrame(() => setExpanded(true));
@@ -41,16 +54,17 @@ export function SmoothCollapse({
 				if (frame2) cancelAnimationFrame(frame2);
 			};
 		}
+		if (!mounted) return;
 		setExpanded(false);
 		const timer = setTimeout(() => setMounted(false), 230);
 		return () => clearTimeout(timer);
-	}, [open, reducedMotion]);
+	}, [open, reducedMotion, tool, mounted, expanded]);
 
 	if (!keepMounted && !open && (!mounted || reducedMotion)) return null;
 
 	return (
 		<div
-			className={`cc-smooth-collapse ${(reducedMotion ? open : expanded) ? "is-expanded" : ""} ${className}`.trim()}
+			className={`cc-smooth-collapse ${tool ? "cc-tool-fold" : ""} ${(reducedMotion ? open : expanded) ? "is-expanded" : ""} ${className}`.trim()}
 			inert={!open}
 			aria-hidden={!open || undefined}
 			onTransitionEnd={(event) => {
@@ -59,7 +73,7 @@ export function SmoothCollapse({
 				}
 			}}
 		>
-			<div className={`cc-smooth-collapse-inner ${innerClassName}`.trim()}>{children}</div>
+			<div ref={body} className={`cc-smooth-collapse-inner ${innerClassName}`.trim()}>{children}</div>
 		</div>
 	);
 }
@@ -74,6 +88,7 @@ export function AnimatedDetails({
 	children,
 	className = "",
 	summaryClassName = "",
+	tool = false,
 	bodyClassName = "",
 	defaultOpen = false,
 	open: controlledOpen,
@@ -83,6 +98,7 @@ export function AnimatedDetails({
 	children: ReactNode;
 	className?: string;
 	summaryClassName?: string;
+	tool?: boolean;
 	bodyClassName?: string;
 	defaultOpen?: boolean;
 	open?: boolean;
@@ -129,7 +145,7 @@ export function AnimatedDetails({
 			>
 				{summary}
 			</summary>
-			<SmoothCollapse open={isOpen} keepMounted innerClassName={bodyClassName}>
+			<SmoothCollapse open={isOpen} tool={tool} keepMounted innerClassName={bodyClassName}>
 				{children}
 			</SmoothCollapse>
 		</details>

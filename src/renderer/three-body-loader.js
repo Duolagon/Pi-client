@@ -152,7 +152,7 @@
 
   class ThreeBodyLoader extends HTMLElement {
     static get observedAttributes() {
-      return ["active", "size", "palette", "label", "hidden", "show-era"];
+      return ["active", "paused", "size", "palette", "label", "hidden", "show-era"];
     }
     constructor() {
       super();
@@ -191,6 +191,7 @@
       return (
         this.isConnected &&
         this.active &&
+        !this.hasAttribute("paused") &&
         !this.hidden &&
         this.visible &&
         !document.hidden
@@ -258,9 +259,9 @@
         this.last = null;
       }
       if (!this.running || this.reduce.matches) this.stop();
-      // Use the same balanced triangle for reduced motion, even if the
+      // Use a stable triangle for static activity and reduced motion, even if the
       // preference changes halfway through a close pass of two bodies.
-      if (this.reduce.matches && this.time !== 0) {
+      if ((this.reduce.matches || this.hasAttribute("paused")) && this.time !== 0) {
         this.time = 0;
         this.track = score();
       }
@@ -269,6 +270,20 @@
         this.frame = requestAnimationFrame(this.onFrame);
     }
     draw() {
+      // Static points have no trails: a stopped request must not look in flight.
+      if (this.hasAttribute("paused")) {
+        const c = this.ctx, scale = this.canvas.width / 24;
+        c.setTransform(scale, 0, 0, scale, 0, 0);
+        c.clearRect(0, 0, 24, 24);
+        [[6, 9], [17, 8], [11, 17]].forEach(([x, y], i) => {
+          c.fillStyle = this.colors[i];
+          c.beginPath();
+          c.arc(x, y, 2, 0, tau);
+          c.fill();
+        });
+        this.removeAttribute("data-era");
+        return;
+      }
       paint(this.ctx, this.track, this.time, this.colors, this.canvas.width);
       const name = this.track.era(this.time);
       if (this.dataset.era !== name) {

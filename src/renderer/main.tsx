@@ -116,7 +116,7 @@ import { ProjectTrustDialog } from "./ProjectTrustDialog.tsx";
 import { AgentsDialog } from "./AgentsDialog.tsx";
 import { McpDialog } from "./McpDialog.tsx";
 import { ErrorBoundary } from "./ErrorBoundary.tsx";
-import { resolveEditorPath } from "../editor-path.ts";
+import { resolveEditorPath, workspaceLineTarget } from "../editor-path.ts";
 import { InteractiveEffects } from "./InteractiveEffects.tsx";
 import { AnimatedDetails, SmoothCollapse } from "./SmoothCollapse.tsx";
 import { Presence, SurfacePresence, prefersReducedMotion, showSurfaceExit } from "./Presence.tsx";
@@ -125,7 +125,7 @@ import "./grail-theme.css";
 import "./task-flow.css";
 import "./motion-and-polish.css";
 import { checkpointByEntry, checkpointSummary, checkpointTitle, completionCheckpoint, displayTurnHistory, submittedPlan } from "./turn-state.ts";
-import { runLabels, subscriptionWaitStart } from "./run-status.ts";
+import { liveOutput, runLabels, subscriptionWaitStart } from "./run-status.ts";
 import { TaskAttention, type AttentionItem } from "./TaskAttention.tsx";
 import { fileReferences, formatFileReference } from "../file-references.ts";
 import { useSessionWorkspace } from "./session-workspace.ts";
@@ -136,6 +136,7 @@ import { PiLogo, WelcomeArt } from "./Welcome.tsx";
 import "./desktop-surface.css";
 import "./editor-surfaces.css";
 import "./ui-v2.css";
+import "./execution-motion.css";
 import { ConversationHistory } from "./ConversationHistory.tsx";
 import { MoonWatchIcon } from "./WerewolfIcons.tsx";
 import type { GitCheckpoint } from "../git-types.ts";
@@ -235,6 +236,16 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		window.addEventListener("resize", resize);
 		return () => window.removeEventListener("resize", resize);
 	}, []);
+	// Presence keeps the previous panel mounted during exit. Observe each opening
+	// here so that even an immediate reversal moves focus off the hidden toolbar.
+	const fullReview = pane === "changes" && (focusReview || viewportWidth <= 860);
+	useLayoutEffect(() => {
+		if (!fullReview || document.querySelector('dialog[open], [role="dialog"], [role="alertdialog"]')) return;
+		const active = document.activeElement;
+		if (active === document.body || active?.closest(".cl-main")) {
+			document.querySelector<HTMLButtonElement>(".is-full-review .workspace-review-back")?.focus({ preventScroll: true });
+		}
+	}, [fullReview]);
 	const [rerun, setRerun] = useState<{ conversationId: string; command: string; requestId: number }>();
 	const [turnData, setTurnData] = useState<{ conversationId: string; entries: SessionEntriesResult; checkpoints: GitCheckpoint[] }>();
 	const [deferredApproval, setDeferredApproval] = useState<string>();
@@ -1933,7 +1944,6 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const grailReportVerdict = grailReportId ? activeGrail?.verdicts.find((verdict) => verdict.id === grailReportId) : undefined;
 	const inspectorOpen = Boolean(pane || previewUrl);
 	const reviewing = pane === "changes";
-	const fullReview = reviewing && (focusReview || viewportWidth <= 860);
 	const minInspectorWidth = 320;
 	const minConversationWidth = 430;
 	const minSidebarWidth = 196;
@@ -2816,7 +2826,11 @@ function Desktop({ api }: { api: DesktopAPI }) {
 											onResumeWorkflow={(id) => void api.workflow.resume(id).catch(app.fail)}
 											onBackgroundTask={(id) => void backgroundSubagent(id)}
 											onStopTask={(id, kind) => void stopSubagent(id, kind)}
-											onOpenFile={openInEditor}
+											onOpenFile={(path, line, origin) => {
+												const target = origin === "link" && workspaceLineTarget(snapshot.active?.project, path, line);
+												if (target) openQuickWorkspaceFile(target.path, target.line);
+												else openInEditor(path, line);
+											}}
 											entryIds={entryIds}
 											assistantEntryIds={assistantData?.ids}
 											retryUsage={assistantData?.retryUsage}
@@ -3245,7 +3259,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 							<div className="cc-grail-bar" role="region" aria-label={grailText.report}>
 								{grail?.running ? (
 									<span className="cc-grail-running" role="status">
-										<ThreeBodyLoader size={24} />
+										<ThreeBodyLoader size={24} paused={running || waitingForInput || Boolean(snapshot.retryWait)} />
 										{grailText.running} · {grailText.steps[grail.running.step]}
 									</span>
 								) : (
@@ -3345,6 +3359,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 										active: running || activeChildren > 0,
 										stepBadge: `步骤 ${Math.min(doneTodos + 1, latestTodos.length)}/${latestTodos.length}`,
 										label: todoLabel(activeTodo),
+										output: liveOutput(history),
 										subscriptionId: history.subscription?.id,
 										runStartedAt: history.runStartedAt,
 										subscriptionStart,
@@ -3358,6 +3373,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 									return {
 										active: true,
 										label: activePhase && activePhase !== "completed" ? runLabels[activePhase] : "正在处理任务",
+										output: liveOutput(history),
 										subscriptionId: history.subscription?.id,
 										runStartedAt: history.runStartedAt,
 										subscriptionStart,
