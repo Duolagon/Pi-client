@@ -1397,12 +1397,15 @@ export function LiveComposer({
 						)}
 						{(running || (snapshot.active && hasModel)) && <button
 							type="submit"
+							data-send-mode={running ? "append" : "send"}
 							className={`cl-send ${launching ? "is-launching" : ""}`.trim()}
 							aria-label={running ? "追加指令" : "发送任务"}
 							title={running ? "追加指令（Enter）" : "发送任务（Enter）"}
 							disabled={disabled || (!draft.trim() && !attachments.length)}
 						>
-							{snapshot.settings.theme === "grail" ? <CommandSealIcon width={15} height={15} /> : <ArrowUp size={19} strokeWidth={2.3} />}
+							<i key={running ? "append" : "send"} className="cc-send-icon-morph" aria-hidden="true">
+								{snapshot.settings.theme === "grail" ? <CommandSealIcon width={15} height={15} /> : <ArrowUp size={19} strokeWidth={2.3} />}
+							</i>
 							<span>{running ? "追加" : "发送"}</span>
 						</button>}
 					</div>

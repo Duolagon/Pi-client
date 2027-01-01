@@ -5,6 +5,7 @@ import type { Conversation, DesktopAPI, DesktopTask, SessionActivity } from "../
 import { runLabels, type RunPhase } from "./run-status.ts";
 import { sidebarProjectHistory, projectLabels, type SidebarConversationGroups } from "./subagent-panel-state.ts";
 import { SmoothCollapse } from "./SmoothCollapse.tsx";
+import { useFlipList } from "./Presence.tsx";
 import { useSidebarLayout } from "./useSidebarLayout.ts";
 import { historyTime, isVerificationProject } from "./sidebar-navigation.ts";
 import { DehydrateScrollMotif, PhotoidBoundaryBar, StarsConstellationMotif } from "./three-body-motifs.tsx";
@@ -35,6 +36,28 @@ interface Props {
 	onRemove: (ids: string[]) => Promise<Removal | undefined>;
 }
 
+function ProjectConversationGroup({
+	label,
+	custom,
+	items,
+	renderRow,
+}: {
+	label: string;
+	custom: boolean;
+	items: Conversation[];
+	renderRow: (item: Conversation) => ReactNode;
+}) {
+	const groupRef = useRef<HTMLDivElement>(null);
+	const ids = useMemo(() => items.map((i) => i.id), [items]);
+	useFlipList(groupRef, ids);
+	return (
+		<div ref={groupRef} className="cl-group">
+			{custom && <h3 className="cl-group-label" title={label}>{label}</h3>}
+			{items.map((item) => renderRow(item))}
+		</div>
+	);
+}
+
 export function ConversationHistory({
 	history, projects, currentPath, openProject, openDirectory, scope, switchScope, multipleProjects, projectName, activeId, changing,
 	activity, runPhases, tasks, unread, onSelect, onMenu, menuButton, onRemove,
@@ -50,6 +73,7 @@ export function ConversationHistory({
 	const cancel = useRef<HTMLButtonElement>(null);
 	const returnFocus = useRef(false);
 	const list = useRef<HTMLElement>(null);
+	const pinnedRef = useRef<HTMLElement>(null);
 	const previous = useRef(activeId);
 	const selecting = selection !== null;
 	const showProjects = multipleProjects && scope === "all";
@@ -90,6 +114,8 @@ export function ConversationHistory({
 		() => sidebarProjectHistory(groups, layout.paths, currentPath, scope),
 		[groups, layout.paths, currentPath, scope],
 	);
+	const pinnedIds = useMemo(() => pinned.map((item) => item.id), [pinned]);
+	useFlipList(pinnedRef, pinnedIds);
 	const knownPaths = new Set(layout.paths);
 	const order = tree.map(p => p.path).filter(path => knownPaths.has(path));
 	const visibleTree = auditOpen ? tree.concat(audits) : tree;
@@ -201,7 +227,7 @@ export function ConversationHistory({
 			</span> : null;
 		const subtitle = child ? "子 Agent" : showProjects && (item.archived || item.pinned) ? projectLabel(item.project) : "";
 		return (
-			<div key={id} className="cl-conv-wrap">
+			<div key={id} className="cl-conv-wrap" data-flip-id={id}>
 				<div className={"cl-conv-row" + (picked || (!selecting && active) ? " selected" : "")}>
 					<button
 						type="button" data-conv-id={id}
@@ -277,10 +303,13 @@ export function ConversationHistory({
 				</button>
 			</div>
 			{!folded && sections.map(group => (
-				<div className="cl-group" key={group.kind + ":" + group.label}>
-					{group.kind === "custom" && <h3 className="cl-group-label" title={group.label}>{group.label}</h3>}
-					{group.items.map(item => row(item))}
-				</div>
+				<ProjectConversationGroup
+					key={group.kind + ":" + group.label}
+					label={group.label}
+					custom={group.kind === "custom"}
+					items={group.items}
+					renderRow={(item) => row(item)}
+				/>
 			))}
 			{!folded && !sections.length && <p className="cl-side-empty">{pinned.some(item => item.project === path) ? "会话已置顶" : "暂无未归档会话"}</p>}
 		</section>;
@@ -337,7 +366,7 @@ export function ConversationHistory({
 						onClick={() => setPending(checked)}><Trash2 size={14} aria-hidden />删除</button>
 				</div>}
 			</div>
-			{!foldAll && pinned.length > 0 && <section className="history-pinned" aria-label="已置顶">
+			{!foldAll && pinned.length > 0 && <section ref={pinnedRef} className="history-pinned" aria-label="已置顶">
 				<h3 className="cl-group-label"><Pin size={12} aria-hidden />已置顶<StarsConstellationMotif count={pinned.length} /></h3>
 				{pinned.map(item => row(item))}
 			</section>}

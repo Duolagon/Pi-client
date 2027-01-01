@@ -997,7 +997,7 @@ export function WorkspacePanel({
 								<div className="live-file-content live-diff workspace-review-diff" tabIndex={0} role="region" aria-label="文件差异" ref={scroller} onScroll={saveScroll}>
 									{content ? <UnifiedDiffView diff={content.text} filePath={selectedPath} mode={view.diffMode} hideFileHeader activeHunk={hunkCount > 0 ? activeHunk : undefined} bladePulse={bladePulse} onReview={onSendReview && !sending ? (anchor) => void addReview(anchor) : undefined} />
 										: contentError?.requestId === requestId ? <p className="subtle-note" role="alert">{contentError.message}</p>
-											: <p className="subtle-note" role="status">正在读取文件差异…</p>}
+											: <div className="cc-skeleton-code" role="status"><p className="subtle-note cc-shimmer-text">正在读取文件差异…</p><i /><i /><i /><i /></div>}
 								</div>
 							</div>
 						)}
@@ -1117,7 +1117,10 @@ export function WorkspacePanel({
 								) : contentError?.requestId === requestId ? (
 									<p className="subtle-note" role="alert">{contentError.message}</p>
 								) : (
-									<p className="subtle-note cc-shimmer-text" role="status">正在读取文件…</p>
+									<div className="cc-skeleton-code" role="status">
+										<p className="subtle-note cc-shimmer-text">正在读取文件…</p>
+										<i /><i /><i /><i /><i />
+									</div>
 								)}
 							</div>
 						</>

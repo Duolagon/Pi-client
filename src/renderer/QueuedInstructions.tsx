@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, Pencil, Undo2 } from "lucide-react";
 import type { QueueAction, QueuedPrompt, QueuedPromptGroups } from "../shared.ts";
+import { useFlipList } from "./Presence.tsx";
 import "./queued-instructions.css";
 
 interface Actions {
@@ -20,7 +21,7 @@ function Instruction({ item, position, first, last, busy, apply }: Actions & {
 	};
 	const which = `第 ${position} 条指令`;
 	return (
-		<div className="cc-queue-item cc-queue-entry">
+		<div className="cc-queue-item cc-queue-entry" data-flip-id={item.id}>
 			<div className="cc-queue-body">
 				{item.paused && <strong>已暂停，不会自动发送。请撤回并核对记录后再发送。</strong>}
 				{edit === undefined ? (
@@ -62,8 +63,17 @@ function Instruction({ item, position, first, last, busy, apply }: Actions & {
 }
 
 export function QueuedInstructions({ groups, busy, apply }: Actions & { groups: QueuedPromptGroups }) {
+	const listRef = useRef<HTMLDivElement>(null);
+	const itemKeys = useMemo(
+		() =>
+			(["steering", "followUp"] as const).flatMap((lane) =>
+				(groups.items?.[lane] ?? []).map((item, idx) => item?.id ?? `${lane}:${idx}`),
+			),
+		[groups],
+	);
+	useFlipList(listRef, itemKeys);
 	return (
-		<div className="cc-queue-list" role="group" aria-label="指令列表" tabIndex={0}>
+		<div ref={listRef} className="cc-queue-list" role="group" aria-label="指令列表" tabIndex={0}>
 			{(["steering", "followUp"] as const).map(lane => {
 				const label = lane === "steering" ? "下一工具步骤" : "本轮结束后";
 				const controls = groups.items?.[lane] ?? [];

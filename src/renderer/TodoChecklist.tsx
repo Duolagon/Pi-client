@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { computeTodoTiming } from "../task-eta.ts";
+import { useFlipList } from "./Presence.tsx";
 import { SmoothCollapse } from "./SmoothCollapse.tsx";
 import { todoLabel, visibleTodos, type TodoItem } from "./todo-list.ts";
 
@@ -23,6 +24,9 @@ export function TodoChecklist({
 	showTiming?: boolean;
 }) {
 	const window = visibleTodos(items, max);
+	const listRef = useRef<HTMLUListElement>(null);
+	const rowIds = useMemo(() => window.rows.map((item) => item.id), [window.rows]);
+	useFlipList(listRef, rowIds);
 	const seenStatuses = useRef<Map<string, string>>(new Map());
 	const [pulsingIds, setPulsingIds] = useState<Set<string>>(() => new Set());
 	useEffect(() => {
@@ -46,7 +50,7 @@ export function TodoChecklist({
 		return () => globalThis.clearTimeout(timer);
 	}, [items]);
 	return (
-		<ul className="cc-todo-list" data-tb-motif="20" aria-label="任务清单">
+		<ul ref={listRef} className="cc-todo-list" data-tb-motif="20" aria-label="任务清单">
 			{window.hiddenBefore > 0 && (
 				<li className="cc-todo-more">… {window.hiddenBeforeDone ? `已完成 ${window.hiddenBefore} 项` : `前面还有 ${window.hiddenBefore} 项`}</li>
 			)}
@@ -57,6 +61,7 @@ export function TodoChecklist({
 				return (
 					<li
 						key={item.id}
+						data-flip-id={item.id}
 						data-stair-pulse={pulsingIds.has(item.id) || undefined}
 						className={`cc-todo-item ${item.status} ${active && live ? "is-live" : ""}`.trim()}
 						aria-current={active ? "step" : undefined}

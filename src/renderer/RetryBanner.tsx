@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { RetryWait } from "../shared.ts";
+import { AnimatedNumber } from "./AnimatedNumber.tsx";
 import { retryTick } from "./retry-tick.ts";
 import { PendulumBeatMotif } from "./three-body-motifs.tsx";
 
@@ -43,7 +44,7 @@ export function RetryBanner({ wait, onCancel }: { wait: RetryWait; onCancel: () 
 				)}
 				<span title={wait.reason}>
 					<strong>自动重试 {wait.attempt}/{wait.maxAttempts}</strong>
-					<span role="timer">{seconds > 0 ? ` · ${seconds} 秒后重试` : " · 正在重试"}</span>
+					<span role="timer">{seconds > 0 ? <> · <AnimatedNumber value={seconds} /> 秒后重试</> : " · 正在重试"}</span>
 					{wait.reason && ` · ${wait.reason}`}
 				</span>
 			</span>

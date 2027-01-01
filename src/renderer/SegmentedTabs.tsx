@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type HTMLAttributes, type ReactNode } from "react";
+import { prefersReducedMotion } from "./Presence.tsx";
+import { InterruptibleSpringGroup } from "./spring.ts";
 
 /**
- * Drop-in segmented tab bar with a measured spring-animated sliding pill glider.
- * Tracks whichever child button currently has `aria-selected="true"`, `aria-pressed="true"`,
- * or `.active`, so existing `<button role="tab">` children work with zero API friction.
+ * Drop-in segmented tab bar with a real 2nd-order velocity-preserving spring glider.
+ * Rapidly switching tabs mid-flight preserves instantaneous velocity and reverses smoothly.
  */
 export function SlidingTabList({
 	children,
@@ -16,14 +17,28 @@ export function SlidingTabList({
 	variant?: "modal" | "compact" | "pill" | "nav" | "list";
 } & HTMLAttributes<HTMLDivElement>) {
 	const containerRef = useRef<HTMLDivElement>(null);
-	const [glider, setGlider] = useState<{ x: number; y: number; w: number; h: number; ready: boolean }>({
-		x: 0,
-		y: 0,
-		w: 0,
-		h: 0,
-		ready: false,
-	});
+	const gliderRef = useRef<HTMLSpanElement>(null);
+	const springRef = useRef<InterruptibleSpringGroup | null>(null);
 	const hasMeasured = useRef(false);
+	const [visible, setVisible] = useState(false);
+
+	useEffect(() => {
+		const spring = new InterruptibleSpringGroup(
+			(vals) => {
+				const el = gliderRef.current;
+				if (!el) return;
+				el.style.transform = `translate3d(${vals.x ?? 0}px, ${vals.y ?? 0}px, 0)`;
+				el.style.width = `${Math.max(0, vals.w ?? 0)}px`;
+				el.style.height = `${Math.max(0, vals.h ?? 0)}px`;
+			},
+			{ stiffness: 480, damping: 35, mass: 1 },
+		);
+		springRef.current = spring;
+		return () => {
+			spring.dispose();
+			springRef.current = null;
+		};
+	}, []);
 
 	const measure = useCallback(() => {
 		const root = containerRef.current;
@@ -31,23 +46,33 @@ export function SlidingTabList({
 		const active = root.querySelector<HTMLElement>(
 			'button[aria-selected="true"], button[aria-pressed="true"], button.active',
 		);
-		if (!active) {
-			setGlider((prev) => (prev.w === 0 ? prev : { ...prev, w: 0 }));
+		if (!active || active.offsetWidth === 0) {
+			setVisible(false);
+			hasMeasured.current = false;
 			return;
 		}
-		const next = {
+		const target = {
 			x: active.offsetLeft,
 			y: active.offsetTop,
 			w: active.offsetWidth,
 			h: active.offsetHeight,
-			ready: hasMeasured.current,
 		};
+		const immediate =
+			!hasMeasured.current ||
+			prefersReducedMotion() ||
+			document.documentElement.dataset.deepSea === "active" ||
+			Boolean(document.documentElement.dataset.resizing);
 		hasMeasured.current = true;
-		setGlider((prev) =>
-			prev.x === next.x && prev.y === next.y && prev.w === next.w && prev.h === next.h && prev.ready === next.ready
-				? prev
-				: next,
-		);
+		setVisible(true);
+		// Apply immediately if glider element just appeared
+		requestAnimationFrame(() => {
+			springRef.current?.setTargets(target, immediate);
+		});
+		if (immediate && gliderRef.current) {
+			gliderRef.current.style.transform = `translate3d(${target.x}px, ${target.y}px, 0)`;
+			gliderRef.current.style.width = `${target.w}px`;
+			gliderRef.current.style.height = `${target.h}px`;
+		}
 	}, []);
 
 	useLayoutEffect(() => {
@@ -115,19 +140,20 @@ export function SlidingTabList({
 				target.click();
 			}}
 		>
-			{glider.w > 0 && (
-				<span
-					aria-hidden="true"
-					className={`cc-seg-glider ${glider.ready ? "is-animated" : ""}`}
-					style={
-						{
-							transform: `translate3d(${glider.x}px, ${glider.y}px, 0)`,
-							width: `${glider.w}px`,
-							height: `${glider.h}px`,
-						} as CSSProperties
-					}
-				/>
-			)}
+			<span
+				ref={gliderRef}
+				aria-hidden="true"
+				className="cc-sliding-tab-glider"
+				style={{
+					position: "absolute",
+					left: 0,
+					top: 0,
+					opacity: visible ? 1 : 0,
+					display: visible ? undefined : "none",
+					pointerEvents: "none",
+					transition: "none",
+				} as CSSProperties}
+			/>
 			{children}
 		</div>
 	);

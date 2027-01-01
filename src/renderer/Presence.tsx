@@ -259,3 +259,50 @@ export function Presence({
 		</div>
 	);
 }
+
+/**
+ * GPU-composited Web Animations FLIP hook for list reordering (e.g. queued instructions, pinned chats).
+ * Animates vertical delta via `transform: translateY` without mutating layout metrics or blocking focus.
+ */
+export function useFlipList(containerRef: RefObject<HTMLElement | null>, itemKeys: readonly string[]): void {
+	const prevTops = useRef<Map<string, number>>(new Map());
+	const prevSignature = useRef("");
+
+	useLayoutEffect(() => {
+		const root = containerRef.current;
+		if (!root) return;
+		const nextTops = new Map<string, number>();
+		const elements = root.querySelectorAll<HTMLElement>("[data-flip-id]");
+		for (const el of elements) {
+			const id = el.dataset.flipId;
+			if (id) nextTops.set(id, el.getBoundingClientRect().top);
+		}
+		const sig = itemKeys.join("|");
+		const canAnimate =
+			prevSignature.current !== "" &&
+			prevSignature.current !== sig &&
+			!prefersReducedMotion() &&
+			document.documentElement.dataset.deepSea !== "active" &&
+			!document.documentElement.dataset.resizing;
+
+		if (canAnimate) {
+			for (const el of elements) {
+				const id = el.dataset.flipId;
+				if (!id || typeof el.animate !== "function") continue;
+				const prevTop = prevTops.current.get(id);
+				const nextTop = nextTops.get(id);
+				if (prevTop === undefined || nextTop === undefined) continue;
+				const dy = prevTop - nextTop;
+				if (Math.abs(dy) >= 2 && Math.abs(dy) <= 360) {
+					el.animate(
+						[{ transform: `translateY(${dy}px)` }, { transform: "translateY(0)" }],
+						{ duration: 190, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+					);
+				}
+			}
+		}
+
+		prevTops.current = nextTops;
+		prevSignature.current = sig;
+	}, [containerRef, itemKeys]);
+}

@@ -1,28 +1,12 @@
 /* Short feedback for controls, a single transition for a changing surface.
-   Keep the conversation still while the three-body indicator is running. */
+   Keep the conversation still while the three-body indicator is running.
+   Core palette tokens live authoritatively in ui-v2.css & commercial-polish.css. */
 :root {
 	--ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
 	--ease-out-expo: var(--ease-out);
 	--ease-pop: var(--ease-spring);
 
-	/* Refined 雾白 Mist Light palette — crisp white canvas on cool porcelain rail */
-	--cl-bg: #ffffff;
-	--cl-side: #f3f5f8;
-	--cl-surface: #ffffff;
-	--cl-soft: #f4f6fa;
-	--cl-text: #0f172a;
-	--cl-1: #0f172a;
-	--cl-2: #334155;
-	--cl-3: #64748b;
-	--cl-line: rgba(15, 23, 42, 0.085);
-	--cl-line-soft: rgba(15, 23, 42, 0.05);
-	--cl-hover: rgba(15, 23, 42, 0.045);
-	--cl-active: rgba(37, 99, 235, 0.085);
-	--cl-clay: #2563eb;
-	--cl-clay-hover: #1d4ed8;
-	--cl-clay-soft: rgba(37, 99, 235, 0.085);
-	--cl-bubble: #eef4ff;
-	--cl-bubble-border: rgba(37, 99, 235, 0.14);
+	--cl-bubble-border: rgba(57, 85, 206, 0.14);
 	--cl-green: #0f766e;
 	--cl-green-soft: rgba(15, 118, 110, 0.09);
 	--cl-amber: #b45309;
@@ -37,12 +21,10 @@
 }
 
 :root[data-theme="dark"] {
-	--cl-bubble: rgba(91, 156, 255, 0.14);
-	--cl-bubble-border: rgba(91, 156, 255, 0.22);
+	--cl-bubble-border: rgba(165, 182, 255, 0.2);
 }
 
 :root[data-theme="grail"] {
-	--cl-bubble: rgba(142, 162, 255, 0.16);
 	--cl-bubble-border: rgba(242, 201, 107, 0.26);
 }
 
@@ -168,12 +150,11 @@ body.cc-resizing .cc-terminal-track {
 	}
 }
 
-/* De-cluttered, borderless airy Topbar */
+/* De-cluttered, borderless airy Topbar (54px canonical height defined in desktop-surface.css) */
 .cl-top {
 	/* backdrop-filter creates a stacking context. Lift the entire header above the composer. */
 	position: relative;
 	z-index: 40;
-	height: 48px;
 	background: color-mix(in srgb, var(--cl-bg) 88%, transparent);
 	backdrop-filter: blur(12px);
 	border-bottom: 1px solid var(--cl-line-soft);

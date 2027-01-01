@@ -314,8 +314,19 @@ export function TerminalPanel({
 			</SmoothCollapse>
 
 			{mode === "bash" ? (
-				<div className="terminal-output" ref={shellRef} onScroll={updateFollowOutput}>
-					<pre>{bashOutput ? stripAnsi(bashOutput) : "直接输入命令在当前项目运行，输出会加入会话上下文。"}</pre>
+				<div className="terminal-output" data-empty={!bashOutput || undefined} ref={shellRef} onScroll={updateFollowOutput}>
+					{bashOutput ? (
+						<pre>{stripAnsi(bashOutput)}</pre>
+					) : (
+						<div className="cc-term-empty-card">
+							<pre>直接输入命令在当前项目运行，输出会加入会话上下文。</pre>
+							<div className="cc-term-empty-hints" aria-hidden="true">
+								<span><kbd>Enter</kbd> 运行命令</span>
+								<span><kbd>↑</kbd><kbd>↓</kbd> 历史记录</span>
+								{project && <span>目录 · {formatTerminalPath(project)}</span>}
+							</div>
+						</div>
+					)}
 					<form
 						onSubmit={(event) => {
 							event.preventDefault();

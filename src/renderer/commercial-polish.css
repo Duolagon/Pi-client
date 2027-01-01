@@ -1,0 +1,644 @@
+/*
+ * Commercial Visual & Motion Architecture Layer (Tier-1 Desktop Standard)
+ *
+ * Full-stack frontend UI & motion polish:
+ * 1. Unified Design Tokens & Radius/Elevation Convergence (Light, Dark, Grail)
+ * 2. Native macOS Vibrancy Frosted Sidebar, Traffic-Light Avoidance & GPU-Contained Panel Slides
+ * 3. Optical Surfaces: Dark/Grail top-edge specular rim, dynamic scroll-pocket feathering masks
+ *    across all modal/drawer scroll lists, rounded optical focus halos, and slash-breakable paths
+ * 4. 15-Class Semantic Syntax Highlighting (incl. nested template literals) + Sticky Code Headers
+ *    + Language Vector SVG Logos + Full 5-Type Mermaid Stage (incl. subgraphs) + LaTeX Math Typography
+ * 5. Frame-Paced Streaming Feathering, Breathing Caret, Welcome -> Chat FLIP, Tabular Number Ticker,
+ *    Code Skeleton Shimmer, Polished Terminal Empty State, & Tactile Icon Morphs
+ */
+
+/* ── 1. Unified Design Token & Radius Scale Convergence ── */
+:root {
+	--r-xs: 6px;
+	--r-sm: 8px;
+	--r-md: 10px;
+	--r-lg: 14px;
+	--r-xl: 18px;
+	--pi-control-radius: 8px;
+	--pi-panel-radius: 16px;
+	--pi-focus-ring: color-mix(in srgb, var(--cl-clay) 58%, transparent);
+	--pi-specular-rim: inset 0 0.5px 0 rgba(255, 255, 255, 0.65);
+}
+
+:root[data-theme="dark"] {
+	--pi-specular-rim: inset 0 0.5px 0 rgba(255, 255, 255, 0.085);
+	--pi-floating: 0 14px 40px -10px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.32), var(--pi-specular-rim);
+}
+
+:root[data-theme="grail"] {
+	--pi-specular-rim: inset 0 0.5px 0 rgba(242, 201, 107, 0.14);
+	--pi-floating: 0 14px 42px -10px rgba(5, 7, 18, 0.68), 0 2px 10px rgba(5, 7, 18, 0.4), var(--pi-specular-rim);
+}
+
+/* ── 2. Native macOS Vibrancy Sidebar, Traffic-Light Choreography & GPU Panel Containment ── */
+
+html[data-platform="darwin"] body {
+	background: transparent;
+}
+
+html[data-platform="darwin"] .live-app .cl-side {
+	background: color-mix(in srgb, var(--cl-side) 80%, transparent);
+	backdrop-filter: saturate(165%) blur(18px);
+}
+
+/* Main workspace, editor, and terminal remain crisp opaque over the translucent macOS window */
+.live-app .cl-main,
+.live-app .workspace-panel,
+.live-app .terminal-panel {
+	background: var(--cl-bg);
+}
+
+/* Prevent per-frame text reflow inside sidebar & inspector panels while sliding open/closed */
+.cc-sidebar-track {
+	overflow: clip;
+}
+.cc-sidebar-track > .cl-side {
+	width: var(--cl-side-w, 256px);
+	min-width: 0;
+	contain: layout paint;
+}
+.workspace-inspector > * {
+	contain: layout style;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.cc-sidebar-track > .cl-side {
+		transition:
+			transform var(--dur-panel, 200ms) cubic-bezier(0.22, 1, 0.36, 1),
+			opacity var(--dur-fast, 140ms) ease;
+	}
+	.cc-sidebar-track[data-open="false"] > .cl-side {
+		transform: translateX(-14px);
+		opacity: 0;
+	}
+	/* Smooth macOS traffic-light avoidance as sidebar collapses/expands */
+	html:not([data-resizing="true"]) body:not(.cc-resizing) .cl-main > .cl-top {
+		transition: padding-left var(--dur-panel, 200ms) cubic-bezier(0.22, 1, 0.36, 1);
+	}
+}
+
+/* ── 3. Optical Depth, Dynamic Scroll-Edge Masks & Global Rounded Focus Halos ── */
+
+:root[data-theme="dark"] :is(.modal-shell, .cl-composer-box, .pi-add-list, .cc-more-menu, .cc-ws-menu, .cc-slash-menu, .cl-skills-list, .cc-sandbox-popover, .cc-select-menu),
+:root[data-theme="grail"] :is(.modal-shell, .cl-composer-box, .pi-add-list, .cc-more-menu, .cc-ws-menu, .cc-slash-menu, .cl-skills-list, .cc-sandbox-popover, .cc-select-menu) {
+	box-shadow: var(--pi-floating);
+}
+
+/* Dynamic scroll-aware edge feathering across ALL modal & drawer scroll containers */
+:is(.cc-list-scroll, .cc-settings-fields, .cc-tb-atlas-grid)[data-scroll-top="true"]:not([data-scroll-bottom="true"]) {
+	-webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 12px, #000 100%);
+	mask-image: linear-gradient(to bottom, transparent 0, #000 12px, #000 100%);
+}
+:is(.cc-list-scroll, .cc-settings-fields, .cc-tb-atlas-grid)[data-scroll-bottom="true"]:not([data-scroll-top="true"]) {
+	-webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 14px), transparent 100%);
+	mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 14px), transparent 100%);
+}
+:is(.cc-list-scroll, .cc-settings-fields, .cc-tb-atlas-grid)[data-scroll-top="true"][data-scroll-bottom="true"] {
+	-webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 12px, #000 calc(100% - 14px), transparent 100%);
+	mask-image: linear-gradient(to bottom, transparent 0, #000 12px, #000 calc(100% - 14px), transparent 100%);
+}
+
+/* Global rounded optical focus rings (replaces ui-v2.css harsh square -2px outline) */
+.live-app button:focus-visible,
+dialog button:focus-visible,
+.cl-transcript :is(button, summary, a):focus-visible,
+dialog summary:focus-visible {
+	outline: none;
+	box-shadow: inset 0 0 0 1.75px var(--pi-focus-ring);
+}
+dialog summary:focus-visible {
+	border-radius: 6px;
+}
+:is(.primary-button, .secondary-button):focus-visible {
+	outline: none;
+	box-shadow: 0 0 0 2px var(--cl-surface), 0 0 0 3.75px var(--pi-focus-ring);
+}
+
+/* Clean Approval Details autofocus container & slash-breakable file path chip */
+.cc-approval-details {
+	border-radius: var(--r-md);
+	padding: 2px 4px;
+}
+.cc-approval-details:focus,
+.cc-approval-details:focus-visible {
+	outline: none;
+	box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--cl-clay) 36%, transparent);
+}
+.cc-approval-details dd code.cc-breakable-path {
+	display: inline-block;
+	max-width: 100%;
+	padding: 4px 8px;
+	border-radius: var(--r-xs);
+	background: var(--cl-soft);
+	border: 1px solid var(--cl-line-soft);
+	font-size: 12.5px;
+	line-height: 1.55;
+	word-break: normal;
+	overflow-wrap: break-word;
+}
+
+/* ── 4. 15-Class Semantic Syntax Highlighting Themes (Light / Dark / Grail) ── */
+
+.tok-keyword { color: #cf222e; font-weight: 500; }
+.tok-control { color: #8250df; font-weight: 500; }
+.tok-builtin { color: #0550ae; }
+.tok-type { color: #953800; }
+.tok-func { color: #6639ba; }
+.tok-prop { color: #0a3069; }
+.tok-tag { color: #116329; }
+.tok-attr { color: #0550ae; }
+.tok-key { color: #0550ae; }
+.tok-string { color: #0a3069; }
+.tok-regex { color: #116329; }
+.tok-number { color: #0550ae; }
+.tok-decorator { color: #953800; }
+.tok-operator { color: #cf222e; }
+.tok-comment { color: #6e7781; font-style: italic; }
+.tok-diff-hdr { color: #8250df; font-weight: 600; }
+.tok-diff-add {
+	display: inline-block;
+	width: 100%;
+	color: #116329;
+	background: rgba(46, 160, 67, 0.12);
+	border-radius: 3px;
+}
+.tok-diff-del {
+	display: inline-block;
+	width: 100%;
+	color: #cf222e;
+	background: rgba(248, 81, 73, 0.12);
+	border-radius: 3px;
+}
+
+:root[data-theme="dark"] .tok-keyword { color: #ff7b72; }
+:root[data-theme="dark"] .tok-control { color: #d2a8ff; }
+:root[data-theme="dark"] .tok-builtin { color: #79c0ff; }
+:root[data-theme="dark"] .tok-type { color: #ffa657; }
+:root[data-theme="dark"] .tok-func { color: #d2a8ff; }
+:root[data-theme="dark"] .tok-prop { color: #79c0ff; }
+:root[data-theme="dark"] .tok-tag { color: #7ee787; }
+:root[data-theme="dark"] .tok-attr { color: #79c0ff; }
+:root[data-theme="dark"] .tok-key { color: #7ee787; }
+:root[data-theme="dark"] .tok-string { color: #a5d6ff; }
+:root[data-theme="dark"] .tok-regex { color: #7ee787; }
+:root[data-theme="dark"] .tok-number { color: #79c0ff; }
+:root[data-theme="dark"] .tok-decorator { color: #ffa657; }
+:root[data-theme="dark"] .tok-operator { color: #ff7b72; }
+:root[data-theme="dark"] .tok-comment { color: #8b949e; font-style: italic; }
+:root[data-theme="dark"] .tok-diff-hdr { color: #d2a8ff; }
+:root[data-theme="dark"] .tok-diff-add { color: #7ee787; background: rgba(46, 160, 67, 0.18); }
+:root[data-theme="dark"] .tok-diff-del { color: #ffa198; background: rgba(248, 81, 73, 0.18); }
+
+:root[data-theme="grail"] .tok-keyword { color: #f472b6; }
+:root[data-theme="grail"] .tok-control { color: #c084fc; }
+:root[data-theme="grail"] .tok-builtin { color: #93c5fd; }
+:root[data-theme="grail"] .tok-type { color: #f2c96b; }
+:root[data-theme="grail"] .tok-func { color: #a5b4fc; }
+:root[data-theme="grail"] .tok-prop { color: #bae6fd; }
+:root[data-theme="grail"] .tok-tag { color: #6ee7b7; }
+:root[data-theme="grail"] .tok-attr { color: #f2c96b; }
+:root[data-theme="grail"] .tok-key { color: #93c5fd; }
+:root[data-theme="grail"] .tok-string { color: #6ee7b7; }
+:root[data-theme="grail"] .tok-regex { color: #5eead4; }
+:root[data-theme="grail"] .tok-number { color: #fbbf24; }
+:root[data-theme="grail"] .tok-decorator { color: #f59e0b; }
+:root[data-theme="grail"] .tok-operator { color: #f472b6; }
+:root[data-theme="grail"] .tok-comment { color: #7c89b0; font-style: italic; }
+:root[data-theme="grail"] .tok-diff-hdr { color: #c084fc; }
+:root[data-theme="grail"] .tok-diff-add { color: #6ee7b7; background: rgba(16, 185, 129, 0.18); }
+:root[data-theme="grail"] .tok-diff-del { color: #fda4af; background: rgba(244, 63, 94, 0.18); }
+
+/* ── 5. Sticky Code Headers, Language SVG Badges, Mermaid Stage & LaTeX Math ── */
+
+.cl-transcript .cl-markdown .cc-codeblock:not(.is-collapsed) {
+	overflow: visible;
+}
+.cl-transcript .cl-markdown .cc-codeblock:not(.is-collapsed) > .cc-codeblock-head {
+	position: sticky;
+	top: 0;
+	z-index: 2;
+	background: color-mix(in srgb, var(--cl-soft) 90%, var(--cl-surface));
+	backdrop-filter: blur(10px);
+	border-top-left-radius: inherit;
+	border-top-right-radius: inherit;
+	border-bottom: 1px solid var(--cl-line-soft);
+}
+.cl-transcript .cl-markdown .cc-codeblock:not(.is-collapsed) > pre {
+	border-bottom-left-radius: inherit;
+	border-bottom-right-radius: inherit;
+}
+
+.cc-lang-glyph {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	color: var(--lang-accent, var(--cl-clay));
+	flex: none;
+	line-height: 1;
+}
+.cc-lang-glyph.is-badge {
+	min-width: 17px;
+	height: 15px;
+	padding: 0 3.5px;
+	border-radius: 4px;
+	font-family: var(--mono);
+	font-size: 9.5px;
+	font-weight: 700;
+	letter-spacing: -0.02em;
+	background: color-mix(in srgb, var(--lang-accent, var(--cl-clay)) 14%, transparent);
+	color: var(--lang-accent, var(--cl-clay));
+}
+.cc-codeblock-dot {
+	display: inline-block;
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: var(--lang-accent, var(--cl-clay));
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--lang-accent, var(--cl-clay)) 18%, transparent);
+	flex: none;
+}
+
+/* Clickable inline file chip links in Markdown */
+.cl-transcript .cl-markdown a.cc-file-link {
+	display: inline-flex;
+	align-items: baseline;
+	gap: 3px;
+	padding: 0 6px;
+	margin-inline: 1px;
+	border-radius: 5px;
+	background: color-mix(in srgb, var(--cl-clay) 7%, var(--cl-soft));
+	border: 1px solid color-mix(in srgb, var(--cl-clay) 16%, transparent);
+	color: var(--cl-clay);
+	text-decoration: none;
+	font-size: 0.92em;
+	transition: background-color 130ms ease, border-color 130ms ease;
+}
+.cl-transcript .cl-markdown a.cc-file-link:hover {
+	background: color-mix(in srgb, var(--cl-clay) 13%, var(--cl-soft));
+	border-color: color-mix(in srgb, var(--cl-clay) 32%, transparent);
+	text-decoration: none;
+}
+
+/* Native Theme-Adaptive Mermaid Vector Diagram Stage (Flow, Subgraph, Sequence, State, Class, ER) */
+.cc-mermaid-stage {
+	padding: 18px 16px;
+	overflow-x: auto;
+	display: flex;
+	justify-content: center;
+	background:
+		radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--cl-3) 16%, transparent) 1px, transparent 0)
+		0 0 / 16px 16px,
+		var(--cl-surface);
+	border-bottom-left-radius: inherit;
+	border-bottom-right-radius: inherit;
+}
+.cc-mermaid-svg {
+	display: block;
+	width: 100%;
+	height: auto;
+	color: var(--cl-2);
+	font-family: var(--font-ui, -apple-system, BlinkMacSystemFont, sans-serif);
+}
+.cc-mermaid-subgraph-box {
+	fill: color-mix(in srgb, var(--cl-clay) 4%, var(--cl-soft));
+	stroke: color-mix(in srgb, var(--cl-clay) 28%, var(--cl-line));
+	stroke-width: 1.15;
+	stroke-dasharray: 5 3;
+}
+.cc-mermaid-subgraph-title {
+	fill: var(--cl-2);
+	font-size: 11px;
+	font-weight: 600;
+}
+.cc-mermaid-node {
+	fill: color-mix(in srgb, var(--cl-surface) 92%, var(--cl-clay));
+	stroke: color-mix(in srgb, var(--cl-clay) 38%, var(--cl-line));
+	stroke-width: 1.25;
+	filter: drop-shadow(0 2px 4px rgba(15, 23, 42, 0.05));
+}
+.cc-mermaid-node.is-diamond {
+	fill: color-mix(in srgb, var(--cl-clay) 10%, var(--cl-surface));
+}
+.cc-mermaid-label {
+	fill: var(--cl-1);
+	font-size: 12px;
+	font-weight: 500;
+}
+.cc-mermaid-member {
+	fill: var(--cl-2);
+	font-family: var(--mono);
+	font-size: 10.5px;
+}
+.cc-mermaid-edge {
+	stroke: color-mix(in srgb, var(--cl-clay) 62%, var(--cl-3));
+	stroke-width: 1.4;
+}
+.cc-mermaid-edge-label {
+	fill: var(--cl-2);
+	font-size: 11px;
+}
+.cc-mermaid-lifeline {
+	stroke: var(--cl-line);
+	stroke-width: 1.2;
+	stroke-dasharray: 4 4;
+}
+
+/* Native LaTeX Mathematical Typography */
+.cc-math {
+	font-family: "STIX Two Math", "Cambria Math", "Latin Modern Math", "Times New Roman", Georgia, serif;
+	line-height: 1.25;
+	color: var(--cl-1);
+}
+.cc-math-inline {
+	display: inline-flex;
+	align-items: baseline;
+	gap: 0.06em;
+	padding-inline: 0.08em;
+}
+.cc-math-block {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 0.14em;
+	margin: 12px 0;
+	padding: 12px 16px;
+	border-radius: var(--r-md);
+	background: color-mix(in srgb, var(--cl-soft) 65%, transparent);
+	font-size: 1.12em;
+	overflow-x: auto;
+}
+.cc-math-var { font-style: italic; padding-right: 0.03em; }
+.cc-math-num, .cc-math-op, .cc-math-bb { font-style: normal; }
+.cc-math-op { padding-inline: 0.1em; }
+.cc-math-bigop { font-size: 1.32em; font-style: normal; line-height: 1; padding-inline: 0.08em; }
+.cc-math-frac {
+	display: inline-grid;
+	grid-template-rows: auto auto;
+	justify-items: center;
+	vertical-align: middle;
+	margin-inline: 0.16em;
+	font-size: 0.88em;
+}
+.cc-math-frac-num {
+	padding: 0 0.24em 0.08em;
+	border-bottom: 1.15px solid currentColor;
+	line-height: 1.1;
+}
+.cc-math-frac-den {
+	padding: 0.08em 0.24em 0;
+	line-height: 1.1;
+}
+.cc-math-sqrt {
+	display: inline-flex;
+	align-items: stretch;
+	vertical-align: baseline;
+	margin-inline: 0.06em;
+}
+.cc-math-sqrt-idx { font-size: 0.65em; margin-right: -0.15em; align-self: flex-start; }
+.cc-math-sqrt-sign { font-size: 1.12em; line-height: 1; margin-right: 0.02em; }
+.cc-math-sqrt-body { border-top: 1.1px solid currentColor; padding: 0.05em 0.15em 0 0.08em; }
+.cc-math-scripts { display: inline-flex; align-items: baseline; }
+.cc-math-sub-sup {
+	display: inline-flex;
+	flex-direction: column;
+	justify-content: center;
+	font-size: 0.72em;
+	line-height: 1;
+	margin-left: 0.04em;
+}
+.cc-math-sup { vertical-align: super; line-height: 1; }
+.cc-math-sub { vertical-align: sub; line-height: 1; }
+.cc-math-limits {
+	display: inline-grid;
+	justify-items: center;
+	vertical-align: middle;
+	margin-inline: 0.14em;
+	line-height: 1.05;
+}
+.cc-math-limit-top, .cc-math-limit-bot { font-size: 0.68em; }
+.cc-math-style-text, .cc-math-style-rm { font-family: var(--font-ui); font-style: normal; }
+.cc-math-style-bold, .cc-math-style-bold .cc-math-var { font-weight: 700; }
+.cc-math-style-cal { font-family: "Snell Roundhand", "Apple Chancery", cursive, serif; }
+.cc-math-style-mono { font-family: var(--mono); font-size: 0.9em; }
+.cc-math-accent { display: inline-grid; justify-items: center; line-height: 1; }
+.cc-math-accent-mark { font-size: 0.68em; margin-bottom: -0.32em; font-style: normal; }
+.cc-math-delim, .cc-math-matrix-wrap { display: inline-flex; align-items: center; vertical-align: middle; gap: 0.1em; }
+.cc-math-fence, .cc-math-matrix-fence { font-size: 1.28em; font-weight: 300; line-height: 1; }
+.cc-math-matrix {
+	display: inline-grid;
+	gap: 3px 12px;
+	padding: 2px 4px;
+}
+.cc-math-matrix-row { display: flex; gap: 12px; justify-content: space-around; }
+.cc-math-matrix-cell { text-align: center; min-width: 1ch; }
+
+/* ── 6. Streaming Feathering, Send Icon Fix, Number Ticker, Skeleton & Terminal Polish ── */
+
+/* CRITICAL FIX: Keep Send button `<i>` arrow icon visible in idle circular mode! */
+.cl-send > i.cc-send-icon-morph {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	font-style: normal;
+	line-height: 1;
+}
+
+.cc-copy-icon-morph {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	line-height: 1;
+}
+
+.cc-tabular-ticker {
+	display: inline-block;
+	font-variant-numeric: tabular-nums;
+}
+
+/* Code / Diff Skeleton Shimmer */
+.cc-skeleton-code {
+	display: grid;
+	gap: 9px;
+	padding: 14px 16px;
+	max-width: 520px;
+}
+.cc-skeleton-code > p {
+	margin: 0 0 2px;
+}
+.cc-skeleton-code > i {
+	display: block;
+	height: 10px;
+	border-radius: 5px;
+	background: linear-gradient(
+		90deg,
+		color-mix(in srgb, var(--cl-3) 10%, transparent) 25%,
+		color-mix(in srgb, var(--cl-3) 20%, transparent) 50%,
+		color-mix(in srgb, var(--cl-3) 10%, transparent) 75%
+	);
+	background-size: 200% 100%;
+}
+.cc-skeleton-code > i:nth-of-type(1) { width: 68%; }
+.cc-skeleton-code > i:nth-of-type(2) { width: 88%; }
+.cc-skeleton-code > i:nth-of-type(3) { width: 54%; }
+.cc-skeleton-code > i:nth-of-type(4) { width: 79%; }
+.cc-skeleton-code > i:nth-of-type(5) { width: 42%; }
+
+/* Refined Integrated Terminal Empty State & Single-Border Prompt Bar */
+.terminal-panel .terminal-output[data-empty="true"] > .cc-term-empty-card {
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow-y: auto;
+	align-content: start;
+	margin: 10px 12px;
+	padding: 10px 14px;
+	border-radius: var(--r-md);
+	background: color-mix(in srgb, var(--cl-soft) 72%, transparent);
+	border: 1px solid var(--cl-line-soft);
+	display: grid;
+	gap: 8px;
+}
+.terminal-panel .terminal-output[data-empty="true"] > .cc-term-empty-card > pre {
+	padding: 0;
+	margin: 0;
+	color: var(--cl-2);
+	font-family: var(--font-ui);
+	font-size: 13px;
+}
+@media (max-height: 560px) {
+	.terminal-panel .terminal-output[data-empty="true"] > .cc-term-empty-card {
+		margin: 6px 10px;
+		padding: 6px 10px;
+	}
+	.cc-term-empty-hints {
+		display: none;
+	}
+}
+.cc-term-empty-hints {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px 14px;
+	font-size: 12px;
+	color: var(--cl-3);
+}
+.cc-term-empty-hints span {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+}
+.cc-term-empty-hints kbd {
+	padding: 1px 5px;
+	border-radius: 4px;
+	background: var(--cl-surface);
+	border: 1px solid var(--cl-line-soft);
+	font-family: var(--mono);
+	font-size: 11px;
+	color: var(--cl-2);
+}
+.terminal-panel .terminal-output > form {
+	flex: none;
+	border-top: 1px solid var(--cl-line-soft);
+	background: color-mix(in srgb, var(--cl-soft) 45%, var(--cl-surface));
+}
+.terminal-panel .terminal-output > form > input {
+	background: transparent;
+	border-color: transparent;
+	box-shadow: none;
+}
+.terminal-panel .terminal-output > form:focus-within {
+	background: var(--cl-surface);
+	box-shadow: inset 0 1.5px 0 color-mix(in srgb, var(--cl-clay) 45%, transparent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	html:not([data-deep-sea="active"]) .cc-skeleton-code > i {
+		animation: cc-skeleton-sweep 1.35s ease-in-out infinite;
+	}
+	html:not([data-deep-sea="active"]) .cl-transcript .cc-ai-text.is-streaming > .cc-ai-text-inner > .cl-markdown > :last-child {
+		animation: cc-stream-feather-in 150ms cubic-bezier(0.22, 1, 0.36, 1);
+	}
+	html:not([data-deep-sea="active"]) .cl-transcript .cc-ai-text.is-streaming > .cc-ai-text-inner > .cl-markdown > :is(p, li):last-child::after {
+		content: "";
+		display: inline-block;
+		width: 2.5px;
+		height: 1.02em;
+		margin-inline-start: 3px;
+		vertical-align: text-bottom;
+		border-radius: 2px;
+		background: var(--cl-clay);
+		animation: cc-stream-caret-breathe 920ms ease-in-out infinite;
+	}
+	.cl-conversation[data-first-turn="true"] .cc-transcript-row:first-child .cl-msg-user > .cl-user-bubble {
+		animation: cc-first-bubble-rise 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+	}
+	button[data-copy-state="done"] .cc-copy-icon-morph,
+	button[data-copy-state="failed"] .cc-copy-icon-morph {
+		animation: cc-icon-spring-pop 220ms cubic-bezier(0.22, 1, 0.36, 1);
+	}
+	button[data-copy-state="done"] {
+		color: var(--cl-green);
+	}
+	.cl-send.stop,
+	.cl-send[data-send-mode="append"] > i.cc-send-icon-morph {
+		animation: cc-icon-spring-pop 190ms cubic-bezier(0.22, 1, 0.36, 1);
+	}
+}
+
+@keyframes cc-skeleton-sweep {
+	0% { background-position: 100% 0; }
+	100% { background-position: -100% 0; }
+}
+
+@keyframes cc-stream-feather-in {
+	from { opacity: 0.72; transform: translateY(1.5px); }
+	to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes cc-stream-caret-breathe {
+	0%, 100% { opacity: 0.9; transform: scaleY(1); }
+	50% { opacity: 0.24; transform: scaleY(0.88); }
+}
+
+@keyframes cc-first-bubble-rise {
+	from { opacity: 0; transform: translateY(14px) scale(0.98); }
+	to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes cc-icon-spring-pop {
+	0% { opacity: 0.35; transform: scale(0.64) rotate(-10deg); }
+	65% { opacity: 1; transform: scale(1.08) rotate(0deg); }
+	100% { opacity: 1; transform: scale(1) rotate(0deg); }
+}
+
+/* ── 7. Progressive Disclosure & Visual Border De-cluttering ── */
+
+.tag,
+.cl-transcript .cc-tool-badge:not(.err):not(.cc-tool-awaiting) {
+	border-color: transparent;
+	background: color-mix(in srgb, var(--cl-3) 8%, transparent);
+	color: var(--cl-2);
+}
+
+.cc-tb-computer-matrix {
+	border-color: color-mix(in srgb, var(--cl-line) 42%, transparent);
+	background: color-mix(in srgb, var(--cl-soft) 65%, transparent);
+	transition: border-color 140ms ease, background-color 140ms ease;
+}
+.cc-tb-computer-matrix:hover,
+.cc-tb-computer-matrix:focus-within {
+	border-color: var(--cl-line);
+	background: var(--cl-surface);
+}
+
+.cc-tb-diag-trigger {
+	opacity: 0.82;
+}
+.cc-tb-diag-trigger:hover,
+.cc-tb-diag-trigger:focus-visible,
+.cc-tb-diag-trigger.is-open {
+	opacity: 1;
+}

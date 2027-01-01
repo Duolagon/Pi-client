@@ -209,8 +209,19 @@ function loadWindowState(): SavedWindowState {
 	}
 }
 
+function syncNativeWindowTheme(theme?: string) {
+	if (theme === "light") nativeTheme.themeSource = "light";
+	else if (theme === "dark" || theme === "grail") nativeTheme.themeSource = "dark";
+	else nativeTheme.themeSource = "system";
+	if (window && !window.isDestroyed() && process.platform !== "darwin") {
+		window.setBackgroundColor(nativeTheme.shouldUseDarkColors ? "#191a1d" : "#ffffff");
+	}
+}
+
 function createWindow() {
+	if (service) void service.snapshot().then((s) => syncNativeWindowTheme(s.settings.theme)).catch(() => {});
 	const savedState = loadWindowState();
+	const isMac = process.platform === "darwin";
 	window = new BrowserWindow({
 		...(savedState.x !== undefined && savedState.y !== undefined ? { x: savedState.x, y: savedState.y } : {}),
 		width: savedState.width,
@@ -220,7 +231,15 @@ function createWindow() {
 		title: "Pi Desktop",
 		titleBarStyle: "hidden",
 		trafficLightPosition: { x: 20, y: 17 },
-		backgroundColor: nativeTheme.shouldUseDarkColors ? "#1f1e1a" : "#fafaf7",
+		...(isMac
+			? {
+					vibrancy: "sidebar" as const,
+					visualEffectState: "followWindow" as const,
+					backgroundColor: "#00000000",
+				}
+			: {
+					backgroundColor: nativeTheme.shouldUseDarkColors ? "#191a1d" : "#ffffff",
+				}),
 		webPreferences: {
 			preload: join(__dirname, "preload.cjs"),
 			nodeIntegration: false,
@@ -676,6 +695,7 @@ function installHandlers() {
 		if (settings.useAsDefault !== undefined && typeof settings.useAsDefault !== "boolean") throw new Error("默认连接选项无效。");
 		if (settings.provider !== undefined) connection(settings);
 		if (settings.agentDir !== undefined) string(settings.agentDir, "Pi 配置目录", 16384);
+		if (typeof settings.theme === "string") syncNativeWindowTheme(settings.theme);
 		return service.saveSettings(settings as Parameters<DesktopAPI["saveSettings"]>[0]);
 	});
 	handle("pi:grail:start", (id) => service.startGrail(string(id, "会话 ID", 200)));

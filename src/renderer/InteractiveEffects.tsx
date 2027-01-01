@@ -1,5 +1,17 @@
 import { useEffect, useState } from "react";
 
+const SCROLL_MASK_SELECTOR = ".cc-list-scroll, .cc-settings-fields, .cc-tb-atlas-grid";
+
+function updateScrollEdgeMask(el: HTMLElement): void {
+	const maxScroll = el.scrollHeight - el.clientHeight;
+	const hasTop = maxScroll > 6 && el.scrollTop > 4;
+	const hasBottom = maxScroll > 6 && maxScroll - el.scrollTop > 4;
+	if (hasTop) el.dataset.scrollTop = "true";
+	else delete el.dataset.scrollTop;
+	if (hasBottom) el.dataset.scrollBottom = "true";
+	else delete el.dataset.scrollBottom;
+}
+
 /** Subscribe to whether 13 · 深海状态 (Deep-Sea high-load frame protection) is currently engaged. */
 export function useDeepSeaActive(): boolean {
 	const [active, setActive] = useState(
@@ -93,17 +105,48 @@ export function InteractiveEffects() {
 			}
 		};
 
+		const onScrollCapture = (event: Event) => {
+			sampleBurst();
+			const target = event.target;
+			if (target instanceof HTMLElement && target.matches(SCROLL_MASK_SELECTOR)) {
+				updateScrollEdgeMask(target);
+			}
+		};
+
+		const syncAllMasks = () => {
+			for (const el of document.querySelectorAll<HTMLElement>(SCROLL_MASK_SELECTOR)) {
+				updateScrollEdgeMask(el);
+			}
+		};
+
+		let maskRaf = 0;
+		const scheduleMaskSync = () => {
+			if (maskRaf) return;
+			maskRaf = requestAnimationFrame(() => {
+				maskRaf = 0;
+				syncAllMasks();
+			});
+		};
+
+		const domObserver = new MutationObserver(scheduleMaskSync);
+		domObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["open", "hidden"] });
+		scheduleMaskSync();
+
 		window.addEventListener("resize", onResize, { passive: true });
-		window.addEventListener("scroll", sampleBurst, { passive: true, capture: true });
+		window.addEventListener("resize", scheduleMaskSync, { passive: true });
+		window.addEventListener("scroll", onScrollCapture, { passive: true, capture: true });
 		document.addEventListener("visibilitychange", onVisibility);
 
 		return () => {
+			domObserver.disconnect();
 			window.removeEventListener("resize", onResize);
-			window.removeEventListener("scroll", sampleBurst, true);
+			window.removeEventListener("resize", scheduleMaskSync);
+			window.removeEventListener("scroll", onScrollCapture, true);
 			document.removeEventListener("visibilitychange", onVisibility);
 			window.clearTimeout(resizeTimer);
 			window.clearTimeout(calmTimer);
 			if (probeRaf) cancelAnimationFrame(probeRaf);
+			if (maskRaf) cancelAnimationFrame(maskRaf);
 			delete root.dataset.resizing;
 			delete root.dataset.deepSea;
 		};

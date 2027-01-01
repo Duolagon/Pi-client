@@ -7,6 +7,7 @@ import type { Provider, ProviderBalanceResult, Snapshot } from "../shared.ts";
 import { sessionDollars, type SessionUsage } from "../session-usage.ts";
 import { cacheHitPercent, type ProviderMetrics } from "../provider-metrics.ts";
 import { SurfacePresence } from "./Presence.tsx";
+import { AnimatedNumber } from "./AnimatedNumber.tsx";
 import { cachedBalance, desktopProvider, requestBalance, subscribeBalances } from "./status-line-state.ts";
 import { useDeepSeaActive } from "./InteractiveEffects.tsx";
 import { DeepSeaGuardBadge, EraStabilityCurve, HoloScreenMotif, TriSolarTelemetryStrip } from "./three-body-motifs.tsx";
@@ -289,12 +290,12 @@ export function StatusLine({
 				{!capacity && contextPending && <span className="cc-status-item cc-status-ctx">上下文待更新</span>}
 				{!capacity && showUsage && !contextPending && contextPct === undefined && tokens && tokens.total > 0 && (
 					<span className="cc-status-item">
-						累计 {tokens.total < 1000 ? tokens.total : Math.round(tokens.total / 1000) + "k"} tok
+						累计 <AnimatedNumber value={tokens.total < 1000 ? tokens.total : Math.round(tokens.total / 1000) + "k"} /> tok
 					</span>
 				)}
 				{recordedCost > 0 && (
 					<span className="cc-status-item" title="会话估算费用，含子任务、独立核验、鉴定、侧问和提交说明">
-						{sessionDollars(recordedCost)}
+						<AnimatedNumber value={sessionDollars(recordedCost)} />
 					</span>
 				)}
 				{gitBranch && (

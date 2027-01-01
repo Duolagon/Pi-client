@@ -491,7 +491,7 @@ export function PermissionDialog({
 							{subagentSource.name && subagentSource.description !== subagentSource.name && (
 								<dd>{subagentSource.description}</dd>
 							)}
-							{filePath && <><dt>目标文件</dt><dd><code>{filePath}</code></dd></>}
+							{filePath && <><dt>目标文件</dt><dd><code className="cc-breakable-path">{filePath.split(/([/\\])/).map((seg, idx) => seg === "/" || seg === "\\" ? <span key={idx}>{seg}<wbr /></span> : seg)}</code></dd></>}
 							{reason && <><dt>确认原因</dt><dd>{reason}</dd></>}
 						</dl>
 					</Modal>

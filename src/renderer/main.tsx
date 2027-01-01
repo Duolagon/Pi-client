@@ -120,6 +120,7 @@ import { resolveEditorPath, workspaceLineTarget } from "../editor-path.ts";
 import { InteractiveEffects } from "./InteractiveEffects.tsx";
 import { AnimatedDetails, SmoothCollapse } from "./SmoothCollapse.tsx";
 import { Presence, SurfacePresence, prefersReducedMotion, showSurfaceExit } from "./Presence.tsx";
+import { InterruptibleSpringGroup } from "./spring.ts";
 import { SlidingTabList } from "./SegmentedTabs.tsx";
 import "./grail-theme.css";
 import "./task-flow.css";
@@ -138,6 +139,7 @@ import "./editor-surfaces.css";
 import "./ui-v2.css";
 import "./execution-motion.css";
 import "./three-body-motion.css";
+import "./commercial-polish.css";
 import { ThreeBodyAtlasDialog } from "./ThreeBodyAtlasDialog.tsx";
 import { HibernationThawMotif, StoneCarvingMotif } from "./three-body-motifs.tsx";
 import { ConversationHistory } from "./ConversationHistory.tsx";
@@ -365,12 +367,63 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const scroll = useRef<HTMLDivElement>(null);
 	const stickToEnd = useRef(true);
 	const returningToLatest = useRef<HTMLDivElement | null>(null);
+	const runningLiveRef = useRef(running);
+	runningLiveRef.current = running;
+	const scrollSpringRef = useRef<InterruptibleSpringGroup | null>(null);
+	const springPursuingRef = useRef(false);
+	useEffect(() => {
+		if (typeof document !== "undefined") {
+			document.documentElement.dataset.platform = /Mac/i.test(navigator.platform || navigator.userAgent) ? "darwin" : "other";
+		}
+		return () => {
+			springPursuingRef.current = false;
+			scrollSpringRef.current?.dispose();
+			scrollSpringRef.current = null;
+		};
+	}, []);
 	const bindScroll = useCallback((element: HTMLDivElement | null) => {
 		scroll.current = element;
+		springPursuingRef.current = false;
+		scrollSpringRef.current?.dispose();
+		scrollSpringRef.current = null;
 		if (!element) return;
+		const spring = new InterruptibleSpringGroup(
+			(vals, settled) => {
+				if (!stickToEnd.current || returningToLatest.current) {
+					springPursuingRef.current = false;
+					spring.stop();
+					return;
+				}
+				springPursuingRef.current = !settled;
+				if (vals.y !== undefined) element.scrollTop = settled ? Math.max(0, element.scrollHeight - element.clientHeight) : vals.y;
+			},
+			{ stiffness: 420, damping: 36, mass: 1, restDelta: 0.5 },
+		);
+		scrollSpringRef.current = spring;
 		const syncBottom = () => {
 			if (element.dataset.empty !== "true" && stickToEnd.current && !returningToLatest.current) {
-				element.scrollTop = element.scrollHeight;
+				const maxScroll = Math.max(0, element.scrollHeight - element.clientHeight);
+				const delta = maxScroll - element.scrollTop;
+				const hasPendingApproval = Boolean(element.querySelector(".cc-active-request"));
+				const useDampedPursuit =
+					runningLiveRef.current &&
+					!hasPendingApproval &&
+					delta > 2 &&
+					delta <= 260 &&
+					!prefersReducedMotion() &&
+					document.documentElement.dataset.deepSea !== "active" &&
+					!document.documentElement.dataset.resizing;
+				if (useDampedPursuit) {
+					if (!springPursuingRef.current) {
+						spring.setImmediate({ y: element.scrollTop });
+					}
+					springPursuingRef.current = true;
+					spring.setTargets({ y: maxScroll });
+				} else {
+					springPursuingRef.current = false;
+					spring.stop();
+					element.scrollTop = maxScroll;
+				}
 			}
 		};
 		const observer = new ResizeObserver(syncBottom);
@@ -378,10 +431,11 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		let observedChild: Element | null = null;
 		const syncChildObserver = () => {
 			const nextChild = element.querySelector(".cl-transcript") ?? element.firstElementChild;
-			if (nextChild === observedChild) return;
-			if (observedChild) observer.unobserve(observedChild);
-			observedChild = nextChild;
-			if (observedChild) observer.observe(observedChild);
+			if (nextChild !== observedChild) {
+				if (observedChild) observer.unobserve(observedChild);
+				observedChild = nextChild;
+				if (observedChild) observer.observe(observedChild);
+			}
 			syncBottom();
 		};
 		syncChildObserver();
@@ -1717,6 +1771,49 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		() => collectDescendantApprovals(tasksList, snapshot?.active?.id),
 		[tasksList, snapshot?.active?.id],
 	);
+	const isWelcomeView = Boolean(snapshot && !hasTranscript && snapshot.active && snapshot.models.length > 0 && !running);
+	const composerDockRef = useRef<HTMLDivElement>(null);
+	const welcomeDockSnap = useRef<{ conversationId?: string; welcome: boolean; top: number }>({
+		conversationId: undefined,
+		welcome: false,
+		top: 0,
+	});
+	const [firstPromptEntering, setFirstPromptEntering] = useState(false);
+
+	useLayoutEffect(() => {
+		const dock = composerDockRef.current;
+		const convId = snapshot?.active?.id;
+		if (!dock) return;
+		const rect = dock.getBoundingClientRect();
+		const prev = welcomeDockSnap.current;
+		if (
+			prev.welcome &&
+			!isWelcomeView &&
+			prev.conversationId &&
+			prev.conversationId === convId &&
+			prev.top > 0 &&
+			rect.top > 0
+		) {
+			const dy = prev.top - rect.top;
+			if (
+				Math.abs(dy) > 14 &&
+				!prefersReducedMotion() &&
+				document.documentElement.dataset.deepSea !== "active" &&
+				!document.documentElement.dataset.resizing &&
+				typeof dock.animate === "function"
+			) {
+				dock.animate(
+					[{ transform: `translateY(${dy}px)` }, { transform: "translateY(0)" }],
+					{ duration: 260, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+				);
+				setFirstPromptEntering(true);
+				const timer = window.setTimeout(() => setFirstPromptEntering(false), 320);
+				welcomeDockSnap.current = { conversationId: convId, welcome: isWelcomeView, top: rect.top };
+				return () => window.clearTimeout(timer);
+			}
+		}
+		welcomeDockSnap.current = { conversationId: convId, welcome: isWelcomeView, top: rect.top };
+	}, [isWelcomeView, snapshot?.active?.id]);
 
 	if (!snapshot)
 		return (
@@ -1768,7 +1865,10 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	};
 
 	const cancelReturnToLatest = (element: HTMLDivElement) => {
-		if (returningToLatest.current !== element) return;
+		const wasSpringPursuing = springPursuingRef.current;
+		springPursuingRef.current = false;
+		scrollSpringRef.current?.stop();
+		if (returningToLatest.current !== element && !wasSpringPursuing) return;
 		returningToLatest.current = null;
 		element.scrollTo({ top: element.scrollTop, behavior: "instant" });
 		const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
@@ -1826,7 +1926,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		composerInputRef.current?.focus({ preventScroll: true });
 	};
 	const isGrail = snapshot.settings.theme === "grail";
-	const welcome = !hasTranscript && !!snapshot.active && snapshot.models.length > 0 && !running;
+	const welcome = isWelcomeView;
 	const grailText = grailWording(isGrail);
 	const paletteActions: PaletteAction[] = [
 		{ id: "new", label: "新建会话", shortcut: "⌘N", keywords: "new session clear", disabled: changing || !snapshot.active, run: () => startNewConversation() },
@@ -2729,7 +2829,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 					</div>
 				)}
 				<div className={sideTerminal ? "cl-body pi-side-terminal" : "cl-body"}>
-					<div className="cl-conversation" data-welcome={welcome}>
+					<div className="cl-conversation" data-welcome={welcome} data-first-turn={firstPromptEntering || undefined}>
 						{focusedSubagentTask ? (
 							<ErrorBoundary variant="panel" label="子任务对话视图" resetKey={focusedSubagentTask.id}>
 							<SubagentTranscriptView
@@ -2817,7 +2917,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 									}}
 									onScroll={(event) => {
 										const element = event.currentTarget;
-										if (!hasTranscript || returningToLatest.current === element) return;
+										if (!hasTranscript || returningToLatest.current === element || springPursuingRef.current) return;
 										stickToEnd.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
 										const far = element.scrollHeight - element.scrollTop - element.clientHeight > 240;
 										if (far !== showJump) setShowJump(far);
@@ -2991,7 +3091,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 										? hiddenApproval === requestId && <JumpLatestButton running={running} approval onClick={openParentApproval} />
 										: showJump && <JumpLatestButton running={running} hasUnread={Boolean(activeConversationId && app.reading.unread(activeConversationId))} onClick={jumpToLatest} />}
 								</div>
-						<div className="cc-composer-dock-stack">
+						<div ref={composerDockRef} className="cc-composer-dock-stack">
 						<SurfacePresence show={Boolean(snapshot.state?.pendingMessageCount)} direction="up" group="queue">
 							{(queueRef) => (
 								<div ref={queueRef} className="cc-queue" role="region" aria-label="排队的指令">

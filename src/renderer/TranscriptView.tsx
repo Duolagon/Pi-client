@@ -1,7 +1,7 @@
 import { subscriptionId } from "../subscription-trace.ts";
 import { CHATGPT_PROVIDER } from "../chatgpt-types.ts";
 import { executionNotice, foregroundNotice, type ExecutionNotice } from "./execution-notice.ts";
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { copyText } from "./clipboard.ts";
 import { commandLogNotice } from "../command-log.ts";
 import { subscriptionReceiptDetails } from "./subscription-labels.ts";
@@ -26,6 +26,11 @@ import type { Transcript, ToolProgress } from "./messages.ts";
 import { CodeLines, InlineEditDiff } from "./DiffView.tsx";
 import { summarizeLineChanges, type LineChangeCounts } from "./diff-lines.ts";
 import { highlightCode, inferLangFromPath } from "./highlight.tsx";
+import { LanguageGlyph } from "./LanguageGlyph.tsx";
+import { renderChildrenWithMath } from "./MathView.tsx";
+import { MermaidDiagram, parseMermaidDiagram } from "./MermaidDiagram.tsx";
+import { prefersReducedMotion } from "./Presence.tsx";
+import { advanceSafeStreamLength } from "./stream-smoother.ts";
 import { collectVerificationEvidence, scoreTurn, type QualityVerdict, type VerificationCheck } from "./quality-verdict.ts";
 import type { WerewolfReview } from "../werewolf-types.ts";
 import { WerewolfBadge, WerewolfBrief, WerewolfCalloutStrip, WerewolfReportDialog, type DisputeWerewolfClaim, type JumpToWerewolf, type ReplayWerewolfClaim } from "./WerewolfReport.tsx";
@@ -136,12 +141,15 @@ function TranscriptCopy({ text, kind }: { text: string; kind: keyof typeof copyA
 		<>
 			<button
 				type="button"
+				data-copy-state={feedback ?? "idle"}
 				className={`${className}${feedback === "done" ? " is-copied" : feedback === "failed" ? " is-failed" : ""}`}
 				title={feedback === "failed" ? "复制失败，点击重试" : kind === "prompt" && message ? message : label}
 				aria-label={kind === "reply" ? undefined : label}
 				onClick={copy}
 			>
-				<Icon size={13} aria-hidden="true" />
+				<span key={feedback ?? "idle"} className="cc-copy-icon-morph" aria-hidden="true">
+					<Icon size={13} aria-hidden="true" />
+				</span>
 				<span>{message || idleText}</span>
 			</button>
 			<span role="status" className="cc-visually-hidden" aria-atomic="true">{message}</span>
@@ -192,6 +200,7 @@ function CodeBlock({
 }) {
 	const [wrapped, setWrapped] = useState(false);
 	const [expanded, setExpanded] = useState(false);
+	const [showMermaidSource, setShowMermaidSource] = useState(false);
 	const match = /language-([^\s]+)/.exec(className || "");
 	const rawLang = match?.[1] || "text";
 	const colonIdx = rawLang.indexOf(":");
@@ -203,6 +212,7 @@ function CodeBlock({
 	const collapsible = lineCount > 45;
 	const isExpanded = expanded || forceExpand;
 	const canRun = Boolean(onRunInTerminal && SHELL_LANGS.has(lang) && raw.trim());
+	const mermaidChart = useMemo(() => (lang === "mermaid" ? parseMermaidDiagram(raw) : null), [lang, raw]);
 
 	const highlighted = useMemo(() => highlightCode(raw, lang), [raw, lang]);
 	const codeLabel = `${fileHint ? `${lang} · ${fileHint}` : lang}${lineCount > 6 ? ` · ${lineCount} 行` : ""}`;
@@ -217,8 +227,20 @@ function CodeBlock({
 	return (
 		<div className={`cc-codeblock ${wrapped ? "is-wrapped" : ""} ${collapsible && !isExpanded ? "is-collapsed" : ""}`.trim()}>
 			<div className="cc-codeblock-head">
+				<LanguageGlyph lang={lang} fileHint={fileHint} />
 				<span className="cc-codeblock-lang" title={codeLabel}>{codeLabel}</span>
 				<div className="cc-codeblock-actions">
+					{mermaidChart && (
+						<button
+							type="button"
+							className={`cc-codeblock-copy ${!showMermaidSource ? "active" : ""}`.trim()}
+							onClick={() => setShowMermaidSource((v) => !v)}
+							aria-pressed={!showMermaidSource}
+							title="在矢量流程图预览与 Mermaid 源码之间切换"
+						>
+							<span>{showMermaidSource ? "图表预览" : "查看源码"}</span>
+						</button>
+					)}
 					{canRun && (
 						<button
 							type="button"
@@ -230,7 +252,7 @@ function CodeBlock({
 							<span>填入终端</span>
 						</button>
 					)}
-					{(wrapped || raw.length > 80 || /[^\n]{32}/.test(raw)) && (
+					{(!mermaidChart || showMermaidSource) && (wrapped || raw.length > 80 || /[^\n]{32}/.test(raw)) && (
 						<button
 							type="button"
 							className={`cc-codeblock-copy ${wrapped ? "active" : ""}`.trim()}
@@ -244,28 +266,91 @@ function CodeBlock({
 					<TranscriptCopy kind="code" text={raw} />
 				</div>
 			</div>
-			<pre>
-				<code className={className}>{highlighted}</code>
-			</pre>
-			{collapsible && !forceExpand && (
-				<button
-					type="button"
-					className="cc-codeblock-expand"
-					ref={toggleRef}
-					aria-expanded={isExpanded}
-					onClick={() => {
-						restoreToggle.current = isExpanded;
-						setExpanded(!isExpanded);
-					}}
-				>
-					{isExpanded ? "收起代码" : `展开全部 ${lineCount} 行`}
-				</button>
+			{mermaidChart && !showMermaidSource ? (
+				<MermaidDiagram chart={mermaidChart} />
+			) : (
+				<>
+					<pre>
+						<code className={className}>{highlighted}</code>
+					</pre>
+					{collapsible && !forceExpand && (
+						<button
+							type="button"
+							className="cc-codeblock-expand"
+							ref={toggleRef}
+							aria-expanded={isExpanded}
+							onClick={() => {
+								restoreToggle.current = isExpanded;
+								setExpanded(!isExpanded);
+							}}
+						>
+							{isExpanded ? "收起代码" : `展开全部 ${lineCount} 行`}
+						</button>
+					)}
+				</>
 			)}
 		</div>
 	);
 }
 
 const REMARK_PLUGINS = [remarkGfm];
+
+function StreamedMarkdown({
+	text,
+	streaming,
+	reviewOffset,
+	forceExpand,
+	onOpenPreview,
+	onRunInTerminal,
+	onOpenFile,
+}: {
+	text: string;
+	streaming: boolean;
+	reviewOffset?: number;
+	forceExpand?: boolean;
+	onOpenPreview?: (url: string) => void;
+	onRunInTerminal?: (cmd: string) => void;
+	onOpenFile?: OpenFileHandler;
+}) {
+	const [shownLen, setShownLen] = useState(() => text.length);
+
+	useEffect(() => {
+		if (
+			!streaming ||
+			prefersReducedMotion() ||
+			(typeof document !== "undefined" && document.documentElement.dataset.deepSea === "active")
+		) {
+			setShownLen(text.length);
+			return;
+		}
+		if (text.length <= shownLen) {
+			if (text.length < shownLen) setShownLen(text.length);
+			return;
+		}
+		const raf = requestAnimationFrame(() => {
+			setShownLen((prev) => advanceSafeStreamLength(text, prev));
+		});
+		return () => cancelAnimationFrame(raf);
+	}, [text, streaming, shownLen]);
+
+	const visibleText =
+		!streaming || prefersReducedMotion()
+			? text
+			: shownLen >= text.length
+				? text
+				: text.slice(0, Math.max(1, shownLen));
+
+	return (
+		<MarkdownContent
+			text={visibleText}
+			reviewOffset={reviewOffset}
+			forceExpand={forceExpand}
+			onOpenPreview={onOpenPreview}
+			onRunInTerminal={onRunInTerminal}
+			onOpenFile={onOpenFile}
+		/>
+	);
+}
 
 const MarkdownContent = memo(function MarkdownContent({
 	text,
@@ -284,14 +369,17 @@ const MarkdownContent = memo(function MarkdownContent({
 }) {
 	const components = useMemo<Components>(
 		() => ({
-			p({ node, ...props }) {
-				return <p {...props} {...sourceRange(reviewOffset, node?.position)} />;
+			p({ node, children, ...props }) {
+				return <p {...props} {...sourceRange(reviewOffset, node?.position)}>{renderChildrenWithMath(children)}</p>;
 			},
-			li({ node, ...props }) {
-				return <li {...props} {...sourceRange(reviewOffset, node?.position)} />;
+			li({ node, children, ...props }) {
+				return <li {...props} {...sourceRange(reviewOffset, node?.position)}>{renderChildrenWithMath(children)}</li>;
 			},
-			td({ node, ...props }) {
-				return <td {...props} {...sourceRange(reviewOffset, node?.position)} />;
+			td({ node, children, ...props }) {
+				return <td {...props} {...sourceRange(reviewOffset, node?.position)}>{renderChildrenWithMath(children)}</td>;
+			},
+			th({ node: _node, children, ...props }) {
+				return <th {...props}>{renderChildrenWithMath(children)}</th>;
 			},
 			pre({ children }) {
 				return <>{children}</>;
@@ -323,6 +411,8 @@ const MarkdownContent = memo(function MarkdownContent({
 				if (fileLink && onOpenFile) {
 					return (
 						<a
+							className="cc-file-link"
+							data-file-ext={inferLangFromPath(fileLink.path)}
 							title={fileLink.line ? "按住 ⌘ 或 Ctrl 点击，在外部编辑器中打开" : undefined}
 							href={href}
 							onClick={(event) => {
@@ -1165,7 +1255,7 @@ function turnItems({
 						<div className="cc-ai-text-inner" data-ww-anchors={target?.positions.join(" ") || undefined}>
 							{part === 0 && message.provider === CHATGPT_PROVIDER && subscriptionId(message.responseId) &&
 								<SubscriptionRenderReceipt id={message.responseId} />}
-							<MarkdownContent text={block.text} reviewOffset={target?.positions.length ? target.start : undefined}
+							<StreamedMarkdown text={block.text} streaming={activeStreamText} reviewOffset={target?.positions.length ? target.start : undefined}
 								forceExpand={expandAll} onOpenPreview={onOpenPreview} onRunInTerminal={onRerunCheck} onOpenFile={onOpenFile} />
 						</div>
 					</div>
