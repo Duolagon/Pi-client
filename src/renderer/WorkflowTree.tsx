@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ChevronRight, Eye, Play, Square } from "lucide-react";
 import type { WorkflowRecord } from "../workflow-types.ts";
 import { AnimatedDetails, SmoothCollapse } from "./SmoothCollapse.tsx";
+import { SwarmHexGlyph } from "./SwarmCommandDeck.tsx";
 import { stepMetrics, stepState, workflowResultText, workflowState, workflowSummary, workflowTree } from "./workflow-tree.ts";
 
 const MAX_LOG_LINES = 6;
@@ -61,10 +62,15 @@ export function WorkflowTree({
 	}, [groups]);
 	const logs = record.logs.slice(-MAX_LOG_LINES);
 	const resultText = workflowResultText(record);
+	const allSteps = groups.flatMap((g) => g.steps);
+	const completedSteps = allSteps.filter((s) => s.status === "completed").length;
+	const completionPct = allSteps.length > 0 ? Math.min(100, Math.round((completedSteps / allSteps.length) * 100)) : running ? 15 : 100;
+	const budgetMax = record.budget?.maxCost ?? 0;
+	const budgetSpent = record.budget?.spentCost ?? 0;
 	return (
 		<div className={`cc-wf-tree ${state} ${isOpen ? "is-open" : ""}`} data-tb-motif="20">
 			<button type="button" className="cc-wf-head" onClick={() => setOpen(!isOpen)} aria-expanded={isOpen}>
-				<span className={`cc-dot ${state}`} aria-hidden="true" />
+				<SwarmHexGlyph active={running} size={13} />
 				<span className="cc-wf-verb">工作流</span>
 				<span className="cc-wf-title">{record.title}</span>
 				<span className="cc-wf-metrics">{workflowSummary(record, now)}</span>
@@ -72,6 +78,17 @@ export function WorkflowTree({
 			</button>
 			<SmoothCollapse open={isOpen}>
 				<div className="cc-wf-body">
+					{allSteps.length > 0 && (
+						<div className="cc-wf-progress-strip" aria-hidden="true">
+							<div className="cc-wf-progress-track">
+								<div className="cc-wf-progress-fill" style={{ width: `${Math.max(4, completionPct)}%` }} />
+							</div>
+							<span>
+								{completedSteps}/{allSteps.length} 步
+								{budgetMax > 0 ? ` · $${budgetSpent.toFixed(3)} / $${budgetMax.toFixed(2)}` : ""}
+							</span>
+						</div>
+					)}
 					{logs.map((entry, index) => (
 						<p key={`${entry.ts}-${index}`} className="cc-wf-log">{entry.message}</p>
 					))}

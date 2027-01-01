@@ -7,6 +7,7 @@ import { SmoothCollapse } from "./SmoothCollapse.tsx";
 import { ArchivedToolOutput } from "./ArchivedToolOutput.tsx";
 import { toolOutputReference } from "../tool-output-types.ts";
 import { agentGroupTitle, agentRowState, agentRowMetrics, agentRowStatusLine, isActiveTask, type AgentRowState } from "./agent-row.ts";
+import { SwarmHexGlyph } from "./SwarmCommandDeck.tsx";
 import { HumanComputerMatrix } from "./three-body-motifs.tsx";
 
 export interface AgentCall {
@@ -60,7 +61,7 @@ function unmatchedStatus(call: AgentCall, state: AgentRowState): string {
 	return text.split("\n")[0].slice(0, 140) || "完成";
 }
 
-function AgentRow({ call, now, branch, handlers }: { call: AgentCall; now: number; branch?: "mid" | "last"; handlers: Handlers }) {
+function AgentRow({ call, now, branch, spotlit, handlers }: { call: AgentCall; now: number; branch?: "mid" | "last"; spotlit?: boolean; handlers: Handlers }) {
 	const [open, setOpen] = useState(false);
 	const args = record(call.args);
 	const description = typeof args.description === "string" && args.description.trim() ? args.description.trim() : "子 Agent 任务";
@@ -89,7 +90,7 @@ function AgentRow({ call, now, branch, handlers }: { call: AgentCall; now: numbe
 	const output = archived ? raw.replace(/\n?\n?\[Tool output (?:archived|was shortened)[^\]]*\]\s*$/, "") : raw;
 	const tag = [executor, subagentType].filter(Boolean).join(" · ");
 	return (
-		<div className={`cc-subagent-run-row ${state} ${branch ? `in-group ${branch}` : ""} ${open ? "is-open" : ""}`.trim()}>
+		<div className={`cc-subagent-run-row ${state} ${branch ? `in-group ${branch}` : ""} ${open ? "is-open" : ""} ${spotlit ? "is-spotlit" : ""}`.trim()}>
 			<button type="button" className="cc-subagent-run-head" onClick={() => setOpen((value) => !value)} aria-expanded={open}>
 				{branch ? (
 					<span className="cc-subagent-run-branch" aria-hidden="true">{branch === "last" ? "└" : "├"}</span>
@@ -150,6 +151,7 @@ function AgentRow({ call, now, branch, handlers }: { call: AgentCall; now: numbe
  * render as one block with tree branches, the way Claude Code shows a parallel fan-out.
  */
 export function AgentRows({ calls, ...handlers }: { calls: AgentCall[] } & Handlers) {
+	const [spotlitId, setSpotlitId] = useState<string | null>(null);
 	const states = calls.map(agentRowState);
 	const anyRunning = states.includes("run");
 	const now = useTick(anyRunning);
@@ -160,7 +162,7 @@ export function AgentRows({ calls, ...handlers }: { calls: AgentCall[] } & Handl
 		<div className={grouped ? `cc-subagent-run-group ${state}` : "cc-subagent-run-single"}>
 			{grouped && (
 				<div className="cc-subagent-run-group-head">
-					<span className={`cc-dot ${state}`} aria-hidden="true" />
+					<SwarmHexGlyph active={anyRunning} size={13} />
 					<span className="cc-subagent-run-verb">Agent</span>
 					<span className="cc-subagent-run-desc">{agentGroupTitle(states)}</span>
 					<HumanComputerMatrix
@@ -173,6 +175,7 @@ export function AgentRows({ calls, ...handlers }: { calls: AgentCall[] } & Handl
 								state: st === "waiting" ? "wait" : st,
 							};
 						})}
+						onHover={setSpotlitId}
 						onSelect={(id) => {
 							const matched = calls.find((c) => (c.task?.id ?? c.id) === id);
 							if (matched?.task && handlers.onOpenTask) handlers.onOpenTask(matched.task.id);
@@ -185,6 +188,7 @@ export function AgentRows({ calls, ...handlers }: { calls: AgentCall[] } & Handl
 					key={call.id}
 					call={call}
 					now={now}
+					spotlit={spotlitId !== null && (call.task?.id ?? call.id) === spotlitId}
 					branch={grouped ? (index === calls.length - 1 ? "last" : "mid") : undefined}
 					handlers={handlers}
 				/>

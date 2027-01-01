@@ -9,6 +9,12 @@ import { dockPresentation, liveOutput, subscriptionWait } from "../src/renderer/
 import { stepSpring1D } from "../src/renderer/spring.ts";
 import { advanceSafeStreamLength } from "../src/renderer/stream-smoother.ts";
 import { retryTick } from "../src/renderer/retry-tick.ts";
+import {
+	buildDemoSwarmGraph,
+	buildLiveSwarmGraph,
+	parseTeammateMessagePayload,
+	renderSwarmCanvasBackdrop,
+} from "../src/renderer/swarm-topology.ts";
 import { renderThreeBodyScene, THREE_BODY_CATALOG } from "../src/renderer/three-body-catalog.ts";
 import { transcript } from "../src/transcript.ts";
 
@@ -223,4 +229,170 @@ test("interruptible 2nd-order spring physics preserves velocity on mid-flight re
 	assert.equal(mathSegs.length, 2);
 	const inlineAst = parseLatexAst(mathSegs[0].latex, false);
 	assert.ok(inlineAst.some((n) => n.type === "frac"), "parsed stacked fraction AST node");
+});
+
+test("Swarm topology synthesizer unifies TeamRecord, SendMessage bus, parallel worktree subagents, external executors, and Retina canvas rendering", () => {
+	const demo = buildDemoSwarmGraph(3.4, "ultracode");
+	assert.equal(demo.mode, "demo");
+	assert.equal(demo.nodes.length, 7, "1 queen + 6 worker nodes");
+	assert.ok(demo.edges.some((e) => e.kind === "broadcast" && e.active), "active broadcast shockwave edge synthesized");
+	assert.ok(demo.edges.some((e) => e.kind === "message"), "peer-to-peer message edge synthesized");
+	assert.equal(demo.telemetry.isolatedWorktrees, 3);
+
+	const demoApproval = buildDemoSwarmGraph(5.6, "ultracode");
+	assert.ok(demoApproval.edges.some((e) => e.kind === "approval"), "plan_approval_request edge synthesized");
+
+	const live = buildLiveSwarmGraph({
+		tier: "ultracode",
+		team: {
+			name: "alpha-swarm",
+			description: "Parallel refactor team",
+			rootConversationId: "conv-lead",
+			leaderConversationId: "conv-lead",
+			createdAt: 1000,
+			updatedAt: 2000,
+			members: [
+				{ name: "scout", agentId: "task-1", conversationId: "sub-1", subagentType: "Explore", status: "idle", joinedAt: 1100, updatedAt: 1600 },
+				{ name: "builder", agentId: "task-2", conversationId: "sub-2", subagentType: "general-purpose", status: "active", joinedAt: 1200, updatedAt: 1900 },
+			],
+			messages: [
+				{
+					id: "msg-1",
+					teamName: "alpha-swarm",
+					from: "scout",
+					to: "builder",
+					type: "message",
+					summary: "API schema locked",
+					content: "Confirmed TeamRecord types.",
+					timestamp: 1500,
+				},
+				{
+					id: "msg-2",
+					teamName: "alpha-swarm",
+					from: "team-lead",
+					to: "*",
+					type: "broadcast",
+					summary: "Freeze public types",
+					content: "All workers keep shared.ts backwards compatible.",
+					timestamp: 1800,
+				},
+			],
+		},
+		tasks: [
+			{
+				id: "task-1",
+				title: "Scout architecture",
+				prompt: "Scout architecture",
+				status: "completed",
+				createdAt: 1100,
+				updatedAt: 1600,
+				subagentType: "Explore",
+				stats: { toolUses: 5, durationMs: 500, costUsd: 0.04, tokens: { input: 8000, output: 1200, cacheRead: 0, cacheWrite: 0, total: 9200 } },
+			} as never,
+			{
+				id: "task-2",
+				title: "Build UI",
+				prompt: "Build UI",
+				status: "running",
+				createdAt: 1200,
+				updatedAt: 1900,
+				isolation: "worktree",
+				worktreeId: "wt-builder",
+			} as never,
+		],
+		externalTasks: [
+			{
+				id: "ext-1",
+				executor: "codex",
+				title: "Verify edge cases",
+				status: "running",
+				worktreeId: "wt-codex",
+				pendingApprovals: [],
+				createdAt: 1300,
+				updatedAt: 1950,
+			} as never,
+		],
+		workflows: [
+			{
+				id: "wf-1",
+				title: "Batch migration",
+				status: "running",
+				budget: { spentCost: 0.42, maxCost: 3.0, spentTokens: 20000, spawnedAgents: 2 },
+				phases: [],
+				logs: [],
+				journal: {},
+				steps: {},
+				createdAt: 1000,
+				updatedAt: 2000,
+			} as never,
+		],
+		todos: [
+			{ id: "1", subject: "Audit IPC", description: "", status: "completed", owner: "scout", blocks: ["2"], blockedBy: [], createdAt: 1000, updatedAt: 1500 } as never,
+			{ id: "2", subject: "Render honeycomb", description: "", status: "in_progress", owner: "@builder", blocks: [], blockedBy: ["1"], createdAt: 1000, updatedAt: 1800 } as never,
+		],
+		progressMap: {
+			"task-2": {
+				taskId: "task-2",
+				status: "running",
+				turn: 1,
+				toolUses: 9,
+				lastToolName: "edit",
+				durationMs: 4200,
+				cost: 0.09,
+				startedAt: 1200,
+				tokens: { input: 14000, output: 3400, cacheRead: 0, cacheWrite: 0, total: 17400 },
+				recentActivities: [],
+			},
+		},
+	});
+
+	assert.equal(live.nodes.length, 4, "queen + 2 teammates + 1 external codex task");
+	assert.equal(live.telemetry.totalWorkers, 3);
+	assert.equal(live.telemetry.runningWorkers, 2);
+	assert.equal(live.telemetry.isolatedWorktrees, 2);
+	assert.equal(live.telemetry.teamMessageCount, 2);
+	assert.equal(live.telemetry.workflowSpentUsd, 0.42);
+	const builderNode = live.nodes.find((n) => n.handle === "builder");
+	assert.ok(builderNode && builderNode.ownedTodos.length === 1 && builderNode.toolUses === 9);
+	assert.ok(live.edges.some((e) => e.kind === "message" && e.label === "API schema locked"));
+	assert.ok(live.edges.some((e) => e.kind === "broadcast"));
+
+	const parsedMsg = parseTeammateMessagePayload(
+		`<teammate-message from="scout" to="*" type="broadcast" summary="Schema ready">\nAll contracts verified &amp; green.\n</teammate-message>`,
+	);
+	assert.ok(parsedMsg);
+	assert.equal(parsedMsg.from, "scout");
+	assert.equal(parsedMsg.to, "*");
+	assert.equal(parsedMsg.type, "broadcast");
+	assert.equal(parsedMsg.summary, "Schema ready");
+	assert.equal(parsedMsg.body, "All contracts verified & green.");
+
+	let strokes = 0;
+	let arcs = 0;
+	const mockGradient = { addColorStop() {} };
+	const mockCtx = {
+		save() {},
+		restore() {},
+		clearRect() {},
+		scale() {},
+		beginPath() {},
+		moveTo() {},
+		lineTo() {},
+		closePath() {},
+		quadraticCurveTo() {},
+		ellipse() {},
+		setLineDash() {},
+		stroke() { strokes++; },
+		fill() {},
+		arc() { arcs++; },
+		createRadialGradient: () => mockGradient,
+	};
+	const mockCanvas = {
+		width: 1360,
+		height: 672,
+		getContext: (kind: string) => (kind === "2d" ? mockCtx : null),
+	} as unknown as HTMLCanvasElement;
+	renderSwarmCanvasBackdrop(mockCanvas, demo, 3.4, { dark: true, reducedMotion: false });
+	assert.ok(strokes > 40, `expected honeycomb lattice + edges strokes, got ${strokes}`);
+	assert.ok(arcs > 8, `expected pheromone signal packet arcs + queen aura, got ${arcs}`);
 });

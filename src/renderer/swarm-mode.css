@@ -1,0 +1,518 @@
+/*
+ * Pi Desktop Commercial Swarm Command Deck & Honeycomb Choreography System
+ */
+
+/* ── 1. Inline 6-Cell Honeycomb Pulse Glyph (Ultracode / Multi / Parallel Agent Headers) ── */
+.cc-swarm-hex-glyph {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: none;
+	vertical-align: middle;
+	color: currentColor;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	html:not([data-deep-sea="active"]) .cc-swarm-hex-glyph[data-active="true"] .cc-hex-cell-outer {
+		animation: pi-swarm-cell-breathe 1.8s ease-in-out infinite;
+	}
+	html:not([data-deep-sea="active"]) .cc-swarm-hex-glyph[data-active="true"] .cc-hex-cell-outer:nth-of-type(2) {
+		animation-delay: 0.3s;
+	}
+	html:not([data-deep-sea="active"]) .cc-swarm-hex-glyph[data-active="true"] .cc-hex-cell-outer:nth-of-type(3) {
+		animation-delay: 0.6s;
+	}
+}
+
+@keyframes pi-swarm-cell-breathe {
+	0%, 100% { opacity: 0.38; }
+	50% { opacity: 1; }
+}
+
+.cc-ultracode-badge,
+.cc-multi-badge {
+	gap: 4px;
+	cursor: pointer;
+	border: 1px solid color-mix(in srgb, var(--cl-clay) 22%, transparent);
+	transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease;
+}
+.cc-ultracode-badge:hover,
+.cc-multi-badge:hover {
+	background: color-mix(in srgb, var(--cl-clay) 16%, var(--cl-surface));
+	border-color: color-mix(in srgb, var(--cl-clay) 42%, transparent);
+}
+
+/* ── 2. Swarm Command Deck Modal & Embedded Stage ── */
+.modal.cc-swarm-modal .modal-shell {
+	width: min(980px, calc(100vw - 28px));
+	max-height: min(840px, calc(100vh - 28px));
+}
+
+.cc-swarm-deck {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	padding: 14px 18px 18px;
+	min-height: 0;
+	overflow-y: auto;
+}
+
+.cc-swarm-toolbar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 8px 12px;
+	padding: 8px 12px;
+	border-radius: var(--r-lg, 14px);
+	background: var(--cl-soft);
+	border: 1px solid var(--cl-line-soft);
+}
+
+.cc-swarm-tier-pills,
+.cc-swarm-mode-controls {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.cc-swarm-pill-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: 30px;
+	padding: 0 11px;
+	border-radius: 999px;
+	border: 1px solid var(--cl-line);
+	background: var(--cl-surface);
+	color: var(--cl-2);
+	font-size: 12px;
+	font-weight: 500;
+	transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease;
+}
+.cc-swarm-pill-btn:hover:not(:disabled) {
+	border-color: color-mix(in srgb, var(--cl-clay) 42%, var(--cl-line));
+	color: var(--cl-1);
+}
+.cc-swarm-pill-btn[aria-pressed="true"],
+.cc-swarm-pill-btn.active {
+	background: var(--cl-clay-soft);
+	border-color: color-mix(in srgb, var(--cl-clay) 48%, transparent);
+	color: var(--cl-clay);
+	font-weight: 600;
+}
+
+/* Telemetry KPI Ribbon */
+.cc-swarm-kpis {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(122px, 1fr));
+	gap: 8px;
+}
+.cc-swarm-kpi {
+	padding: 8px 11px;
+	border-radius: var(--r-md, 10px);
+	background: color-mix(in srgb, var(--cl-soft) 72%, var(--cl-surface));
+	border: 1px solid var(--cl-line-soft);
+	display: grid;
+	gap: 2px;
+}
+.cc-swarm-kpi span {
+	font-size: 11px;
+	color: var(--cl-3);
+}
+.cc-swarm-kpi strong {
+	font-size: 14px;
+	font-weight: 650;
+	color: var(--cl-1);
+	font-variant-numeric: tabular-nums;
+}
+.cc-swarm-kpi strong.is-live {
+	color: var(--cl-clay);
+}
+.cc-swarm-kpi strong.is-warn {
+	color: var(--cl-amber);
+}
+
+/* ── 3. Interactive Honeycomb Topology Canvas + Accessible Node Overlay ── */
+.cc-swarm-workspace {
+	display: grid;
+	grid-template-columns: minmax(0, 1.55fr) minmax(250px, 0.9fr);
+	gap: 12px;
+	align-items: stretch;
+}
+
+@media (max-width: 840px) {
+	.cc-swarm-workspace {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
+
+.cc-swarm-stage-card {
+	position: relative;
+	border-radius: var(--r-lg, 14px);
+	border: 1px solid var(--cl-line);
+	background:
+		radial-gradient(circle at 50% 50%, color-mix(in srgb, var(--cl-clay) 6%, transparent), transparent 72%),
+		var(--cl-surface);
+	overflow: hidden;
+	min-height: 316px;
+	display: flex;
+	flex-direction: column;
+}
+
+.cc-swarm-stage-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 8px 12px;
+	border-bottom: 1px solid var(--cl-line-soft);
+	font-size: 12px;
+	color: var(--cl-2);
+	background: color-mix(in srgb, var(--cl-soft) 55%, var(--cl-surface));
+}
+.cc-swarm-stage-head strong {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	color: var(--cl-1);
+	font-weight: 600;
+}
+
+.cc-swarm-stage-legend {
+	display: inline-flex;
+	align-items: center;
+	gap: 10px;
+	font-size: 11px;
+	color: var(--cl-3);
+}
+.cc-swarm-stage-legend i {
+	display: inline-block;
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	margin-right: 4px;
+}
+.cc-swarm-stage-legend i.run { background: var(--cl-clay); }
+.cc-swarm-stage-legend i.msg { background: var(--cl-green); }
+.cc-swarm-stage-legend i.wait { background: var(--cl-amber); }
+
+.cc-swarm-stage-viewport {
+	position: relative;
+	width: 100%;
+	aspect-ratio: 680 / 336;
+	min-height: 256px;
+}
+
+.cc-swarm-canvas {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	display: block;
+	pointer-events: none;
+}
+
+/* Interactive Node Pills Positioned in Percentage Coordinates over the Retina Canvas */
+.cc-swarm-node {
+	position: absolute;
+	transform: translate(-50%, -50%);
+	display: inline-flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 2px;
+	padding: 5px 10px;
+	border-radius: 11px;
+	border: 1px solid var(--cl-line);
+	background: color-mix(in srgb, var(--cl-surface) 92%, transparent);
+	backdrop-filter: blur(8px);
+	box-shadow: 0 3px 12px -3px rgba(15, 23, 42, 0.12);
+	color: var(--cl-1);
+	cursor: pointer;
+	max-width: 138px;
+	transition:
+		transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+		border-color 140ms ease,
+		box-shadow 140ms ease,
+		opacity 140ms ease;
+	z-index: 2;
+}
+.cc-swarm-node:hover,
+.cc-swarm-node:focus-visible,
+.cc-swarm-node.is-selected {
+	transform: translate(-50%, -50%) scale(1.05);
+	border-color: var(--cl-clay);
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--cl-clay) 16%, transparent), 0 8px 20px -6px rgba(15, 23, 42, 0.18);
+	z-index: 4;
+}
+.cc-swarm-node.is-dimmed {
+	opacity: 0.58;
+}
+.cc-swarm-node.is-queen {
+	max-width: 178px;
+	padding: 7px 13px;
+	border-radius: 14px;
+	border-width: 1.5px;
+	border-color: color-mix(in srgb, var(--cl-clay) 58%, var(--cl-line));
+	background: color-mix(in srgb, var(--cl-clay) 9%, var(--cl-surface));
+	z-index: 3;
+}
+.cc-swarm-node.status-running {
+	border-color: color-mix(in srgb, var(--cl-clay) 56%, var(--cl-line));
+}
+.cc-swarm-node.status-waiting {
+	border-color: color-mix(in srgb, var(--cl-amber) 64%, var(--cl-line));
+}
+.cc-swarm-node.status-completed {
+	border-color: color-mix(in srgb, var(--cl-green) 48%, var(--cl-line));
+}
+.cc-swarm-node.status-failed {
+	border-color: color-mix(in srgb, var(--cl-red) 58%, var(--cl-line));
+}
+
+.cc-swarm-node-top {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	max-width: 100%;
+}
+.cc-swarm-node-title {
+	font-size: 11.5px;
+	font-weight: 600;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.cc-swarm-node-role {
+	font-size: 10px;
+	color: var(--cl-3);
+	white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	html:not([data-deep-sea="active"]) .cc-swarm-node.status-running::after {
+		content: "";
+		position: absolute;
+		inset: -3px;
+		border-radius: inherit;
+		border: 1.5px solid color-mix(in srgb, var(--cl-clay) 38%, transparent);
+		pointer-events: none;
+		animation: pi-swarm-node-halo 1.9s ease-out infinite;
+	}
+	html:not([data-deep-sea="active"]) .cc-swarm-node.status-waiting::after {
+		content: "";
+		position: absolute;
+		inset: -3px;
+		border-radius: inherit;
+		border: 1.5px solid color-mix(in srgb, var(--cl-amber) 48%, transparent);
+		pointer-events: none;
+		animation: pi-swarm-node-halo 1.3s ease-out infinite;
+	}
+}
+
+@keyframes pi-swarm-node-halo {
+	0% { opacity: 0.85; transform: scale(0.97); }
+	100% { opacity: 0; transform: scale(1.1); }
+}
+
+/* ── 4. Selected Node Inspector Card ── */
+.cc-swarm-inspector {
+	border-radius: var(--r-lg, 14px);
+	border: 1px solid var(--cl-line);
+	background: var(--cl-surface);
+	padding: 12px 14px;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	min-width: 0;
+}
+.cc-swarm-inspector-head {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: 8px;
+}
+.cc-swarm-inspector-head h4 {
+	font-size: 14px;
+	font-weight: 650;
+	color: var(--cl-1);
+	margin: 0;
+}
+.cc-swarm-inspector-sub {
+	font-size: 11.5px;
+	color: var(--cl-3);
+	margin-top: 2px;
+}
+.cc-swarm-inspector-summary {
+	font-size: 12.5px;
+	line-height: 1.55;
+	color: var(--cl-2);
+	padding: 8px 10px;
+	border-radius: var(--r-sm, 8px);
+	background: var(--cl-soft);
+}
+.cc-swarm-inspector-metrics {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	font-size: 11.5px;
+	font-variant-numeric: tabular-nums;
+}
+.cc-swarm-inspector-todos {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	display: grid;
+	gap: 4px;
+	font-size: 12px;
+	color: var(--cl-2);
+}
+.cc-swarm-inspector-todos li {
+	list-style: none;
+	padding: 4px 8px;
+	border-radius: 6px;
+	background: color-mix(in srgb, var(--cl-clay) 7%, var(--cl-soft));
+	color: var(--cl-1);
+	font-size: 11.5px;
+}
+
+/* ── 5. Structured Team Message Stream & Swarm Quick-Start Templates ── */
+.cc-swarm-feed {
+	border-radius: var(--r-lg, 14px);
+	border: 1px solid var(--cl-line-soft);
+	background: color-mix(in srgb, var(--cl-soft) 52%, var(--cl-surface));
+	padding: 10px 12px;
+	display: grid;
+	gap: 8px;
+}
+.cc-swarm-feed-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--cl-2);
+}
+.cc-swarm-feed-list {
+	display: grid;
+	gap: 6px;
+	max-height: 188px;
+	overflow-y: auto;
+}
+.cc-swarm-msg-card {
+	padding: 8px 10px;
+	border-radius: var(--r-sm, 8px);
+	background: var(--cl-surface);
+	border: 1px solid var(--cl-line-soft);
+	display: grid;
+	gap: 4px;
+	font-size: 12px;
+}
+.cc-swarm-msg-meta {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+	font-size: 11.5px;
+}
+.cc-swarm-msg-route {
+	font-family: var(--mono);
+	font-weight: 600;
+	color: var(--cl-1);
+}
+.cc-swarm-msg-kind {
+	padding: 1px 6px;
+	border-radius: 999px;
+	font-size: 10.5px;
+	font-weight: 600;
+	background: var(--cl-clay-soft);
+	color: var(--cl-clay);
+}
+.cc-swarm-msg-kind.is-broadcast {
+	background: color-mix(in srgb, var(--cl-green) 14%, transparent);
+	color: var(--cl-green);
+}
+.cc-swarm-msg-kind.is-approval {
+	background: var(--cl-amber-soft);
+	color: var(--cl-amber);
+}
+.cc-swarm-msg-body {
+	color: var(--cl-2);
+	line-height: 1.5;
+	overflow-wrap: anywhere;
+}
+
+.cc-swarm-templates {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+	gap: 8px;
+}
+.cc-swarm-tpl-card {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 4px;
+	padding: 10px 12px;
+	border-radius: var(--r-md, 10px);
+	border: 1px solid var(--cl-line);
+	background: var(--cl-surface);
+	text-align: left;
+	transition: border-color 140ms ease, background-color 140ms ease, transform 120ms ease;
+}
+.cc-swarm-tpl-card:hover:not(:disabled) {
+	border-color: var(--cl-clay);
+	background: color-mix(in srgb, var(--cl-clay) 4%, var(--cl-surface));
+	transform: translateY(-1px);
+}
+.cc-swarm-tpl-card strong {
+	font-size: 12.5px;
+	color: var(--cl-1);
+}
+.cc-swarm-tpl-card small {
+	font-size: 11.5px;
+	line-height: 1.45;
+	color: var(--cl-3);
+}
+
+/* ── 6. In-Transcript Team Messenger Card, Workflow Budget Bar & Fan-Out Cross-Highlight ── */
+.cc-team-transcript-card {
+	margin: 6px 0;
+	padding: 8px 12px;
+	border-radius: var(--r-md, 10px);
+	border: 1px solid color-mix(in srgb, var(--cl-clay) 22%, var(--cl-line-soft));
+	background: color-mix(in srgb, var(--cl-clay) 4%, var(--cl-surface));
+	display: grid;
+	gap: 4px;
+	font-size: 12.5px;
+}
+
+.cc-wf-progress-strip {
+	display: grid;
+	grid-template-columns: 1fr auto;
+	align-items: center;
+	gap: 4px 10px;
+	padding: 5px 0 7px;
+	margin-bottom: 4px;
+	border-bottom: 1px solid var(--cl-line-soft);
+	font-size: 11px;
+	color: var(--cl-3);
+}
+.cc-wf-progress-track {
+	height: 5px;
+	border-radius: 999px;
+	background: color-mix(in srgb, var(--cl-3) 15%, transparent);
+	overflow: hidden;
+	display: flex;
+}
+.cc-wf-progress-fill {
+	height: 100%;
+	border-radius: 999px;
+	background: linear-gradient(90deg, var(--cl-clay), color-mix(in srgb, var(--cl-green) 72%, var(--cl-clay)));
+	transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cc-subagent-run-row.is-spotlit > .cc-subagent-run-head {
+	background: color-mix(in srgb, var(--cl-clay) 11%, var(--cl-hover));
+}

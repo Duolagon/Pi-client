@@ -66,6 +66,7 @@ import type {
 	SandboxStatus,
 	Snapshot,
 	TaskProgress,
+	TeamRecord,
 	TodoRecord,
 	WorkflowRecord,
 } from "../shared.ts";
@@ -139,7 +140,9 @@ import "./editor-surfaces.css";
 import "./ui-v2.css";
 import "./execution-motion.css";
 import "./three-body-motion.css";
+import "./swarm-mode.css";
 import "./commercial-polish.css";
+import { SwarmCommandDeckDialog } from "./SwarmCommandDeck.tsx";
 import { ThreeBodyAtlasDialog } from "./ThreeBodyAtlasDialog.tsx";
 import { HibernationThawMotif, StoneCarvingMotif } from "./three-body-motifs.tsx";
 import { ConversationHistory } from "./ConversationHistory.tsx";
@@ -213,6 +216,8 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const [stoppingRunId, setStoppingRunId] = useState<string>();
 	const [sidebar, setSidebar] = useState(true);
 	const [threeBodyAtlasOpen, setThreeBodyAtlasOpen] = useState(false);
+	const [swarmDeckOpen, setSwarmDeckOpen] = useState(false);
+	const [activeTeamRecord, setActiveTeamRecord] = useState<TeamRecord | null>(null);
 	const [historyScope, setHistoryScope] = useState<"all" | "project">("all");
 	const [returnToSettings, setReturnToSettings] = useState(false);
 	const sidebarScrollTop = useRef(0);
@@ -1248,6 +1253,10 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		}
 	};
 	const handleBuiltinSlash = (action: BuiltinSlashAction, argument = "") => {
+		if (action === "swarm") {
+			setSwarmDeckOpen(true);
+			return;
+		}
 		if (action === "workflows") {
 			setTaskInitialId(undefined);
 			setTasksOpen(true);
@@ -1682,6 +1691,24 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	}, []);
 	const activeConvId = snapshot?.active?.id;
 	useEffect(() => {
+		if (!swarmDeckOpen || !activeConvId || !api.teams?.get) {
+			if (!activeConvId) setActiveTeamRecord(null);
+			return;
+		}
+		let mounted = true;
+		const syncTeam = () => {
+			void api.teams.get(activeConvId).then((res) => {
+				if (mounted) setActiveTeamRecord(res);
+			}).catch(() => {});
+		};
+		syncTeam();
+		const unsub = api.teams.onEvent?.(() => syncTeam());
+		return () => {
+			mounted = false;
+			unsub?.();
+		};
+	}, [api, activeConvId, swarmDeckOpen, snapshot?.settings.agentTeams]);
+	useEffect(() => {
 		if (!activeConvId || activePermMode !== "plan") {
 			// A dirty draft must retain the disk revision it was edited against.
 			if (!planDraftEdited.current) setPlanState(null);
@@ -1959,6 +1986,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		{ id: "compact", label: "压缩会话上下文 (/compact)", keywords: "compact context", disabled: blocked || !history.messages.length, run: () => void app.command({ type: "compact" }) },
 		{ id: "ultracode", label: snapshot.active?.codingTier === "ultracode" ? "切回标准档位 (/ultracode off)" : "开启 Ultracode 并行编排 (/ultracode)", keywords: "ultracode swarm parallel 编排 复核", disabled: !snapshot.active || snapshot.active.kind === "subagent", run: () => handleBuiltinSlash("ultracode") },
 		{ id: "multi", label: snapshot.active?.codingTier === "multi" ? "切回标准档位 (/multi off)" : "开启 Multi 多执行器协同 (/multi)", keywords: "multi codex claude kimi 协同 路由", disabled: !snapshot.active || snapshot.active.kind === "subagent", run: () => handleBuiltinSlash("multi") },
+		{ id: "swarm-deck", label: "蜂群编排指挥舱 · Swarm 拓扑星图 (/swarm)", keywords: "swarm 蜂群 拓扑 teams ultracode multi 并行 星图", run: () => setSwarmDeckOpen(true) },
 		...(grailEnabled ? [{ id: "grail", label: `${grailText.start} (/grail)`, keywords: "grail judge review 圣杯 鉴定 验收", disabled: !snapshot.active || blocked, run: () => handleBuiltinSlash("grail") }] : []),
 		{ id: "export", label: "导出当前会话为 Markdown (/export)", keywords: "export markdown save 导出", disabled: !snapshot.active || blocked, run: () => exportActive() },
 		{ id: "fork", label: "创建当前会话副本 (/fork)", keywords: "fork clone duplicate 分叉 副本", disabled: !snapshot.active || blocked || changing, run: () => handleBuiltinSlash("fork") },
@@ -4050,6 +4078,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 					agentTeams={snapshot.settings.agentTeams === true}
 					initialTaskId={taskInitialId}
 					tabRequest={tasksTab}
+					onOpenSwarmDeck={() => setSwarmDeckOpen(true)}
 					close={() => { setTasksOpen(false); setTasksTab(undefined); }}
 					onNotice={(msg) => app.setNotice(msg)}
 					fail={app.fail}
@@ -4098,6 +4127,54 @@ function Desktop({ api }: { api: DesktopAPI }) {
 				/>
 			)}
 			{threeBodyAtlasOpen && <ThreeBodyAtlasDialog close={() => setThreeBodyAtlasOpen(false)} />}
+			{swarmDeckOpen && (
+				<SwarmCommandDeckDialog
+					tier={snapshot.active?.codingTier ?? "standard"}
+					multiProfile={snapshot.settings.multiProfiles?.active}
+					agentTeamsEnabled={snapshot.settings.agentTeams === true}
+					team={activeTeamRecord}
+					tasks={tasksList.filter((t) => !snapshot.active?.id || t.parentConversationId === snapshot.active.id)}
+					externalTasks={externalTasksList.filter((t) => !snapshot.active?.id || t.parentConversationId === snapshot.active.id)}
+					workflows={workflows}
+					todos={sharedTodos}
+					progressMap={taskProgressMap}
+					canChangeTier={Boolean(snapshot.active && snapshot.active.kind !== "subagent" && !changing)}
+					onSelectTier={(nextTier) => void saveCodingTier(nextTier)}
+					onToggleAgentTeams={(enabled) => {
+						void app.switchTo(() =>
+							api.saveSettings({
+								permission: snapshot.settings.permission,
+								theme: snapshot.settings.theme,
+								agentTeams: enabled,
+							}),
+						);
+					}}
+					onOpenTask={(tid, isExt) => {
+						if (isExt) {
+							setTaskInitialId(tid);
+							setTasksOpen(true);
+						} else {
+							openSubagent(tid);
+						}
+					}}
+					onLaunchTemplate={(promptText, opts) => {
+						if (opts?.tier && snapshot.active && snapshot.active.codingTier !== opts.tier) {
+							void saveCodingTier(opts.tier);
+						}
+						if (opts?.enableTeams && snapshot.settings.agentTeams !== true) {
+							void app.switchTo(() =>
+								api.saveSettings({
+									permission: snapshot.settings.permission,
+									theme: snapshot.settings.theme,
+									agentTeams: true,
+								}),
+							);
+						}
+						appendSuggestedPrompt(promptText, "蜂群编排指令已填入输入框，可补充细节后发送。");
+					}}
+					close={() => setSwarmDeckOpen(false)}
+				/>
+			)}
 			{usageOpen && <UsageStatsDialog snapshot={snapshot} fees={usage.cost} account={subscriptionAccount} close={() => setUsageOpen(false)} />}
 			{grailEnabled && grailReportVerdict && grail && (
 				<GrailReportDialog

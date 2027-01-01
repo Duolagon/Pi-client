@@ -31,6 +31,8 @@ import { renderChildrenWithMath } from "./MathView.tsx";
 import { MermaidDiagram, parseMermaidDiagram } from "./MermaidDiagram.tsx";
 import { prefersReducedMotion } from "./Presence.tsx";
 import { advanceSafeStreamLength } from "./stream-smoother.ts";
+import { SwarmHexGlyph } from "./SwarmCommandDeck.tsx";
+import { messageTypeLabel, parseTeammateMessagePayload } from "./swarm-topology.ts";
 import { collectVerificationEvidence, scoreTurn, type QualityVerdict, type VerificationCheck } from "./quality-verdict.ts";
 import type { WerewolfReview } from "../werewolf-types.ts";
 import { WerewolfBadge, WerewolfBrief, WerewolfCalloutStrip, WerewolfReportDialog, type DisputeWerewolfClaim, type JumpToWerewolf, type ReplayWerewolfClaim } from "./WerewolfReport.tsx";
@@ -735,6 +737,32 @@ export function TranscriptView({
 					}
 					if (message.role === "custom" && message.customType === "desktop_task_notification") {
 						return <TaskNotificationCard key={`tasknote-${message.timestamp}-${index}`} details={message.details} onOpenTask={onOpenTask} />;
+					}
+					if (message.role === "custom" && message.customType === "desktop_team_message") {
+						const rawText =
+							typeof message.content === "string"
+								? message.content
+								: message.content
+										.filter((b) => b.type === "text")
+										.map((b) => b.text)
+										.join("\n");
+						const parsed = parseTeammateMessagePayload(rawText, message.details);
+						const isBroadcast = parsed.to === "*" || parsed.type === "broadcast";
+						return (
+							<aside key={`teammsg-${message.timestamp}-${index}`} className="cc-team-transcript-card" aria-label="蜂群团队协作消息">
+								<div className="cc-swarm-msg-meta">
+									<SwarmHexGlyph size={13} />
+									<span className="cc-swarm-msg-route">
+										@{parsed.from}{parsed.to ? ` → ${isBroadcast ? "📡 全员 (*)" : `@${parsed.to}`}` : ""}
+									</span>
+									<span className={`cc-swarm-msg-kind ${isBroadcast ? "is-broadcast" : parsed.type.startsWith("plan_approval") ? "is-approval" : ""}`.trim()}>
+										{messageTypeLabel(parsed.type)}
+									</span>
+									{parsed.summary && <strong>{parsed.summary}</strong>}
+								</div>
+								{parsed.body && <div className="cc-swarm-msg-body">{parsed.body}</div>}
+							</aside>
+						);
 					}
 					const customCardMeta: Record<string, { verb: string; label: string }> = {
 						desktop_task_result: { verb: "Subagent", label: "(后台任务结果回传)" },

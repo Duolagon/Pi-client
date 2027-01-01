@@ -271,9 +271,11 @@ export interface ComputerFlagCell {
 export function HumanComputerMatrix({
 	cells,
 	onSelect,
+	onHover,
 }: {
 	cells: readonly ComputerFlagCell[];
 	onSelect?: (id: string) => void;
+	onHover?: (id: string | null) => void;
 }) {
 	if (cells.length < 2) return null;
 	return (
@@ -293,6 +295,10 @@ export function HumanComputerMatrix({
 					className={`cc-tb-flag-cell is-${cell.state}`}
 					title={cell.label}
 					aria-label={cell.label}
+					onMouseEnter={() => onHover?.(cell.id)}
+					onMouseLeave={() => onHover?.(null)}
+					onFocus={() => onHover?.(cell.id)}
+					onBlur={() => onHover?.(null)}
 					onClick={(e) => {
 						e.stopPropagation();
 						onSelect?.(cell.id);

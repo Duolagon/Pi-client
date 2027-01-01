@@ -269,6 +269,39 @@ export async function verifyExecutionMotion({ page, project, application, snapsh
 	await page.keyboard.press("Escape");
 	await atlas.waitFor({ state: "detached" });
 	console.log("✓ all 48 Three-Body animations verified across functional surfaces and interactive Atlas");
+
+	// Verify Commercial Swarm Command Deck (/swarm) Honeycomb Topology, Node Inspector & Team Messenger Bus
+	await resize(1180);
+	await openMore("命令面板");
+	const swarmPaletteInput = page.locator(".cc-command-palette input");
+	await swarmPaletteInput.waitFor();
+	await swarmPaletteInput.fill("蜂群编排指挥舱");
+	await page.keyboard.press("Enter");
+	const swarmDeck = page.locator(".cc-swarm-modal");
+	await swarmDeck.waitFor();
+	const swarmCanvas = swarmDeck.locator("canvas.cc-swarm-canvas");
+	await swarmCanvas.waitFor();
+	const swarmNodes = swarmDeck.locator(".cc-swarm-node");
+	assert.equal(await swarmNodes.count(), 7, "Swarm honeycomb stage must render 1 queen + 6 radial worker nodes");
+	const canvasReady = await swarmCanvas.evaluate((el) => {
+		if (!(el instanceof HTMLCanvasElement) || el.width < 300 || el.height < 150) return false;
+		const ctx = el.getContext("2d");
+		if (!ctx) return false;
+		const data = ctx.getImageData(0, 0, el.width, el.height).data;
+		for (let i = 3; i < data.length; i += 32) {
+			if (data[i] > 0) return true;
+		}
+		return false;
+	});
+	assert.equal(canvasReady, true, "Swarm Retina canvas must draw honeycomb lattice and pheromone conduits");
+	await swarmNodes.nth(2).click();
+	assert.equal(await swarmNodes.nth(2).getAttribute("aria-pressed"), "true");
+	await swarmDeck.locator(".cc-swarm-inspector").waitFor();
+	assert.ok((await swarmDeck.locator(".cc-swarm-msg-card").count()) >= 1, "Team messenger bus must display structured SendMessage records");
+	await shot("swarm-command-deck");
+	await page.keyboard.press("Escape");
+	await swarmDeck.waitFor({ state: "detached" });
+	console.log("✓ Swarm Command Deck (/swarm) honeycomb constellation, node inspector, and team message bus verified");
 }
 
 export async function verifyReviewFocus(page) {

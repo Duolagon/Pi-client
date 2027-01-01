@@ -8,6 +8,7 @@ import { Modal } from "../prototype/ui.tsx";
 import type { Command, FileEntry, FileReferenceAvailability, Message, CodingTier, PermissionMode, Project, SandboxStatus, Snapshot, ThinkingLevel } from "../shared.ts";
 import { SandboxControl } from "./SandboxControl.tsx";
 import { SelectPopover } from "./SelectPopover.tsx";
+import { SwarmHexGlyph } from "./SwarmCommandDeck.tsx";
 import { SurfacePresence } from "./Presence.tsx";
 import { CommandSealIcon } from "./GrailIcons.tsx";
 import { ThreeBodyLoader } from "./ThreeBodyLoader.tsx";
@@ -68,6 +69,7 @@ export type BuiltinSlashAction =
 	| "grail"
 	| "ultracode"
 	| "multi"
+	| "swarm"
 	| "workflows";
 
 const BUILTIN_SLASH_COMMANDS: { name: BuiltinSlashAction; description: string }[] = [
@@ -106,6 +108,7 @@ const BUILTIN_SLASH_COMMANDS: { name: BuiltinSlashAction; description: string }[
 	{ name: "workflows", description: "查看本会话的 Workflow 运行记录（实时进度、停止与恢复）" },
 	{ name: "multi", description: "切换 multi 档位：主控模型调度 Codex / Claude Code / Kimi Code 协作（/multi on|off）" },
 	{ name: "ultracode", description: "切换 ultracode 档位：模型默认用子 Agent 并行编排并逐条复核（/ultracode on|off）" },
+	{ name: "swarm", description: "打开蜂群编排指挥舱：实时查看蜂巢拓扑星图、团队信使总线与并行档位" },
 	{ name: "verify", description: "让模型用 PreviewCheck 自动验证本地网页（启动服务、操作 DOM、截图与检查报错）" },
 ];
 
@@ -773,15 +776,24 @@ export function LiveComposer({
 				{(snapshot.active?.codingTier === "ultracode" || snapshot.active?.turnTier === "ultracode") && (
 					<span
 						className="cc-ultracode-badge"
+						onClick={() => onBuiltinSlash("swarm")}
 						title={snapshot.active?.codingTier === "ultracode"
-							? "本会话为 ultracode 档位：模型默认并行编排子 Agent 并逐条复核"
-							: "本轮因提示词含 ultracode 而按 ultracode 运行，结束后恢复会话档位"}
+							? "本会话为 ultracode 档位：模型默认并行编排子 Agent 并逐条复核（点击打开蜂群编排指挥舱 /swarm）"
+							: "本轮因提示词含 ultracode 而按 ultracode 运行，结束后恢复会话档位（点击打开蜂群编排指挥舱 /swarm）"}
 					>
+						<SwarmHexGlyph active={Boolean(dockStatus?.active)} size={11} />
 						{snapshot.active?.codingTier === "ultracode" ? "ultracode" : "本轮 ultracode"}
 					</span>
 				)}
 				{snapshot.active?.codingTier === "multi" && snapshot.active?.turnTier !== "ultracode" && (
-					<span className="cc-multi-badge" title="本会话为 multi 档位：主控模型拆分任务，交给 Codex / Claude Code / Kimi Code 执行">multi{snapshot.settings.multiProfiles?.active ? " · " + snapshot.settings.multiProfiles.active : ""}</span>
+					<span
+						className="cc-multi-badge"
+						onClick={() => onBuiltinSlash("swarm")}
+						title="本会话为 multi 档位：主控模型拆分任务，交给 Codex / Claude Code / Kimi Code 执行（点击打开蜂群编排指挥舱 /swarm）"
+					>
+						<SwarmHexGlyph active={Boolean(dockStatus?.active)} size={11} />
+						multi{snapshot.settings.multiProfiles?.active ? " · " + snapshot.settings.multiProfiles.active : ""}
+					</span>
 				)}
 				{dockStatus?.stepBadge && <span className="cc-dock-step">{dockStatus.stepBadge}</span>}
 				{dockStatus && <span role="status" className="cc-dock-state-label" title={dockTitle}>{dockLabel}</span>}

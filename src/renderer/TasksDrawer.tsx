@@ -27,6 +27,8 @@ import { taskStopLabel } from "./subagent-panel-state.ts";
 import { computeChecklistEta, computeMonitorTiming, computeTodoTiming } from "../task-eta.ts";
 import { truncateText } from "../delegation-limits.ts";
 import type { Conversation, CronJobRecord, DesktopTask, ExternalExecutor, ExternalProvider, ExternalTask, Message, MonitorRecord, TaskProgress, TeamRecord, TodoRecord, WorkflowRecord, WorktreeInfo } from "../shared.ts";
+import { SwarmHexGlyph, SwarmHoneycombStage, SwarmTeamMessageFeed } from "./SwarmCommandDeck.tsx";
+import { buildLiveSwarmGraph } from "./swarm-topology.ts";
 import { HumanComputerMatrix, PocketUniverseMotif, RingCityHubMotif } from "./three-body-motifs.tsx";
 
 const tabCount = (count: number) => count > 0 ? " (" + count + ")" : "";
@@ -91,6 +93,7 @@ export function TasksDrawer({
 	agentTeams = false,
 	initialTaskId,
 	tabRequest,
+	onOpenSwarmDeck,
 	close,
 	onNotice,
 	onInsertExample,
@@ -111,6 +114,7 @@ export function TasksDrawer({
 	initialTaskId?: string;
 	/** Latest tab request; a new `seq` switches tabs even while the drawer is open. */
 	tabRequest?: { tab: "tasks" | "workflows"; seq: number };
+	onOpenSwarmDeck?: () => void;
 	close: () => void;
 	onInsertExample: (text: string) => void;
 	onNotice: (msg: string) => void;
@@ -526,6 +530,19 @@ export function TasksDrawer({
 										visibleExternal.filter((t) => t.status === "waiting_for_input").length
 									}
 								/>
+								{onOpenSwarmDeck && (
+									<button
+										type="button"
+										className="cc-mini-btn"
+										style={{ marginLeft: "auto" }}
+										onClick={() => {
+											close();
+											onOpenSwarmDeck();
+										}}
+									>
+										<SwarmHexGlyph active={hasActiveItems} size={12} /> 蜂群拓扑舱
+									</button>
+								)}
 							</div>
 						)}
 						{!detailTask && !extDetail && visibleExternal.length + visibleTasks.length >= 2 && (
@@ -1033,17 +1050,31 @@ export function TasksDrawer({
 				{agentTeams && tab === "teams" && (
 					<div className="cc-controls-body">
 						{team ? (
-							<div className="cc-list-scroll">
+							<div className="cc-list-scroll" style={{ display: "grid", gap: 10 }}>
 								<div className="cc-tool-ctrl-row">
 									<div className="cc-tool-ctrl-info">
 										<div className="cc-tool-ctrl-name">
+											<SwarmHexGlyph active={team.members.some((m) => m.status === "active")} size={14} />
 											<strong>团队：{team.name}</strong>
 											<span className="cc-source-tag">{team.members.length} 名成员</span>
+											{team.messages.length > 0 && <span className="cc-source-tag">{team.messages.length} 条通信</span>}
 										</div>
 										{team.description && <p className="cc-tool-ctrl-desc">{team.description}</p>}
 									</div>
-									{conversationId && (
-										<div className="cc-tool-ctrl-actions">
+									<div className="cc-tool-ctrl-actions">
+										{onOpenSwarmDeck && (
+											<button
+												type="button"
+												className="cc-mini-btn"
+												onClick={() => {
+													close();
+													onOpenSwarmDeck();
+												}}
+											>
+												蜂群全屏星图
+											</button>
+										)}
+										{conversationId && (
 											<button
 												type="button"
 												className={`cc-mini-btn danger ${armedAction === `team:${team.name}` ? "is-armed" : ""}`.trim()}
@@ -1060,28 +1091,106 @@ export function TasksDrawer({
 											>
 												<Trash2 size={12} /> {armedAction === `team:${team.name}` ? "确认解散" : "解散团队"}
 											</button>
-										</div>
-									)}
-								</div>
-								{team.members.map((member) => (
-									<div key={member.name} className="cc-tool-ctrl-row">
-										<div className="cc-tool-ctrl-info">
-											<div className="cc-tool-ctrl-name">
-												<strong>@{member.name}</strong>
-												{member.subagentType && <span className="cc-source-tag">{member.subagentType}</span>}
-												<span className={`cc-action-badge ${member.status === "active" ? "ask" : member.status === "idle" ? "allow" : "deny"}`} title={member.status}>
-													{formatStatusBadge(member.status)}
-												</span>
-											</div>
-											<p className="cc-tool-ctrl-desc">
-												{member.agentId ? `task=${member.agentId}` : "team leader"}
-											</p>
-										</div>
+										)}
 									</div>
-								))}
+								</div>
+
+								<SwarmHoneycombStage
+									graph={buildLiveSwarmGraph({
+										tier: "ultracode",
+										team,
+										tasks,
+										externalTasks,
+										workflows,
+										todos,
+										progressMap,
+										now: clockNow,
+									})}
+									timeSec={(clockNow % 60_000) / 1000}
+									playing={hasActiveItems}
+									onOpenTask={(tid, isExt) => {
+										if (isExt) {
+											const ext = externalTasks.find((t) => t.id === tid);
+											if (ext) {
+												setTab("tasks");
+												void openExternalDetail(ext);
+											}
+										} else {
+											const matched = tasks.find((t) => t.id === tid);
+											if (matched) {
+												setTab("tasks");
+												void openDetail(matched);
+											}
+										}
+									}}
+								/>
+
+								{team.members.map((member) => {
+									const memberTask = member.agentId ? tasks.find((t) => t.id === member.agentId) : undefined;
+									const ownedCount = todos.filter((td) => td.owner?.replace(/^@/, "") === member.name).length;
+									return (
+										<div key={member.name} className="cc-tool-ctrl-row">
+											<div className="cc-tool-ctrl-info">
+												<div className="cc-tool-ctrl-name">
+													<strong>@{member.name}</strong>
+													{member.subagentType && <span className="cc-source-tag">{member.subagentType}</span>}
+													{ownedCount > 0 && <span className="cc-source-tag">领用 {ownedCount} 项任务</span>}
+													<span className={`cc-action-badge ${member.status === "active" ? "ask" : member.status === "idle" ? "allow" : "deny"}`} title={member.status}>
+														{formatStatusBadge(member.status)}
+													</span>
+												</div>
+												<p className="cc-tool-ctrl-desc">
+													{member.agentId ? `task=${member.agentId}` : "team leader · 主控协调节点"}
+												</p>
+											</div>
+											{memberTask && (
+												<div className="cc-tool-ctrl-actions">
+													<button
+														type="button"
+														className="cc-mini-btn"
+														onClick={() => {
+															setTab("tasks");
+															void openDetail(memberTask);
+														}}
+													>
+														<Eye size={12} /> 详情
+													</button>
+												</div>
+											)}
+										</div>
+									);
+								})}
+
+								<SwarmTeamMessageFeed messages={team.messages} />
 							</div>
 						) : (
-							<p className="subtle-note">当前会话尚未创建 Team（模型可使用 TeamCreate 建立团队并分配 Todo* 清单）。</p>
+							<div className="pi-task-empty">
+								<strong>当前会话尚未创建蜂群战队 (Team)</strong>
+								<span>模型可调用 TeamCreate 建立协同战队，分配共享 Todo* 依赖清单并通过 SendMessage 实时交换点对点与广播消息。</span>
+								<div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "center" }}>
+									<button
+										type="button"
+										className="secondary-button"
+										onClick={() =>
+											onInsertExample("请调用 TeamCreate 创建协同团队，用 TodoCreate 拆解带依赖的共享任务清单，并启动侦察与实现子 Agent 协同完成当前需求。")
+										}
+									>
+										插入蜂群战队示例
+									</button>
+									{onOpenSwarmDeck && (
+										<button
+											type="button"
+											className="primary-button"
+											onClick={() => {
+												close();
+												onOpenSwarmDeck();
+											}}
+										>
+											打开蜂群动态拓扑舱
+										</button>
+									)}
+								</div>
+							</div>
 						)}
 					</div>
 				)}
