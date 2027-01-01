@@ -114,8 +114,11 @@ function cliProvider(models: SubscriptionModel[], nativeEffort: string | undefin
 					const messages = context.messages
 						.filter((m) => m.role !== "system")
 						.map((m) => {
-							const content =
-								typeof m.content === "string"
+							// Failed or stopped replies were never confirmed, so their text is not history.
+							const unconfirmed = m.role === "assistant" && (m.stopReason === "aborted" || m.stopReason === "error");
+							const content = unconfirmed
+								? []
+								: typeof m.content === "string"
 									? m.content
 									: m.content.flatMap<ControllerBlock>((block) => {
 											if (block.type === "image")
@@ -256,7 +259,9 @@ function cliProvider(models: SubscriptionModel[], nativeEffort: string | undefin
 						if (hooks?.actualModel) message.subscriptionActualModel = hooks.actualModel;
 						if (hooks?.contextWindow) message.subscriptionContextWindow = hooks.contextWindow;
 					}
-					if (preview) message.content = [];
+					// A stop keeps the validated text the user already saw, as direct providers do. The next
+					// request still projects this message as empty, so thread reuse and history are unchanged.
+					if (preview && !options?.signal?.aborted) message.content = [];
 					message.stopReason = options?.signal?.aborted ? "aborted" : "error";
 					message.errorMessage = error instanceof Error ? error.message : String(error);
 					stream.push({ type: "error", reason: message.stopReason, error: message });

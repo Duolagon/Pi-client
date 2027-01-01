@@ -559,6 +559,13 @@ export class WorkflowService {
 			step.completedAt = now;
 			step.error = message;
 		}
+		// A worker that is killed, or a body that throws past an enclosing phase, never sends phase_end.
+		for (const phase of record.phases ?? []) {
+			if (phase.status !== "running") continue;
+			phase.status = "failed";
+			phase.completedAt = now;
+			phase.error = message;
+		}
 	}
 
 	/** Upsert one step row and tell the renderer at once; the tree updates as steps start and settle. */

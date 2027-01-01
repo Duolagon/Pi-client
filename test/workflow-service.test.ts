@@ -588,3 +588,64 @@ test("the adversarial-review skill's area review rejects vague findings and keep
 		await rm(dir, { recursive: true, force: true });
 	}
 });
+
+test("stopping, failing or restarting a workflow settles the phases that were still running", { timeout: 10000 }, async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pi-wf-phase-"));
+	const started = Promise.withResolvers<void>();
+	const service = new WorkflowService({ dataDir: () => dir, callbacks: {
+		workerPath: () => workerEntryTs, permissionMode: () => "auto",
+		runAgentStep: async (req, signal) => {
+			if (req.prompt === "boom") throw new Error("step failed");
+			started.resolve();
+			await new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true }));
+			throw new Error("unreachable");
+		},
+		cancelWorkflowTasks: async () => {},
+	} });
+	try {
+		const stopped = await service.start({ conversationId: "c", rootConversationId: "c", project: dir, input: {
+			script: 'return phase("Read", () => phase("Inner", () => agent({ prompt: "wait", description: "wait" })));',
+		} });
+		await started.promise;
+		assert.deepEqual(service.get(stopped.id)?.phases.map(p => p.status), ["running", "running"]);
+		const cancelled = await service.stop(stopped.id);
+		assert.equal(cancelled.status, "cancelled");
+		assert.deepEqual(cancelled.phases.map(p => [p.name, p.status, p.error]), [["Read", "failed", "工作流已停止。"], ["Inner", "failed", "工作流已停止。"]]);
+		assert.ok(cancelled.phases.every(p => typeof p.completedAt === "number"));
+		const persisted = JSON.parse(await readFile(join(dir, "workflows", `${stopped.id}.json`), "utf8")).workflow;
+		assert.ok(persisted.phases.every((p: { status: string }) => p.status === "failed"));
+
+		// A body that swallows a failure still leaves no phase running once the run settles.
+		const failed = await service.start({ conversationId: "c", rootConversationId: "c", project: dir, input: {
+			script: 'await phase("Done", () => 1); return phase("Broken", () => agent({ prompt: "boom" }));',
+		} });
+		const failedResult = await service.wait(failed.id);
+		assert.equal(failedResult.status, "failed");
+		assert.deepEqual(failedResult.phases.map(p => [p.name, p.status]), [["Done", "completed"], ["Broken", "failed"]]);
+	} finally {
+		await service.close();
+	}
+	try {
+		const workflowsDir = join(dir, "workflows");
+		await writeFile(join(workflowsDir, "wf_phase_stale.json"), JSON.stringify({
+			version: 1,
+			workflow: {
+				id: "wf_phase_stale", conversationId: "c", rootConversationId: "c", project: dir,
+				status: "running", steps: {}, createdAt: 1, input: { script: "return 1;" },
+				phases: [{ name: "Read", status: "running", startedAt: 1 }, { name: "Old", status: "completed", startedAt: 1, completedAt: 2 }],
+			},
+		}));
+		const restarted = new WorkflowService({ dataDir: () => dir, callbacks: {
+			workerPath: () => workerEntryTs, permissionMode: () => "auto",
+			runAgentStep: async () => { throw new Error("unreachable"); },
+		} });
+		try {
+			await restarted.initialize();
+			assert.deepEqual(restarted.get("wf_phase_stale")?.phases.map(p => [p.name, p.status]), [["Read", "failed"], ["Old", "completed"]]);
+		} finally {
+			await restarted.close();
+		}
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});

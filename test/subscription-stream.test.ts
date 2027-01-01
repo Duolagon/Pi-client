@@ -87,8 +87,44 @@ test("no tool call is published during a preview, even if a later cancellation r
 	assert.deepEqual(events.map(e => e.type), ["start", "text_start", "text_delta", "error"]);
 	const end = events.at(-1);
 	assert.ok(end?.type === "error");
-	assert.deepEqual(end.error.content, []);
+	// The stop keeps the text already shown, and never a tool call.
+	assert.deepEqual(end.error.content, [{ type: "text", text: "preview" }]);
 	assert.ok("subscriptionUsageUnconfirmed" in end.error && end.error.subscriptionUsageUnconfirmed === true);
+});
+
+test("a stopped reply keeps its shown text but the next request never sends it as history", async () => {
+	const abort = new AbortController();
+	const stopped = start(async (_path, _body, _signal, _trace, hooks) => {
+		hooks?.text("已显示的前半");
+		abort.abort();
+		throw abort.signal.reason;
+	}, abort.signal);
+	let end: AssistantMessageEvent | undefined;
+	for await (const e of stopped) end = e;
+	assert.ok(end?.type === "error");
+	assert.equal(end.error.stopReason, "aborted");
+	assert.deepEqual(end.error.content, [{ type: "text", text: "已显示的前半" }]);
+
+	// A failure that is not a stop still discards its unconfirmed preview.
+	const failed = start(async (_path, _body, _signal, _trace, hooks) => {
+		hooks?.text("未确认");
+		throw new Error("protocol failure");
+	});
+	let failedEnd: AssistantMessageEvent | undefined;
+	for await (const e of failed) failedEnd = e;
+	assert.ok(failedEnd?.type === "error");
+	assert.equal(failedEnd.error.stopReason, "error");
+	assert.deepEqual(failedEnd.error.content, []);
+
+	const provider = subscriptionProvider([{ id: "test-model", efforts: ["high"] }], async (_path, body) => {
+		sent = JSON.stringify(body);
+		return { reply: { text: "继续", calls: [] } };
+	});
+	let sent: string | undefined;
+	const next = { messages: [...ctx.messages, end.error, { role: "user", content: "继续", timestamp: 4 }] } as unknown as TranscriptContext;
+	for await (const _ of provider.streamSimple!(provider.models![0] as never, next, {})) { /* drain */ }
+	assert.ok(sent?.includes("继续"), "the follow-up reaches the subscription");
+	assert.ok(!sent.includes("已显示的前半"), "stopped text is never replayed as confirmed history");
 });
 
 test("validated partial text streams before final text and reconciles repeated or divergent prefixes", async () => {
