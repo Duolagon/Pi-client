@@ -177,6 +177,7 @@ import { parseMultiAgentSettings, sanitizeMultiAgentSettings } from "./multi-age
 import { MAX_SUMMARY_FILES, summarizeCheckpoint } from "./external-changes.ts";
 import { DEFAULT_OUTPUT_STYLE, discoverOutputStyles, findOutputStyle, outputStylePromptSection, validOutputStyleName } from "./output-styles.ts";
 import { EDITOR_CHOICES, type EditorChoice } from "./editor-open.ts";
+import { SKIN_CHOICES, type SkinChoice } from "./shared.ts";
 import { UsageStatsCollector, localDay } from "./usage-stats.ts";
 import { BACKGROUND_USAGE_PREFIX, hasDirectToolUsage } from "./model-usage.ts";
 import { parseRequestShape, REQUEST_SHAPE_KEY, type RequestShape } from "./request-shape.ts";
@@ -5564,6 +5565,7 @@ export class DesktopService {
 		fallbackModel?: { provider: string; id: string } | null;
 		outputStyle?: string | null;
 		editor?: EditorChoice;
+		skin?: SkinChoice;
 		statusBalance?: boolean;
 		webSearchEnabled?: boolean;
 		webSearchApiKey?: string;
@@ -5769,6 +5771,11 @@ export class DesktopService {
 			if (settings.editor !== undefined) {
 				if (!EDITOR_CHOICES.includes(settings.editor)) throw new Error("编辑器设置无效。");
 				next.settings.editor = settings.editor;
+			}
+			if (settings.skin !== undefined) {
+				if (!SKIN_CHOICES.includes(settings.skin)) throw new Error("界面皮肤设置无效。");
+				if (settings.skin === "default") delete next.settings.skin;
+				else next.settings.skin = settings.skin;
 			}
 			if (settings.statusBalance !== undefined) {
 				if (typeof settings.statusBalance !== "boolean") throw new Error("状态栏余额开关设置无效。");
@@ -10951,6 +10958,7 @@ function validateStore(input: unknown, promptDir?: string): { state: StoredState
 				return name && name.toLowerCase() !== DEFAULT_OUTPUT_STYLE ? name : undefined;
 			})(),
 			editor: EDITOR_CHOICES.includes(value.settings.editor as EditorChoice) ? value.settings.editor : undefined,
+			skin: SKIN_CHOICES.includes(value.settings.skin as SkinChoice) && value.settings.skin !== "default" ? value.settings.skin : undefined,
 			statusBalance: value.settings.statusBalance === false ? false : undefined,
 			webSearchEnabled: value.settings.webSearchEnabled === false ? false : undefined,
 			proxy: storedText(value.settings.proxy, 2048),

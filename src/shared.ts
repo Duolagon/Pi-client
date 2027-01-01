@@ -371,6 +371,8 @@ export interface Settings {
 	outputStyle?: string;
 	/** Editor used by "在编辑器中打开"; absent means "vscode". */
 	editor?: EditorChoice;
+	/** Visual skin layered over the theme; absent means the default skin. */
+	skin?: SkinChoice;
 	/** Show the provider account balance in the composer status line; absent means true. */
 	statusBalance?: boolean;
 	/** Enable WebSearch (DeepSeek Search API for any model; built-in free search on DeepSeek models); absent means true. */
@@ -388,6 +390,8 @@ export interface Settings {
 	webSearchApiKeyConfigured?: boolean;
 }
 export type EditorChoice = "vscode" | "cursor" | "system";
+export const SKIN_CHOICES = ["default", "apple"] as const;
+export type SkinChoice = (typeof SKIN_CHOICES)[number];
 export interface OutputStyleInfo {
 	name: string;
 	description: string;
@@ -1049,6 +1053,8 @@ export interface DesktopAPI {
 		/** null or "default" clears the style. */
 		outputStyle?: string | null;
 		editor?: EditorChoice;
+		/** Absent leaves the stored skin unchanged; "default" clears it. */
+		skin?: SkinChoice;
 		statusBalance?: boolean;
 		webSearchEnabled?: boolean;
 		/** Empty string clears the dedicated DeepSeek Search API key; undefined leaves it unchanged. */

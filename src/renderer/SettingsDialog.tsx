@@ -16,6 +16,7 @@ import type {
 	ProviderBalanceResult,
 	DesktopAPI,
 	EditorChoice,
+	SkinChoice,
 	OutputStyleInfo,
 	PermissionMode,
 	Provider,
@@ -280,6 +281,8 @@ export function SettingsDialog({
 	const initialOutputStyle = settings.outputStyle ?? "default";
 	const [outputStyle, setOutputStyle] = useState(initialOutputStyle);
 	const [outputStyles, setOutputStyles] = useState<OutputStyleInfo[]>([]);
+	const initialSkin: SkinChoice = settings.skin ?? "default";
+	const [skin, setSkin] = useState<SkinChoice>(initialSkin);
 	const initialEditor: EditorChoice = settings.editor ?? "vscode";
 	const [editor, setEditor] = useState<EditorChoice>(initialEditor);
 	const [minBalanceText, setMinBalanceText] = useState(settings.minBalance ? String(settings.minBalance) : "");
@@ -341,6 +344,7 @@ export function SettingsDialog({
 			Boolean(webSearchApiKey.trim()) ||
 			clearWebSearchKey ||
 			outputStyle !== initialOutputStyle ||
+			skin !== initialSkin ||
 			editor !== initialEditor,
 		agents: subagentBackground !== (settings.subagentDefaultBackground !== false) ||
 			foregroundMinutes.trim() !== initialForegroundMinutes ||
@@ -637,6 +641,7 @@ export function SettingsDialog({
 				...(disableAllHooks !== (settings.disableAllHooks === true) ? { disableAllHooks } : {}),
 				...(outputStyle !== initialOutputStyle ? { outputStyle: outputStyle === "default" ? null : outputStyle } : {}),
 				...(editor !== initialEditor ? { editor } : {}),
+				...(skin !== initialSkin ? { skin } : {}),
 				...(statusBalance !== (settings.statusBalance !== false) ? { statusBalance } : {}),
 				...(webSearchEnabled !== (settings.webSearchEnabled !== false) ? { webSearchEnabled } : {}),
 				...(clearWebSearchKey ? { webSearchApiKey: "" } : webSearchApiKey.trim() ? { webSearchApiKey: webSearchApiKey.trim() } : {}),
@@ -1378,6 +1383,21 @@ export function SettingsDialog({
 											{ value: "system", label: "跟随系统" },
 										]}
 										onChange={(val) => setTheme(val as Settings["theme"])}
+									/>
+								</div>
+								<div className="field-label">
+									界面皮肤
+									<SelectPopover
+										ariaLabel="界面皮肤"
+										field
+										direction="down"
+										value={skin}
+										disabled={pending}
+										options={[
+											{ value: "default", label: "标准（Pi 自有风格）" },
+											{ value: "apple", label: "Apple（macOS 系统风格）" },
+										]}
+										onChange={(val) => setSkin(val as SkinChoice)}
 									/>
 								</div>
 								<div className="field-label">

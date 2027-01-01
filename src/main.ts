@@ -25,6 +25,7 @@ import type { RpcExtensionUIResponse } from "@earendil-works/pi-coding-agent";
 import { DesktopLog, describeError } from "./desktop-log.ts";
 import { MAX_USAGE_DAYS } from "./usage-stats.ts";
 import { EDITOR_CHOICES, editorChoice, editorUrl, launchesCode, parseOpenInEditorInput, resolveEditorTarget, type EditorChoice } from "./editor-open.ts";
+import { SKIN_CHOICES, type SkinChoice } from "./shared.ts";
 import { validOutputStyleName } from "./output-styles.ts";
 import { parseGrailModelUpdate, validGrailMaxCost, validGrailTimeout } from "./grail-judge.ts";
 import { createPiTracing, takeLangfuseEnvironment } from "./langfuse-tracing.ts";
@@ -687,6 +688,8 @@ function installHandlers() {
 			throw new Error("输出风格格式错误。");
 		if (settings.editor !== undefined && !EDITOR_CHOICES.includes(settings.editor as EditorChoice))
 			throw new Error("编辑器设置格式错误。");
+		if (settings.skin !== undefined && !SKIN_CHOICES.includes(settings.skin as SkinChoice))
+			throw new Error("界面皮肤设置格式错误。");
 		if (settings.statusBalance !== undefined && typeof settings.statusBalance !== "boolean")
 			throw new Error("状态栏余额开关格式错误。");
 		if (settings.webSearchEnabled !== undefined && typeof settings.webSearchEnabled !== "boolean")

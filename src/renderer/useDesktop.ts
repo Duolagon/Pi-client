@@ -501,11 +501,12 @@ export function useDesktop(api: DesktopAPI) {
 		const applyTheme = () => {
 			document.documentElement.dataset.theme =
 				snapshot.settings.theme === "system" ? (media.matches ? "dark" : "light") : snapshot.settings.theme;
+			document.documentElement.dataset.skin = snapshot.settings.skin ?? "default";
 		};
 		applyTheme();
 		media.addEventListener("change", applyTheme);
 		return () => media.removeEventListener("change", applyTheme);
-	}, [snapshot?.settings.theme]);
+	}, [snapshot?.settings.theme, snapshot?.settings.skin]);
 	const switchTo = async (operation: () => Promise<Snapshot | null>, afterApply?: (next: Snapshot) => void) => {
 		if (selecting.current) return;
 		selecting.current = true;

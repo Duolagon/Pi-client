@@ -144,6 +144,7 @@ import "./three-body-motion.css";
 import "./swarm-mode.css";
 import "./commercial-polish.css";
 import "./surface-e.css";
+import "./skin-apple.css";
 import { SwarmCommandDeckDialog } from "./SwarmCommandDeck.tsx";
 import { ThreeBodyAtlasDialog } from "./ThreeBodyAtlasDialog.tsx";
 import { HibernationThawMotif, StoneCarvingMotif } from "./three-body-motifs.tsx";
