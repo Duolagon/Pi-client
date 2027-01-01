@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, type CSSProperties, type ReactNode } from "react";
 import { highlightCode, inferLangFromPath } from "./highlight.tsx";
 
 import { computeLineDiff, computeWordDiff, parseUnifiedDiff, type DiffLine, type WordDiffSpan } from "./diff-lines.ts";
@@ -201,7 +201,8 @@ export function CodeLines({
 }) {
 	const lines = useMemo(() => content.replace(/\r?\n$/, "").split("\n"), [content]);
 	return (
-		<div className={`cc-code-lines ${onLineClick ? "is-interactive" : ""}`.trim()}>
+		<div className={`cc-code-lines ${onLineClick ? "is-interactive" : ""}`.trim()}
+			style={{ "--line-digits": String(startLine + lines.length - 1).length } as CSSProperties}>
 			{lines.map((line, idx) => {
 				const lineNum = startLine + idx;
 				return (

@@ -26,11 +26,14 @@ export function RetryBanner({ wait, onCancel }: { wait: RetryWait; onCancel: () 
 	return (
 		<div className="cl-banner cc-retry-banner">
 			{fraction !== undefined && (
-				<svg className="cc-retry-orbit" width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
-					<circle cx="10" cy="10" r="8" fill="none" stroke="currentColor" opacity=".22" />
-					<circle cx="10" cy="10" r="8" fill="none" stroke="currentColor" strokeWidth="1.7"
-						transform="rotate(-90 10 10)" pathLength="1" strokeDasharray={`${fraction} 1`} />
-					<circle cx="10" cy="10" r="1.7" fill="currentColor" />
+				<svg className="cc-retry-orbit" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" fill="none">
+					<circle cx="12" cy="12" r="9.5" stroke="currentColor" opacity=".2" />
+					<path d="M12 5v2m0 10v2M5 12h2m10 0h2" stroke="currentColor" opacity=".6" />
+					<circle cx="12" cy="12" r="9.5" stroke="currentColor" strokeWidth="1.6"
+						transform="rotate(-90 12 12)" pathLength="1" strokeDasharray={`${fraction} 1`} />
+					<circle className="cc-retry-tip" cx="12" cy="2.5" r="2.2" fill="currentColor"
+						transform={`rotate(${360 * fraction} 12 12)`} />
+					<path key={seconds} className="cc-retry-star" fill="currentColor" d="M12 8l1.1 2.9L16 12l-2.9 1.1L12 16l-1.1-2.9L8 12l2.9-1.1Z" />
 				</svg>
 			)}
 			<span title={wait.reason}>

@@ -460,7 +460,13 @@ async function verifyClient() {
 			if (workspaceScreenshots) await page.screenshot({ path: join(workspaceScreenshots, "subscription-stream-gap.png"), scale: "css" });
 			assert.equal(await page.locator(".cl-working three-body-loader").evaluate(el => el.frame == null && el.hasAttribute("paused")), true, "silent reply must pause the three-body indicator");
 			await page.locator('[data-motion="silent"]').waitFor();
+			const lock = page.locator(".cc-star-lock");
+			await lock.waitFor();
+			assert.equal(await lock.evaluate(el => el.getBoundingClientRect().width), 24);
+			await lock.evaluate(el => Promise.allSettled(el.getAnimations().map(a => a.finished)));
+			assert.equal(await lock.evaluate(el => el.getAnimations().length), 0, "silent marker must settle");
 			await page.evaluate(() => window.restoreStreamClock());
+			await lock.waitFor({ state: "detached", timeout: 4000 });
 			await livePhase.filter({hasText:"正在接收正文"}).waitFor({ timeout: 4000 });
 			await page.locator('[data-motion="stream"]').waitFor();
 			assert.ok((await snapshot()).state.isStreaming);

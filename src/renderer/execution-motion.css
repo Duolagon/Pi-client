@@ -2,12 +2,13 @@
 .cc-dock-header-left[data-motion="silent"] .cl-working {
 	position: relative;
 }
-.cc-dock-header-left[data-motion="silent"] .cl-working::after {
-	content: "";
+.cc-star-lock {
 	position: absolute;
-	inset: 1px;
-	border: 1px dotted color-mix(in srgb, var(--cl-clay) 55%, transparent);
-	border-radius: 50%;
+	inset: 0;
+	width: 24px;
+	height: 24px;
+	color: var(--cl-clay);
+	opacity: .75;
 	pointer-events: none;
 }
 .cc-dock-header-left[data-motion="silent"] .cc-dock-state-label {
@@ -25,7 +26,27 @@
 	pointer-events: none;
 }
 
-/* Reveal along the existing rail. No change to line metrics or hit targets. */
+/* Each beat follows a real change of the displayed second. */
+@media (prefers-reduced-motion: no-preference) {
+	.cc-retry-star {
+		transform-origin: center;
+		animation: pi-beat 280ms ease-out;
+	}
+	.cc-star-lock {
+		animation: pi-lock 300ms ease-out;
+	}
+}
+@keyframes pi-beat {
+	from { transform: scale(.58); opacity: .45; }
+	48% { transform: scale(1.16); }
+	to { transform: scale(1); opacity: 1; }
+}
+@keyframes pi-lock {
+	from { transform: scale(.72) rotate(-30deg); opacity: 0; }
+	to { transform: scale(1) rotate(0); opacity: .75; }
+}
+
+/* The grid unfolds in the margin. Layout finishes before the light fades. */
 .cc-smooth-collapse.cc-tool-fold {
 	position: relative;
 	transition: none;
@@ -39,44 +60,74 @@
 		content: "";
 		position: absolute;
 		pointer-events: none;
-		left: 6px;
-		width: 2px;
-		height: 50%;
-		top: 0;
 		z-index: 1;
-		transform-origin: bottom;
-		background: linear-gradient(var(--cl-clay), transparent);
+		left: 1px;
+		width: 9px;
+		inset-block: 0;
+		color: var(--cl-clay);
 		opacity: 0;
-		animation: pi-unfold 140ms ease-out;
+		animation: pi-unfold 340ms cubic-bezier(.2,.7,.3,1);
+	}
+	/* Only the innermost disclosure may light up during rapid keyboard navigation. */
+	.cc-tool-fold:has(.cc-tool-fold.is-expanded)::before,
+	.cc-tool-fold:has(.cc-tool-fold.is-expanded)::after {
+		visibility: hidden;
+	}
+	.cc-tool-fold[data-reveal].is-expanded::before {
+		background:
+			linear-gradient(currentColor, currentColor) center / 1px 100% no-repeat,
+			repeating-linear-gradient(45deg, currentColor 0 1px, transparent 1px 7px),
+			repeating-linear-gradient(-45deg, currentColor 0 1px, transparent 1px 7px);
+		mask-image: linear-gradient(transparent, black 25% 75%, transparent);
 	}
 	.cc-tool-fold[data-reveal].is-expanded::after {
-		top: 50%;
-		transform-origin: top;
-		background: linear-gradient(transparent, var(--cl-clay));
+		background:
+			radial-gradient(circle, currentColor 0 1.5px, transparent 2px) center / 100% 6px no-repeat,
+			linear-gradient(transparent, currentColor, transparent) center / 1px 100% no-repeat;
+		animation-name: pi-spine;
 	}
 }
 @keyframes pi-unfold {
-	from { opacity: .85; transform: scaleY(.04); }
+	from { opacity: 0; transform: scale(.05, .12); }
+	48% { opacity: .56; transform: scale(.95, .86); }
+	to { opacity: 0; transform: scale(1); }
+}
+@keyframes pi-spine {
+	from { opacity: 1; transform: scaleY(.08); }
+	45% { opacity: 1; transform: scaleY(1); }
 	to { opacity: 0; transform: scaleY(1); }
 }
 
-/* Code destination, animated once from the navigation effect. */
-.workspace-review .cc-code-line.active .cc-code-num {
+/* Reserve the same space for every row, including long line numbers. */
+.workspace-review .live-file-content .cc-code-num {
+	width: max(44px, calc(28px + var(--line-digits, 1) * 1ch));
+}
+.workspace-review .live-file-content .cc-code-line.active .cc-code-num {
 	position: relative;
 	color: var(--cl-clay);
 }
+.workspace-review .cc-code-line.active .cc-code-num::before,
 .workspace-review .cc-code-line.active .cc-code-num::after {
 	content: "";
 	position: absolute;
-	right: 2px;
-	top: calc(50% - 3px);
-	width: 5px;
-	height: 6px;
-	border-radius: 80% 15% 80% 80%;
-	background: var(--cl-clay);
-	box-shadow: 0 0 5px color-mix(in srgb, var(--cl-clay) 48%, transparent);
+	left: 2px;
+	top: calc(50% - 7px);
+	width: 14px;
+	height: 14px;
+	border-radius: 50%;
+	border: 1px solid currentColor;
 	pointer-events: none;
 	opacity: 0;
+}
+.workspace-review .cc-code-line.active .cc-code-num::after {
+	left: 5px;
+	top: calc(50% - 4px);
+	width: 8px;
+	height: 8px;
+	border: none;
+	border-radius: 1px 80% 80%;
+	background: radial-gradient(circle at 40% 60%, white 0 8%, currentColor 46%, color-mix(in srgb, currentColor 70%, black));
+	box-shadow: 0 0 5px color-mix(in srgb, currentColor 46%, transparent);
 }
 
 /* Preview leaves the active branch and all mutation controls untouched. */
@@ -95,11 +146,49 @@
 	outline: 2px solid var(--cl-clay);
 	outline-offset: 2px;
 }
+/* Separate preview nodes from the active leaf and from the keyboard focus outline. */
+.cc-session-tree-list .cc-tree-node {
+	padding-left: 20px;
+}
 .cc-tree-node[data-path="preview"] {
-	box-shadow: inset 2px 0 var(--cl-clay);
+	border-color: color-mix(in srgb, var(--cl-clay) 48%, var(--cl-line));
+	box-shadow: none;
+}
+/* Join adjacent ancestors only. Do not run a trunk across unrelated siblings. */
+.cc-tree-node[data-path="preview"] + .cc-tree-node[data-path="preview"] {
+	background-image: linear-gradient(var(--cl-clay), var(--cl-clay));
+	background-size: 1px 50%;
+	background-position: 9px top;
+	background-repeat: no-repeat;
+}
+.cc-tree-node[data-path="preview"]:has(+ .cc-tree-node[data-path="preview"])::before {
+	content: "";
+	position: absolute;
+	left: 9px;
+	top: 50%;
+	bottom: -7px;
+	width: 1px;
+	background: var(--cl-clay);
+	pointer-events: none;
 }
 .cc-tree-node[data-path="preview"] .cc-tree-rail {
 	--rail-color: var(--cl-clay);
+}
+.cc-tree-node[data-path="preview"]::after {
+	content: "";
+	position: absolute;
+	left: 6px;
+	top: calc(50% - 3.5px);
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	border: 1px solid var(--cl-clay);
+	background: var(--cl-surface);
+	pointer-events: none;
+}
+.cc-tree-node[data-path="preview"]:has(> [aria-pressed="true"])::after {
+	background: var(--cl-clay);
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--cl-clay) 18%, transparent);
 }
 .cc-tree-node-main[aria-pressed="true"] .cc-tree-node-text {
 	color: var(--cl-clay);
@@ -108,30 +197,32 @@
 }
 @media (prefers-reduced-motion: no-preference) {
 	.cc-session-tree-list .cc-tree-node {
-		transition: box-shadow 160ms ease-out, border-color 160ms ease-out, background 120ms ease-out;
+		transition: box-shadow 160ms ease-out, border-color 160ms ease-out, background-color 120ms ease-out;
 	}
-	.cc-tree-node[data-path="current"].active::before,
 	.cc-tree-node[data-path="preview"]:has(> [aria-pressed="true"])::before {
 		content: "";
 		position: absolute;
-		left: 0;
-		top: 5px;
-		bottom: 5px;
-		width: 3px;
-		border-radius: 3px;
+		left: 1px;
+		top: calc(50% - 8.5px);
+		width: 17px;
+		height: 17px;
+		border-radius: 50%;
+		border: 1px solid var(--cl-clay);
 		pointer-events: none;
-		transform-origin: bottom;
-		background: var(--cl-clay);
 		opacity: 0;
-		animation: pi-path 160ms ease-out;
+		background: radial-gradient(circle, var(--cl-surface) 0 12%, var(--cl-clay) 16% 28%, transparent 68%);
+		animation: pi-path 360ms cubic-bezier(.35, 0, .2, 1);
 	}
 }
 @keyframes pi-path {
-	from { opacity: 1; transform: scaleY(.18); }
-	to { opacity: 0; transform: scaleY(1); }
+	from { opacity: 0; transform: translateY(-17px) scale(.32, .65); }
+	18% { opacity: 1; transform: translateY(-13px) scale(.36, .78); }
+	48% { opacity: 1; transform: translateY(0) scale(.64); }
+	to { opacity: 0; transform: translateY(0) scale(1); }
 }
 @media (prefers-reduced-motion: reduce) {
 	.cc-retry-orbit { display: none; }
+	.workspace-review .cc-code-num::before,
 	.workspace-review .cc-code-num::after { content: none !important; }
-	.cc-tree-node { transition: none; }
+	.cc-session-tree-list .cc-tree-node { transition: none; }
 }

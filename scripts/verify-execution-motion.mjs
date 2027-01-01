@@ -6,6 +6,25 @@ export async function verifyExecutionMotion({ page, project, application, snapsh
 	const shot = async name => {
 		if (screenshots) await page.screenshot({ path: join(screenshots, "motion-" + name + ".png"), scale: "css" });
 	};
+	// Seek the packaged renderer’s own keyframes. Save evidence before the effect disappears.
+	const frames = async (locator, name, count) => {
+		if (!screenshots) return;
+		const layers = await locator.evaluateHandle(el => {
+			const layers = el.getAnimations({ subtree: true }).filter(a => a.effect.pseudoElement);
+			for (const a of layers) a.pause();
+			return layers;
+		});
+		try {
+			assert.equal(await layers.evaluate(a => a.length), count, name);
+			for (const time of [70, 165, 280]) {
+				await layers.evaluate((a, ms) => { for (const layer of a) layer.currentTime = ms; }, time);
+				await shot(name + "-" + time);
+			}
+		} finally {
+			await layers.evaluate(a => { for (const layer of a) layer.play(); });
+			await layers.dispose();
+		}
+	};
 	const win = await application.browserWindow(page);
 	const resize = async w => {
 		await win.evaluate((window, width) => window.setSize(width, 780), w);
@@ -61,12 +80,24 @@ export async function verifyExecutionMotion({ page, project, application, snapsh
 	const fraction = () => ring.evaluate(el => parseFloat(el.getAttribute("stroke-dasharray")));
 	const before = await fraction();
 	assert.ok(before > 0 && before <= 1);
+	const endpoint = retry.locator(".cc-retry-tip");
+	const checkTip = async () => assert.ok(await endpoint.evaluate(el => {
+		const arc = el.ownerSVGElement.querySelector("circle[stroke-dasharray]");
+		const angle = el.transform.baseVal.getItem(0).angle;
+		return Math.abs(angle - 360 * parseFloat(arc.getAttribute("stroke-dasharray"))) < .001;
+	}));
+	await checkTip();
 	await resize(780);
+	if (screenshots) {
+		await page.waitForFunction(() => parseFloat(document.querySelector(".cc-retry-orbit circle[stroke-dasharray]").getAttribute("stroke-dasharray")) < .94);
+		await checkTip();
+	}
 	await shot("retry");
 	await page.reload();
 	await ready();
 	await ring.waitFor();
 	assert.ok(await fraction() <= before);
+	await checkTip();
 	assert.equal(await page.locator(".cl-working three-body-loader:not([paused])").count(), 0);
 	await page.emulateMedia({ reducedMotion: "reduce" });
 	await ring.waitFor({ state: "hidden" });
@@ -96,7 +127,13 @@ export async function verifyExecutionMotion({ page, project, application, snapsh
 	await params.press("Space");
 	const reveal = page.locator(".cc-tool-args-details .cc-tool-fold[data-reveal].is-expanded");
 	await reveal.waitFor();
-	assert.equal(await reveal.evaluate(el => getComputedStyle(el, "::before").animationDuration), "0.14s");
+	assert.equal(await reveal.evaluate(el => getComputedStyle(el, "::before").animationDuration), "0.34s");
+	assert.match(await reveal.evaluate(el => getComputedStyle(el).transitionDuration), /^0\.14s/);
+	assert.equal(await reveal.evaluate(el => {
+		const parent = el.parentElement.closest(".cc-tool-fold");
+		return parent && getComputedStyle(parent, "::before").visibility;
+	}), "hidden", "nested folds must suppress their parents' glints");
+	await frames(reveal, "fold", 2);
 	await focus(params);
 	await params.evaluate(async el => {
 		await Promise.allSettled(el.closest("details").getAnimations({ subtree: true }).map(animation => animation.finished));
@@ -129,10 +166,19 @@ export async function verifyExecutionMotion({ page, project, application, snapsh
 	await link.click();
 	await page.getByRole("link", { name: "定位第 3 行" }).click();
 	await page.locator(".live-file-content #workspace-line-3.active").waitFor();
+	const target = page.locator(".live-file-content #workspace-line-3.active .cc-code-num");
+	await frames(target, "impact", 2);
+	assert.equal(await target.evaluate(el => {
+		const area = el.getBoundingClientRect();
+		const range = document.createRange();
+		range.selectNodeContents(el);
+		const text = range.getBoundingClientRect();
+		return text.left - area.left >= 16 && text.right <= area.right;
+	}), true, "gutter marker must not cover the destination number");
 	await shot("line");
 	await page.getByRole("link", { name: "缺失行" }).click();
 	await page.locator(".live-file-content .cc-code-line.active").waitFor({ state: "detached" });
-	assert.deepEqual(await page.evaluate(() => window.landings), [["2",220],["2",220],["3",220]]);
+	assert.deepEqual(await page.evaluate(() => window.landings), [["2",380],["2",380],["3",380]]);
 	await page.emulateMedia({ reducedMotion: "reduce" });
 	await link.click();
 	await page.locator(".live-file-content #workspace-line-2.active").waitFor();
@@ -160,10 +206,12 @@ export async function verifyExecutionMotion({ page, project, application, snapsh
 		const style = getComputedStyle(el.parentElement, "::before");
 		return [style.animationName, style.animationDuration];
 	});
-	assert.deepEqual(await pathAnimation(), ["pi-path", "0.16s"]);
+	assert.deepEqual(await pathAnimation(), ["pi-path", "0.36s"]);
+	await frames(page.locator('.cc-tree-node:has(> [aria-pressed="true"])'), "lineage", 1);
 	await shot("path");
 	await page.emulateMedia({ reducedMotion: "reduce" });
 	assert.equal((await pathAnimation())[0], "none");
+	assert.equal(await nodes.nth(1).evaluate(el => getComputedStyle(el.parentElement, "::after").width), "7px");
 	await page.emulateMedia({ reducedMotion: "no-preference" });
 	await nodes.first().press("Space");
 	assert.equal(await page.locator('.cc-tree-node[data-path="preview"]').count(), 1);

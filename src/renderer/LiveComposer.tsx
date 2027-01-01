@@ -761,6 +761,12 @@ export function LiveComposer({
 				{dockStatus?.active && (
 					<span className="cl-working">
 						<ThreeBodyLoader key={snapshot.active.id} size={24} paused={presentation?.motion !== "orbit"} />
+						{presentation?.motion === "silent" && (
+							<svg aria-hidden="true" className="cc-star-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+								<circle cx="12" cy="12" r="11" strokeDasharray="12 5.28" strokeDashoffset="-2.64" />
+								<path d="M12 0v3m0 18v3M0 12h3m18 0h3" />
+							</svg>
+						)}
 					</span>
 				)}
 				{dockStatus && !dockStatus.active && <span className="cc-dock-orb" aria-hidden="true" />}

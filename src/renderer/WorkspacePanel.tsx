@@ -519,12 +519,19 @@ export function WorkspacePanel({
 			landed.current = destination;
 			const gutter = row?.querySelector<HTMLElement>(".cc-code-num");
 			if (!gutter || document.hidden || prefersReducedMotion()) return;
-			const pulse = gutter.animate([
-				{ opacity: 1, transform: "scale(1.35)" },
-				{ opacity: .92, offset: .45 },
-				{ opacity: 0, transform: "scale(.65)" },
-			], { pseudoElement: "::after", duration: 220, easing: "ease-out" });
-			return () => pulse.cancel();
+			// Keep the impact inside the gutter. Repeated links restart both layers together.
+			const drop = gutter.animate([
+				{ opacity: 0, transform: "translateY(-6px) scale(.55) rotate(45deg)" },
+				{ opacity: 1, transform: "translateY(0) scale(1.15) rotate(45deg)", offset: .32 },
+				{ opacity: 1, transform: "scale(1) rotate(45deg)", offset: .65 },
+				{ opacity: 0, transform: "scale(.5) rotate(45deg)" },
+			], { pseudoElement: "::after", duration: 380, easing: "ease-out" });
+			const ripple = gutter.animate([
+				{ opacity: 0, transform: "scale(.25)" },
+				{ opacity: .9, offset: .18 },
+				{ opacity: 0, transform: "scale(1)" },
+			], { pseudoElement: "::before", delay: 70, duration: 330, easing: "ease-out" });
+			return () => { drop.cancel(); ripple.cancel(); };
 		} else {
 			scroller.current.scrollTop = pane === "files" ? view.files.top : position.top;
 		}
