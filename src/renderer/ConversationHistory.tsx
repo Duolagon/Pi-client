@@ -1,3 +1,4 @@
+import { TriadMark } from "./LightMotion.tsx";
 import { useMemo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Folder, ChevronRight, CornerDownRight, ListChecks, LockKeyhole, Pin, Trash2, MoreHorizontal, Plus, Archive, LoaderCircle } from "lucide-react";
 import { Modal } from "../prototype/ui.tsx";
@@ -222,7 +223,7 @@ export function ConversationHistory({
 		const status = locked ? <span className="cl-conv-status">{locked}</span>
 			: childWaiting || (!active && activity[id] === "approval") ? <span className="cl-conv-status warn">待确认{childWaiting ? " " + childWaiting : ""}</span>
 			: indicator ? <span className="cl-conv-status history-indicator" title={indicator}>
-				{activity[id] === "running" && !active ? <LoaderCircle size={13} aria-hidden /> : <i />}
+				{activity[id] === "running" && !active ? <><TriadMark size={18} /><LoaderCircle size={13} aria-hidden /></> : <i />}
 				<span className="history-sr">{indicator}</span>
 			</span> : null;
 		const subtitle = child ? "子 Agent" : showProjects && (item.archived || item.pinned) ? projectLabel(item.project) : "";

@@ -38,6 +38,7 @@ import type { WerewolfReview } from "../werewolf-types.ts";
 import { WerewolfBadge, WerewolfBrief, WerewolfCalloutStrip, WerewolfReportDialog, type DisputeWerewolfClaim, type JumpToWerewolf, type ReplayWerewolfClaim } from "./WerewolfReport.tsx";
 import { replyAnchors, werewolfReviewForReply } from "./werewolf-view.ts";
 import { OmenGlyph } from "./GrailIcons.tsx";
+import { RunningStepDetail, TriadMark } from "./LightMotion.tsx";
 import { expectsToolUse } from "../execution-status.ts";
 import { isDesktopWorkspaceContext } from "../file-references.ts";
 import { toolOutputReference } from "../tool-output-types.ts";
@@ -1574,6 +1575,7 @@ function ToolGroup({
 			<button type="button" className="cc-tool-row cc-tool-group-head" onClick={() => setOpen(!open)}
 				aria-expanded={isOpen} aria-description={metrics || undefined}>
 				{(!waiting || failed || incomplete) && <span className={`cc-dot ${running ? "run" : failed ? "err" : incomplete || backgroundLabel ? "unknown" : "ok"}`} />}
+				{running && !waiting && !failed && <span className="cc-e-head-mark" aria-hidden="true"><TriadMark size={18} /></span>}
 				<span className="cc-tool-head">
 					<span className="cc-tool-verb cc-tool-group-summary" title={summary}>{summary}</span>
 				</span>
@@ -1594,18 +1596,20 @@ function ToolGroup({
 				<ChevronRight size={13} className="cl-tool-chevron" />
 			</button>
 			<SmoothCollapse tool open={isOpen}>{children}</SmoothCollapse>
-			{!isOpen && (live.length > 0 || (!waiting && editSpotlights.length > 0)) && (
+			{!isOpen && !waiting && editSpotlights.length > 0 && (
 				<div className="cc-tool-group-body">
-					{!waiting && editSpotlights.map(item => (
+					{editSpotlights.map(item => (
 						<EditSpotlightRow
 							key={item.id}
 							item={item}
 							forceExpand={forceExpand}
 						/>
 					))}
-					{live}
 				</div>
 			)}
+			{!isOpen && live.length > 0 && (running && !waiting
+				? <RunningStepDetail>{live}</RunningStepDetail>
+				: <div className="cc-tool-group-body">{live}</div>)}
 		</div>
 	);
 }

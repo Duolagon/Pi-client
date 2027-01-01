@@ -70,7 +70,7 @@ import type {
 	TodoRecord,
 	WorkflowRecord,
 } from "../shared.ts";
-import type { CodingTier, GrailState } from "../shared.ts";
+import type { Change, CodingTier, GrailState } from "../shared.ts";
 import { GrailBadge, GrailReportDialog, GrailReveal } from "./GrailReport.tsx";
 import { grailWording, latestVerdict, revealDecision } from "./grail-view.ts";
 import { applyGrailEvent } from "./grail-state.ts";
@@ -81,6 +81,7 @@ import { reviewRoutes } from "../model-routing.ts";
 import { TranscriptView } from "./TranscriptView.tsx";
 import { findTranscript, reviewRow, transcriptRows, type TranscriptTarget } from "./transcript-index.ts";
 import { TodoChecklist } from "./TodoChecklist.tsx";
+import { ContextRail } from "./ContextRail.tsx";
 import { completeSharedChecklist, confirmedTodoHistory, hideChecklist, pinnedChecklist, readHiddenChecklist, todoLabel, watchTodoBoard } from "./todo-list.ts";
 import { computeChecklistEta, computeTodoTiming } from "../task-eta.ts";
 import { LiveComposer, type BuiltinSlashAction } from "./LiveComposer.tsx";
@@ -142,6 +143,7 @@ import "./execution-motion.css";
 import "./three-body-motion.css";
 import "./swarm-mode.css";
 import "./commercial-polish.css";
+import "./surface-e.css";
 import { SwarmCommandDeckDialog } from "./SwarmCommandDeck.tsx";
 import { ThreeBodyAtlasDialog } from "./ThreeBodyAtlasDialog.tsx";
 import { HibernationThawMotif, StoneCarvingMotif } from "./three-body-motifs.tsx";
@@ -346,7 +348,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	/** Ctrl+X Ctrl+K arms "stop all background sub-agents"; a second chord within 3 s confirms. */
 	const stopChord = useRef<{ x?: number; armed?: number }>({});
 	const [externalTasksMap, setExternalTasksMap] = useState<Record<string, ExternalTask>>({});
-	const [gitSummary, setGitSummary] = useState<{ branch: string; count: number; isGit: boolean } | null>(null);
+	const [gitSummary, setGitSummary] = useState<{ branch: string; count: number; isGit: boolean; changes: Change[] } | null>(null);
 	const [rename, setRename] = useState<string | null>(null);
 	const [renameId, setRenameId] = useState<string | undefined>();
 	const [groupEdit, setGroupEdit] = useState<{ id: string; value: string } | null>(null);
@@ -926,7 +928,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		void api
 			.workspace()
 			.then((ws) => {
-				if (active) setGitSummary({ branch: ws.branch, count: ws.changes.length, isGit: ws.isGit });
+				if (active) setGitSummary({ branch: ws.branch, count: ws.changes.length, isGit: ws.isGit, changes: ws.changes });
 			})
 			.catch(() => {});
 		return () => {
@@ -2095,6 +2097,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const compactInspector = inspectorOpen && !fullReview &&
 		viewportWidth < preferredInspectorWidth + minConversationWidth + preferredSidebarWidth;
 	const sidebarVisible = sidebar && !compactInspector && !fullReview;
+	const contextRail = !inspectorOpen && !fullReview && viewportWidth >= 1240 && Boolean(snapshot.active);
 	const sidebarWidth = sidebarVisible ? preferredSidebarWidth : 0;
 	// Preserve the PTY when another inspector opens or the window narrows.
 	const sideTerminal = !inspectorOpen && viewportWidth - sidebarWidth >= 980;
@@ -2115,7 +2118,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	};
 	return (
 		<div
-			className={`desktop-app live-app ${sidebarVisible ? "" : "cl-side-hidden"} ${inspectorOpen ? "has-inspector" : ""} ${compactInspector ? "has-compact-inspector" : ""} ${reviewing ? "is-review-pane" : ""} ${fullReview ? "is-full-review" : ""}`}
+			className={`desktop-app live-app ${sidebarVisible ? "" : "cl-side-hidden"} ${inspectorOpen ? "has-inspector" : ""} ${compactInspector ? "has-compact-inspector" : ""} ${reviewing ? "is-review-pane" : ""} ${fullReview ? "is-full-review" : ""} ${contextRail ? "has-e-rail" : ""}`}
 			style={{ "--inspector-w": `${dockedWidth}px`, "--cl-side-w": `${preferredSidebarWidth}px` } as CSSProperties}
 		>
 			{sidebarVisible && viewportWidth > 1000 && (
@@ -3584,6 +3587,17 @@ function Desktop({ api }: { api: DesktopAPI }) {
 					</Presence>
 				</div>
 			</main>
+			{contextRail && (
+				<ContextRail
+					changes={gitSummary?.isGit ? gitSummary.changes : undefined}
+					projectName={project?.name}
+					branch={gitSummary?.isGit ? gitSummary.branch : undefined}
+					contextPercent={snapshot.stats?.contextUsage?.percent ?? undefined}
+					runStartedAt={history.runStartedAt}
+					running={running}
+					onOpenChanges={() => setPane("changes")}
+				/>
+			)}
 			<Presence show={inspectorOpen} className="cc-inspector-track">
 				{pane ? (
 					<ErrorBoundary variant="panel" label="工作区面板" resetKey={`${snapshot.active?.id ?? ""}:${pane}`}>
