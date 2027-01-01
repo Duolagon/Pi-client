@@ -4,6 +4,7 @@ import { externalExecutorDefinitions } from "../external-registry.ts";
 import type { ExternalTask } from "../external-types.ts";
 import { AnimatedDetails } from "./SmoothCollapse.tsx";
 import { externalTimelineTurns, mergeExternalTimeline, timelineEvent, type ExternalTimelineEvent, type ExternalTimelineTurn } from "./external-timeline.ts";
+import { BlindZoneMotif, StarshipHandoffTrack } from "./three-body-motifs.tsx";
 import "./external-tasks.css";
 
 const EXECUTOR_LABELS: Record<string, string> = {
@@ -59,6 +60,11 @@ export function ExternalTaskTimeline({ task }: { task: ExternalTask }) {
 	return (
 		<section className="cc-external-timeline" aria-label="执行时间线">
 			<h3>执行时间线</h3>
+			<StarshipHandoffTrack
+				status={task.status}
+				hasEvents={turns.length > 0 && !played.loading}
+				executor={EXECUTOR_LABELS[task.executor] ?? task.executor}
+			/>
 			<p className="subtle-note">{[EXECUTOR_LABELS[task.executor] ?? task.executor, task.model ?? "CLI 默认模型", task.effort ?? "默认强度"].join(" · ")}</p>
 			{played.loading && <p className="subtle-note" role="status">正在读取执行记录…</p>}
 			{played.failed && <div className="cc-external-timeline-notice"><span>历史执行记录读取失败。</span><button type="button" className="cc-mini-btn" onClick={() => setReplayVersion((value) => value + 1)}>重试</button></div>}
@@ -75,6 +81,7 @@ export function ExternalTaskTimeline({ task }: { task: ExternalTask }) {
 									{item.kind === "tool" && <>
 										<strong>{item.name || "工具调用"}</strong>
 										<span className="cc-source-tag">{item.isError === true ? "失败" : item.isError === false ? "已完成" : active && turn === task.turn ? "运行中" : "未记录结果"}</span>
+										{item.isError === undefined && !(active && turn === task.turn) && <BlindZoneMotif />}
 										{item.output && <AnimatedDetails summary="工具输出"><pre className="cc-bash-out">{item.output}{item.partialOutput ? "\n… 输出已截断" : ""}</pre></AnimatedDetails>}
 									</>}
 									{item.kind === "plan" && <>

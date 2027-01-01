@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ShieldAlert, ShieldCheck, WifiOff } from "lucide-react";
 import { SurfacePresence } from "./Presence.tsx";
 import type { SandboxStatus } from "../shared.ts";
+import { BlackDomainMotif } from "./three-body-motifs.tsx";
 
 export function SandboxControl({
 	enabled,
@@ -87,13 +88,14 @@ export function SandboxControl({
 				{(popRef) => (
 				<div ref={popRef} className="cc-sandbox-popover" role="region" aria-label="命令沙箱控制">
 					<div className="cc-sandbox-head">
-						<div>
+						<div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+							<BlackDomainMotif enabled={enabled && !unsupported} offline={offline} />
 							<strong>macOS Seatbelt 命令沙箱</strong>
 							<span className={`cc-sandbox-badge ${stateClass}`}>
 								{unsupported ? "不可用" : enabled ? (offline ? "离线隔离" : "已保护") : "未开启"}
 							</span>
 						</div>
-						<p>Seatbelt 隔离 Bash 与 Monitor。开启沙箱时，内置文件工具也会限制写入范围并保护凭据。</p>
+						<p>Seatbelt 仅隔离 Bash 与 Monitor（不代表模型或客户端整体离线）。开启沙箱时，内置文件工具也会限制写入范围并保护凭据。</p>
 					</div>
 
 					<label className={`cc-sandbox-toggle ${unsupported && !enabled ? "disabled" : ""}`}>

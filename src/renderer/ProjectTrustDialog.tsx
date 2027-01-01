@@ -1,6 +1,7 @@
 import { ShieldCheck } from "lucide-react";
 import { Modal } from "../prototype/ui.tsx";
 import type { ProjectTrustDecision, ProjectTrustState } from "../shared.ts";
+import { ListenerGridBar } from "./three-body-motifs.tsx";
 
 const statusLabel = (trust: ProjectTrustState): string => {
 	if (trust.decision === "trusted") return "已信任，项目配置会加载";
@@ -29,6 +30,7 @@ export function ProjectTrustDialog({
 						<span>{trust.project}</span>
 					</div>
 				</div>
+				<ListenerGridBar scopeText="监听范围核对：确认信任后才会执行项目内扩展与 MCP 配置；可随时在此撤销信任" />
 				<p>
 					信任项目后可以启动语言服务器并加载项目规则、记忆和扩展配置。项目扩展和 MCP 服务器可以执行代码。
 				</p>

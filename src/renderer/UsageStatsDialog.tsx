@@ -5,6 +5,7 @@ import { useEffect, useState, type CSSProperties } from "react";
 import { RefreshCw } from "lucide-react";
 import { Modal } from "../prototype/ui.tsx";
 import type { Snapshot, UsageBucket, UsageStatsReport } from "../shared.ts";
+import { EraStabilityCurve } from "./three-body-motifs.tsx";
 
 function tokens(value: number): string {
 	if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`;
@@ -135,6 +136,9 @@ export function UsageStatsDialog({ close, snapshot, account, fees }: {
 								<dd>{totals.messages}</dd>
 							</div>
 						</dl>
+						{snapshot.recentRequests && snapshot.recentRequests.length >= 2 && (
+							<EraStabilityCurve latenciesMs={snapshot.recentRequests.map((s) => s.firstDeltaMs ?? s.elapsedMs)} />
+						)}
 						{report.subscription && <div className="cc-model-usage">
 							<strong>ChatGPT 订阅 · {subscriptionLabel(report.subscription)}</strong>
 							<small>{report.subscription.unconfirmed && "部分请求用量未确认。"}按当前报价估算，不计入已记录费用。{report.subscription.unpriced > 0 &&

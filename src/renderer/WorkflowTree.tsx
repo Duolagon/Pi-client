@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChevronRight, Eye, Play, Square } from "lucide-react";
 import type { WorkflowRecord } from "../workflow-types.ts";
 import { AnimatedDetails, SmoothCollapse } from "./SmoothCollapse.tsx";
@@ -35,10 +35,34 @@ export function WorkflowTree({
 		return () => clearInterval(timer);
 	}, [running]);
 	const groups = workflowTree(record);
+	const seenStepStates = useRef<Map<string, string>>(new Map());
+	const [pulsingSteps, setPulsingSteps] = useState<Set<string>>(() => new Set());
+	useEffect(() => {
+		const newlyDone: string[] = [];
+		for (const g of groups) {
+			for (const s of g.steps) {
+				const prev = seenStepStates.current.get(s.stepKey);
+				if (prev !== undefined && prev !== "completed" && s.status === "completed") {
+					newlyDone.push(s.stepKey);
+				}
+				seenStepStates.current.set(s.stepKey, s.status);
+			}
+		}
+		if (!newlyDone.length) return;
+		setPulsingSteps((cur) => new Set([...cur, ...newlyDone]));
+		const timer = globalThis.setTimeout(() => {
+			setPulsingSteps((cur) => {
+				const next = new Set(cur);
+				for (const key of newlyDone) next.delete(key);
+				return next;
+			});
+		}, 220);
+		return () => globalThis.clearTimeout(timer);
+	}, [groups]);
 	const logs = record.logs.slice(-MAX_LOG_LINES);
 	const resultText = workflowResultText(record);
 	return (
-		<div className={`cc-wf-tree ${state} ${isOpen ? "is-open" : ""}`}>
+		<div className={`cc-wf-tree ${state} ${isOpen ? "is-open" : ""}`} data-tb-motif="20">
 			<button type="button" className="cc-wf-head" onClick={() => setOpen(!isOpen)} aria-expanded={isOpen}>
 				<span className={`cc-dot ${state}`} aria-hidden="true" />
 				<span className="cc-wf-verb">工作流</span>
@@ -64,7 +88,7 @@ export function WorkflowTree({
 							{group.steps.map((step, position) => {
 								const rowState = stepState(step);
 								return (
-									<div key={step.stepKey} className={`cc-wf-step ${rowState}`}>
+									<div key={step.stepKey} className={`cc-wf-step ${rowState}`} data-stair-pulse={pulsingSteps.has(step.stepKey) || undefined}>
 										<span className="cc-wf-branch" aria-hidden="true">{position === group.steps.length - 1 ? "└" : "├"}</span>
 										<span className={`cc-wf-step-label ${rowState === "run" ? "cc-shimmer-text" : ""}`}>{step.label}</span>
 										{step.status === "failed" && step.error && <span className="cc-wf-step-error">{step.error}</span>}

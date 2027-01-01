@@ -27,6 +27,7 @@ import { taskStopLabel } from "./subagent-panel-state.ts";
 import { computeChecklistEta, computeMonitorTiming, computeTodoTiming } from "../task-eta.ts";
 import { truncateText } from "../delegation-limits.ts";
 import type { Conversation, CronJobRecord, DesktopTask, ExternalExecutor, ExternalProvider, ExternalTask, Message, MonitorRecord, TaskProgress, TeamRecord, TodoRecord, WorkflowRecord, WorktreeInfo } from "../shared.ts";
+import { HumanComputerMatrix, PocketUniverseMotif, RingCityHubMotif } from "./three-body-motifs.tsx";
 
 const tabCount = (count: number) => count > 0 ? " (" + count + ")" : "";
 
@@ -514,7 +515,43 @@ export function TasksDrawer({
 										{all ? "全部会话" : "当前会话"}
 									</button>
 								))}
+								<RingCityHubMotif
+									activeCount={
+										visibleTasks.filter((t) => t.status === "running").length +
+										visibleExternal.filter((t) => t.status === "running").length +
+										visibleMonitors.filter((m) => m.status === "running").length
+									}
+									approvalCount={
+										visibleTasks.filter((t) => t.status === "waiting_for_input").length +
+										visibleExternal.filter((t) => t.status === "waiting_for_input").length
+									}
+								/>
 							</div>
+						)}
+						{!detailTask && !extDetail && visibleExternal.length + visibleTasks.length >= 2 && (
+							<HumanComputerMatrix
+								cells={[
+									...visibleExternal.map((t) => ({
+										id: `ext:${t.id}`,
+										label: `${t.title} (${formatStatusBadge(t.status)})`,
+										state: (t.status === "running" ? "run" : t.status === "waiting_for_input" ? "wait" : t.status === "queued" ? "queued" : t.status === "completed" ? "ok" : "err") as "run" | "wait" | "queued" | "ok" | "err",
+									})),
+									...visibleTasks.map((t) => ({
+										id: `pi:${t.id}`,
+										label: `${t.name || t.title || "子任务"} (${formatStatusBadge(t.status)})`,
+										state: (t.status === "running" ? "run" : t.status === "waiting_for_input" ? "wait" : t.status === "queued" ? "queued" : t.status === "completed" ? "ok" : "err") as "run" | "wait" | "queued" | "ok" | "err",
+									})),
+								]}
+								onSelect={(cellId) => {
+									if (cellId.startsWith("ext:")) {
+										const found = visibleExternal.find((t) => `ext:${t.id}` === cellId);
+										if (found) void openExternalDetail(found);
+									} else {
+										const found = visibleTasks.find((t) => `pi:${t.id}` === cellId);
+										if (found) void openDetail(found);
+									}
+								}}
+							/>
 						)}
 						{!showAll && backgroundCount > 0 && !detailTask && !extDetail && (
 							<div className="cc-task-stop-all">
@@ -1058,6 +1095,7 @@ export function TasksDrawer({
 								<div className="cc-tool-ctrl-row">
 									<div className="cc-tool-ctrl-info">
 										<div className="cc-tool-ctrl-name">
+											<PocketUniverseMotif merged={wt.status !== "ready"} />
 											<strong>{wt.branch}</strong>
 											<span className="cc-source-tag" title={wt.status}>{formatStatusBadge(wt.status)}</span>
 										</div>

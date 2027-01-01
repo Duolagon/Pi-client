@@ -3,6 +3,7 @@ import { Check, CircleAlert, CircleCheck, CircleX, Copy, RefreshCw } from "lucid
 import { Modal } from "../prototype/ui.tsx";
 import type { DoctorCheck, DoctorReport, DoctorStatus } from "../shared.ts";
 import { copyText } from "./clipboard.ts";
+import { SpaceOutpostRadar } from "./three-body-motifs.tsx";
 
 const STATUS_LABEL: Record<DoctorStatus, string> = { ok: "正常", warn: "注意", error: "异常" };
 
@@ -46,6 +47,7 @@ export function DoctorDialog({ close, onNotice }: { close: () => void; onNotice:
 	return (
 		<Modal title="环境诊断" close={close} wide>
 			<div className="simple-dialog cc-doctor">
+				<SpaceOutpostRadar runSeq={runSeq} loading={loading} ok={counts.ok} warn={counts.warn} error={counts.error} />
 				<p className="subtle-note">只检查本机配置，不发送网络或模型请求。结果不含密钥内容。</p>
 				{loading && !report && <p className="subtle-note cc-shimmer-text">正在检查…</p>}
 				{error && (

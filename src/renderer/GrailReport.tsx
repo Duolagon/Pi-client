@@ -3,6 +3,7 @@ import { Modal } from "../prototype/ui.tsx";
 import { GRAIL_CRITERIA, type GrailCheckOutcome, type GrailObjectiveResult, type GrailVerdict } from "../shared.ts";
 import { betterApproach, citationText, comparisonText, formatCost, gradeTone, type GrailWording } from "./grail-view.ts";
 import { AnimatedDetails } from "./SmoothCollapse.tsx";
+import { ShooterFarmerLattice, SophonColliderBadge, StarSpellCoordinateChip, SuspicionChainProvenance } from "./three-body-motifs.tsx";
 
 const CHECK_LABEL = { test: "测试", check: "项目检查", lint: "Lint" } as const;
 const CHECK_STATUS = { pass: "通过", fail: "未通过", unavailable: "无法确认", skipped: "未执行" } as const;
@@ -12,9 +13,15 @@ function GrailChecks({ objective }: { objective: GrailObjectiveResult }) {
 	const checks: { name: GrailCheckOutcome["name"]; status?: GrailCheckOutcome["status"]; reason?: string }[] =
 		objective.checks ?? objective.runs.map(({ name }) => ({ name }));
 	const sharedReason = checks.length > 0 && checks.every((check) => check.reason === objective.reason);
+	const passedChecks = checks.filter((c) => c.status === "pass").length;
+	const failedChecks = checks.filter((c) => c.status === "fail").length;
+	const uncoveredChecks = checks.length - passedChecks - failedChecks;
 	return (
 		<section>
-			<h4>客观检查</h4>
+			<div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+				<h4>客观检查</h4>
+				{checks.length > 0 && <ShooterFarmerLattice passed={passedChecks} failed={failedChecks} uncovered={uncoveredChecks} />}
+			</div>
 			{objective.reason && (sharedReason || !checks.some((check) => check.reason === objective.reason)) && <p className="subtle-note">{objective.reason}</p>}
 			{checks.length > 0 && <ul className="cc-grail-checks">
 				{checks.map(({ name, status, reason }) => {
@@ -131,6 +138,9 @@ export function GrailReportDialog({
 				)}
 				{objective && <GrailChecks objective={objective} />}
 				{evidence && <AnimatedDetails summary="查看鉴定快照" className="cc-grail-evidence-source">
+					<div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 6 }}>
+						<StarSpellCoordinateChip coordinate={[evidence.revision ?? "HEAD", evidence.checkpointId, evidence.selectedTree.slice(0, 12)].join("@")} />
+					</div>
 					<dl className="cc-grail-blind">
 						<dt>Git HEAD</dt><dd><code>{evidence.revision ?? "无提交"}</code></dd>
 						<dt>检查点</dt><dd><code>{evidence.checkpointId}</code></dd>
@@ -143,8 +153,14 @@ export function GrailReportDialog({
 					</dl>
 				</AnimatedDetails>}
 				{objective?.challenge && <section>
-					<h4>测试区分能力 · {objective.challenge.status === "detected" ? "发现差异" :
-						objective.challenge.status === "survived" ? "未区分" : "证据不足"}</h4>
+					<div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+						<h4>测试区分能力 · {objective.challenge.status === "detected" ? "发现差异" :
+							objective.challenge.status === "survived" ? "未区分" : "证据不足"}</h4>
+						<SophonColliderBadge
+							consistent={objective.challenge.status === "detected"}
+							label={objective.challenge.status === "detected" ? "对照重放可区分旧实现" : "新旧实现输出未拉开差异 · 待复核"}
+						/>
+					</div>
 					<p>{objective.challenge.reason}</p>
 					{objective.challenge.files.length > 0 && <small>对照文件 · {objective.challenge.files.join("、")}</small>}
 					{objective.challenge.failed !== undefined && <p>旧实现失败 {objective.challenge.failed} 项 · 退出码 {objective.challenge.exitCode}</p>}
@@ -163,6 +179,21 @@ export function GrailReportDialog({
 				{comparison?.status === "ok" && comparison.protocol !== 1 && (
 					<section>
 						<h4>逐条结论</h4>
+						{(() => {
+							const allCites = comparison.findings.flatMap((f) => f.citations);
+							const byFile = new Map<string, number>();
+							for (const c of allCites) {
+								const formatted = citationText(c);
+								const key = formatted.split(":", 1)[0] || formatted;
+								byFile.set(key, (byFile.get(key) ?? 0) + 1);
+							}
+							return allCites.length > 0 ? (
+								<SuspicionChainProvenance
+									totalCitations={allCites.length}
+									sources={[...byFile.entries()].map(([id, count]) => ({ id, label: id, count }))}
+								/>
+							) : null;
+						})()}
 						<ul className="cc-grail-findings">
 							{comparison.findings.map((finding, index) => (
 								<li key={index} className={finding.uncertain ? "uncertain" : finding.pass ? "pass" : "fail"} style={{ "--row-i": index } as CSSProperties}>

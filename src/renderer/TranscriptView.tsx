@@ -43,6 +43,17 @@ import { confirmedTodoHistory, type TodoHistory } from "./todo-list.ts";
 import { stripAnsi } from "./ansi.ts";
 import { ErrorBoundary } from "./ErrorBoundary.tsx";
 import type { WorkflowRecord } from "../workflow-types.ts";
+import {
+	BlindZoneMotif,
+	DualVectorFoilMeter,
+	HoloScreenMotif,
+	ShooterFarmerLattice,
+	SoapBoatReproButton,
+	ThreeTalesProvenanceBar,
+	TurnFourDimDiagnostics,
+	TurnFourDimDiagnosticsTrigger,
+	type TurnDiagStepSample,
+} from "./three-body-motifs.tsx";
 
 type Assistant = Extract<Message, { role: "assistant" }>;
 type ImagePreview = { src: string; alt: string };
@@ -560,6 +571,15 @@ export function TranscriptView({
 	navigation?: TranscriptNavigation;
 }) {
 	const [lightbox, setLightbox] = useState<ImagePreview | null>(null);
+	const [openDiagKeys, setOpenDiagKeys] = useState<Set<string>>(() => new Set());
+	const toggleDiag = (key: string) => {
+		setOpenDiagKeys((cur) => {
+			const next = new Set(cur);
+			if (next.has(key)) next.delete(key);
+			else next.add(key);
+			return next;
+		});
+	};
 	const [internalWerewolfId, setInternalWerewolfId] = useState<string>();
 	const werewolfReportId = openWerewolfId !== undefined ? openWerewolfId : internalWerewolfId;
 	const setWerewolfReportId = (next?: string) => {
@@ -742,6 +762,14 @@ export function TranscriptView({
 				}
 				if (unit.kind === "summary") {
 					const message = unit.message;
+					const summaryAnchors = allUnits
+						.slice(Math.max(0, index - 4), Math.min(allUnits.length, index + 3))
+						.filter((u) => u !== unit && u.kind === "user")
+						.slice(0, 3)
+						.map((u, aIdx) => ({
+							key: `${u.key}-${aIdx}`,
+							label: u.kind === "user" ? (promptText(u.message).slice(0, 26) || `对话节点 ${aIdx + 1}`) : `对话节点 ${aIdx + 1}`,
+						}));
 					return (
 						<AnimatedDetails
 							className="cl-tool done"
@@ -763,7 +791,14 @@ export function TranscriptView({
 						>
 							<div className="cl-tool-body">
 								<div className="cc-summary-pad">
+									{message.role === "compactionSummary" && (
+										<DualVectorFoilMeter
+											beforeTokens={message.tokensBefore}
+											afterTokens={Math.max(24, Math.ceil(message.summary.length / 3.5))}
+										/>
+									)}
 									<MarkdownContent text={message.summary} />
+									<ThreeTalesProvenanceBar anchors={summaryAnchors} />
 								</div>
 							</div>
 						</AnimatedDetails>
@@ -800,6 +835,8 @@ export function TranscriptView({
 					.join("\n\n");
 				const pendingReceipt = index === allUnits.length - 1 && last.stopReason === "toolUse" &&
 					Boolean(waitingToolId) && !werewolfReview && !expand;
+				const diagKey = unit.key;
+				const diagOpen = openDiagKeys.has(diagKey);
 				return (
 					<ErrorBoundary key={`turn-${unit.messages[0].timestamp}-${index}`} variant="inline" label="助手回复">
 					<article
@@ -887,6 +924,13 @@ export function TranscriptView({
 											</>
 										}
 									>
+										<div style={{ paddingBottom: 4 }}>
+											<ShooterFarmerLattice
+												passed={verdict!.checks.filter((c) => c.status === "passed").length}
+												failed={verdict!.checks.filter((c) => c.status === "failed").length}
+												uncovered={verdict!.checks.filter((c) => c.status !== "passed" && c.status !== "failed").length}
+											/>
+										</div>
 										<ul>
 											{verdict!.checks.map((check) => (
 												<li key={check.id} data-status={check.status}>
@@ -928,10 +972,38 @@ export function TranscriptView({
 										</details>
 									) : <time title={new Date(last.timestamp).toLocaleString("zh-CN")}>{formatTime(last.timestamp)}</time>}
 									{reviewCost > 0 && <span title="狼人核验费用单独计算">核验 ${reviewCost.toFixed(4)}</span>}
+									<TurnFourDimDiagnosticsTrigger open={diagOpen} onToggle={() => toggleDiag(diagKey)} />
 								</div>
 								<TranscriptCopy kind="reply" text={turnText} />
 							</footer>
 						)}
+						{!isStreaming && diagOpen && (() => {
+							const diagSteps: TurnDiagStepSample[] = unit.messages.flatMap((m) =>
+								m.content.flatMap((part) => {
+									if (part.type !== "toolCall") return [];
+									const res = part.name === "TodoWrite" ? todoHistory.receipts.get(part) : toolResultsById.get(part.id);
+									const out = toolOutcome(res, state.tools[part.id], false);
+									return [{
+										id: part.id,
+										name: part.name,
+										durationMs: res?.durationMs,
+										outcome: out,
+										hasReceipt: Boolean(res),
+									}];
+								}),
+							);
+							return (
+								<TurnFourDimDiagnostics
+									promptAt={request?.role === "user" ? request.timestamp : undefined}
+									answerAt={last.timestamp}
+									steps={diagSteps}
+									hasText={Boolean(turnText.trim())}
+									hadApproval={pendingReceipt}
+									inputTokens={usage.input}
+									outputTokens={usage.output}
+								/>
+							);
+						})()}
 					</article>
 					</ErrorBoundary>
 				);
@@ -1287,10 +1359,10 @@ function EditSpotlightRow({
 	const baseName = item.target.split("/").pop() || item.target;
 	const dirPrefix = item.target.includes("/") ? item.target.slice(0, item.target.lastIndexOf("/") + 1) : "";
 	return (
-		<div className={`cc-edit-spotlight ${isOpen ? "is-open" : ""}`}>
+		<div className={`cc-edit-spotlight ${isOpen ? "is-open" : ""}`} data-tb-motif={isOpen ? "37" : undefined}>
 			<button type="button" className="cc-edit-spotlight-row" onClick={() => setOpen(!open)} aria-expanded={isOpen}>
 				<span className="cc-edit-spotlight-icon" aria-hidden="true">
-					<FilePen size={11.5} />
+					{isOpen ? <HoloScreenMotif /> : <FilePen size={11.5} />}
 				</span>
 				<span className="cc-edit-spotlight-verb">{item.kind === "write" ? "已写入" : "已更新"}</span>
 				<span className="cc-edit-spotlight-path" title={item.target}>
@@ -1706,16 +1778,19 @@ function CommandResult({
 	command,
 	output,
 	partial,
+	failed,
 	empty,
 }: {
 	command: string;
 	output?: string;
 	partial?: boolean;
+	failed?: boolean;
 	empty?: string;
 }) {
 	return (
 		<div className="cc-command-result">
 			<div className="cc-command-actions">
+				{failed && <SoapBoatReproButton command={command} />}
 				<TranscriptCopy kind="command" text={command} />
 				{output && <TranscriptCopy kind={partial ? "preview" : "output"} text={output} />}
 			</div>
@@ -1762,7 +1837,7 @@ function InlineBashBlock({
 			<SmoothCollapse tool open={isOpen}>
 				<div className="cl-tool-body">
 					{issue && <p className="cl-truncated">{issue.reason}</p>}
-					<CommandResult command={command} output={output} partial={Boolean(logNotice)} empty="无输出" />
+					<CommandResult command={command} output={output} partial={Boolean(logNotice)} failed={status === "error"} empty="无输出" />
 					{logNotice && <p className="cl-truncated">{logNotice}</p>}
 				</div>
 			</SmoothCollapse>
@@ -2006,6 +2081,12 @@ function ToolCard({
 							/>
 						);
 					})}
+					{status === "unknown" && (
+						<div className="cc-tb-blind-gap" style={{ marginBottom: 6 }}>
+							<BlindZoneMotif />
+							<span>智子盲区：未收到该工具完成回执，内部执行过程不可观测。</span>
+						</div>
+					)}
 					{issue && !output?.endsWith(issue.reason) && <p className="cl-truncated">{issue.reason}</p>}
 					{(() => {
 						const displayOutput = output
@@ -2021,6 +2102,7 @@ function ToolCard({
 								command={command}
 								output={displayOutput}
 								partial={Boolean(logNotice || archivedOutput || displayOutput !== output || status === "running")}
+								failed={effectiveStatus === "error"}
 								empty={waitingForApproval ? "待确认" : status === "queued" ? "待执行" : status === "running" ? "正在执行…" : status === "unknown" && !issue ? "未收到结果" : "无输出"}
 							/>
 						) : displayOutput ? (

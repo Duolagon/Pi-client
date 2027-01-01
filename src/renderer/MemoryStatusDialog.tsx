@@ -8,6 +8,7 @@ import "./utility-panel.css";
 import { SlidingTabList } from "./SegmentedTabs.tsx";
 import { sessionDollars, type SessionUsage } from "../session-usage.ts";
 import type { ContextBreakdown, ContextMemorySource, DesktopToolInfo, Snapshot } from "../shared.ts";
+import { DualVectorFoilMeter, ReversibleMentalSealBar, TechExplosionMotif, TriSolarTelemetryStrip } from "./three-body-motifs.tsx";
 
 const promptStateLabels: Record<NonNullable<ContextMemorySource["promptState"]>, string> = {
 	native: "最近回合由 Pi 原生加载",
@@ -28,6 +29,7 @@ export function MemoryStatusDialog({
 	onCompact,
 	onToggleAutoCompaction,
 	onToggleAutoRetry,
+	onOpenThreeBodyAtlas,
 	onNotice,
 	close,
 	fail,
@@ -41,6 +43,7 @@ export function MemoryStatusDialog({
 	onCompact?: (instructions?: string) => Promise<void>;
 	onToggleAutoCompaction?: (enabled: boolean) => Promise<void>;
 	onToggleAutoRetry?: (enabled: boolean) => Promise<void>;
+	onOpenThreeBodyAtlas?: () => void;
 	onNotice: (msg: string) => void;
 	close: () => void;
 	fail: (error: unknown) => void;
@@ -331,6 +334,12 @@ export function MemoryStatusDialog({
 							草稿仅在当前窗口保留，退出前请保存。未保存文件：{sources.filter(source => drafts.has(source.path)).map(source => source.relativePath).join("、")}
 						</p>}
 						{loading && <p className="subtle-note" role="status">正在加载项目记忆…</p>}
+						<ReversibleMentalSealBar
+							sourcePath={activePath}
+							scope={activeSource?.pathsPattern}
+							promptState={activeSource?.promptState ? promptStateLabels[activeSource.promptState] : undefined}
+							dirty={Boolean(activeSource && drafts.has(activeSource.path))}
+						/>
 						<textarea
 							className="cc-memory-editor"
 							aria-label={`编辑 ${activePath}`}
@@ -384,6 +393,14 @@ export function MemoryStatusDialog({
 								{report?.cacheHitPercent !== undefined && <span>缓存命中率 {report.cacheHitPercent.toFixed(1)}%</span>}
 							</div>}
 						</div>
+						{(() => {
+							const lastCompaction = [...snapshot.messages].reverse().find(
+								(m): m is Extract<typeof m, { role: "compactionSummary" }> => m.role === "compactionSummary",
+							);
+							return lastCompaction ? (
+								<DualVectorFoilMeter beforeTokens={lastCompaction.tokensBefore} afterTokens={totalTokens} />
+							) : null;
+						})()}
 						{report && <details className="pi-context-details">
 							<summary>下次请求开销估算{subscription ? "与传输限制" : ""}</summary>
 							<div>指令与规则约 {estimatedInstructions.toLocaleString()} Token · 工具与 MCP 约 {estimatedTools.toLocaleString()} Token（{report.activeToolsCount ?? activeToolsCount} 个工具）</div>
@@ -446,10 +463,22 @@ export function MemoryStatusDialog({
 
 				{tab === "status" && (
 					<div className="cc-controls-body">
+						<TriSolarTelemetryStrip
+							contextLabel={contextPercent !== null ? `${Math.round(contextPercent)}%` : "待统计"}
+							tokensLabel={`${usage.tokens.total.toLocaleString()} tok`}
+							costLabel={sessionDollars(usage.cost)}
+						/>
 						<div className="cc-status-grid">
 							<div className="cc-status-card">
 								<span>当前模型</span>
-								<strong>{snapshot.state?.model?.name || snapshot.state?.model?.id || "未连接"}</strong>
+								<strong style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+									<TechExplosionMotif
+										reasoning={Boolean(snapshot.state?.thinkingLevel && snapshot.state.thinkingLevel !== "off")}
+										vision={Boolean(snapshot.state?.model?.input?.includes("image"))}
+										largeWindow={(totalWindow ?? 0) >= 128_000}
+									/>
+									<span>{snapshot.state?.model?.name || snapshot.state?.model?.id || "未连接"}</span>
+								</strong>
 								<small>{snapshot.state?.model?.provider ?? "-"}</small>
 							</div>
 							<div className="cc-status-card">
@@ -482,6 +511,21 @@ export function MemoryStatusDialog({
 								<small>总计 {tools.length} 个工具 · MCP {mcpCount} 个</small>
 							</div>
 						</div>
+						{onOpenThreeBodyAtlas && (
+							<div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 10 }}>
+								<span className="subtle-note">三体交互动效体系 · 全部 48 组科幻概念动效已融入客户端</span>
+								<button
+									type="button"
+									className="secondary-button"
+									onClick={() => {
+										close();
+										onOpenThreeBodyAtlas();
+									}}
+								>
+									查看 48 组三体动效图鉴
+								</button>
+							</div>
+						)}
 					</div>
 				)}
 				</div>

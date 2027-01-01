@@ -56,6 +56,8 @@ export function UnifiedDiffView({
 	className = "",
 	hideFileHeader = false,
 	filePath,
+	activeHunk,
+	bladePulse = false,
 	onReview,
 }: {
 	diff: string;
@@ -63,12 +65,27 @@ export function UnifiedDiffView({
 	className?: string;
 	hideFileHeader?: boolean;
 	filePath?: string;
+	activeHunk?: number;
+	bladePulse?: boolean;
 	onReview?: (anchor: DiffReviewAnchor) => void;
 }) {
 	const parsed = useMemo(() => {
 		const lines = parseUnifiedDiff(diff);
 		return hideFileHeader ? lines.filter((line) => line.type !== "meta" || !/^(?:diff --git |index |--- |\+\+\+ )/.test(line.text)) : lines;
 	}, [diff, hideFileHeader]);
+	const bladeBounds = useMemo(() => {
+		if (activeHunk === undefined) return undefined;
+		let start = -1;
+		let end = -1;
+		parsed.forEach((line, idx) => {
+			if (line.hunk !== activeHunk || line.type === "hunk" || line.type === "meta") return;
+			if (line.type === "add" || line.type === "del") {
+				if (start === -1) start = idx;
+				end = idx;
+			}
+		});
+		return start >= 0 ? { start, end } : undefined;
+	}, [parsed, activeHunk]);
 	const splitRows = useMemo(() => {
 		if (mode !== "split") return [];
 		const rows: Array<{ left?: DiffLine; right?: DiffLine; meta?: DiffLine }> = [];
@@ -146,9 +163,14 @@ export function UnifiedDiffView({
 		);
 	}
 	return (
-		<div className={`cc-diff ${className}`}>
+		<div className={`cc-diff ${className}`} data-tb-motif={bladeBounds ? "04" : undefined} data-blade-pulse={bladePulse || undefined}>
 			{parsed.map((line, idx) => (
-				<div key={idx} className={`cc-diff-line cc-diff-${line.type}`} data-diff-hunk={line.type === "hunk" ? line.hunk : undefined}>
+				<div
+					key={idx}
+					className={`cc-diff-line cc-diff-${line.type}`}
+					data-diff-hunk={line.type === "hunk" ? line.hunk : undefined}
+					data-nanoblade={bladeBounds?.start === idx ? "start" : bladeBounds?.end === idx ? "end" : undefined}
+				>
 					{number("old", line)}
 					{number("new", line)}
 					<span className="cc-diff-sign">

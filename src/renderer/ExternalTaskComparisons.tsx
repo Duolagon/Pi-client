@@ -5,6 +5,7 @@ import { truncateText } from "../delegation-limits.ts";
 import type { ExternalExecutor, ExternalProvider, ExternalTask } from "../external-types.ts";
 import { SelectPopover } from "./SelectPopover.tsx";
 import { candidateDelta, groupExternalComparisons, type CandidateDelta } from "./external-comparisons.ts";
+import { SyzygyAlignmentBar } from "./three-body-motifs.tsx";
 
 
 interface DraftAlternative { executor: ExternalProvider; model: string; effort: string }
@@ -20,6 +21,7 @@ export function ExternalTaskComparisons({ task, tasks, executors, executorLabel,
 }) {
 	const [draft, setDraft] = useState<DraftAlternative[]>();
 	const [busy, setBusy] = useState(false);
+	const [aligned, setAligned] = useState(false);
 	const available = executors.filter((executor) => executor.enabled && executor.available && executor.compatibility !== "incompatible");
 	const defaultOrder = [...available.filter((executor) => executor.id !== task.executor), ...available.filter((executor) => executor.id === task.executor)];
 	const reviewSource = task.reviewOf && tasks.find((candidate) => candidate.id === task.reviewOf);
@@ -124,7 +126,13 @@ export function ExternalTaskComparisons({ task, tasks, executors, executorLabel,
 			</form></Modal>}
 			{groups.length > 0 && <>
 				<h3>方案对比</h3>
-				<div className="cc-external-candidate-grid">
+				<SyzygyAlignmentBar
+					count={groups.length}
+					canAlign={groups.every((g) => g.some((entry) => Boolean(entry.changes?.checkpointId)))}
+					aligned={aligned}
+					onToggle={() => setAligned((v) => !v)}
+				/>
+				<div className={`cc-external-candidate-grid ${aligned ? "is-syzygy-aligned" : ""}`.trim()}>
 					{groups.map((group) => {
 						const candidate = group.find((entry) => entry.id === task.id) ?? group[0];
 						const preview = candidate.error || candidate.output;

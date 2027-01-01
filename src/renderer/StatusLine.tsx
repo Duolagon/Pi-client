@@ -8,6 +8,8 @@ import { sessionDollars, type SessionUsage } from "../session-usage.ts";
 import { cacheHitPercent, type ProviderMetrics } from "../provider-metrics.ts";
 import { SurfacePresence } from "./Presence.tsx";
 import { cachedBalance, desktopProvider, requestBalance, subscribeBalances } from "./status-line-state.ts";
+import { useDeepSeaActive } from "./InteractiveEffects.tsx";
+import { DeepSeaGuardBadge, EraStabilityCurve, HoloScreenMotif, TriSolarTelemetryStrip } from "./three-body-motifs.tsx";
 
 /** Balance lookups run at most once per this interval per provider. */
 export const BALANCE_REFRESH_MS = 60_000;
@@ -88,7 +90,17 @@ function latency(ms: number) {
 	return ms < 1000 ? ms + " 毫秒" : (ms / 1000).toFixed(1) + " 秒";
 }
 
-function RequestHistory({ samples }: { samples: ProviderMetrics[] }) {
+function RequestHistory({
+	samples,
+	contextLabel,
+	tokensLabel,
+	costLabel,
+}: {
+	samples: ProviderMetrics[];
+	contextLabel: string;
+	tokensLabel: string;
+	costLabel: string;
+}) {
 	const last = samples[0];
 	const rate = cacheHitPercent(last.tokens);
 	return (
@@ -97,6 +109,8 @@ function RequestHistory({ samples }: { samples: ProviderMetrics[] }) {
 				<span>最近请求</span>
 				<strong>{rate === undefined ? outcomes[last.outcome] : `缓存命中 ${rate.toFixed(1)}%`}</strong>
 			</summary>
+			<TriSolarTelemetryStrip contextLabel={contextLabel} tokensLabel={tokensLabel} costLabel={costLabel} />
+			<EraStabilityCurve latenciesMs={samples.map((s) => s.firstDeltaMs ?? s.elapsedMs)} />
 			<ol>
 				{samples.map((sample, index) => {
 					const tokens = sample.tokens;
@@ -164,6 +178,7 @@ export function StatusLine({
 	onOpenStats?: () => void;
 }) {
 	const [hudOpen, setHudOpen] = useState(false);
+	const deepSea = useDeepSeaActive();
 	const rootRef = useRef<HTMLSpanElement>(null);
 
 	useLayoutEffect(() => {
@@ -296,10 +311,16 @@ export function StatusLine({
 
 			<SurfacePresence show={hudOpen} direction="up">
 				{(hudRef) => (
-					<div ref={hudRef} className="cc-telemetry-hud" role="region" aria-label="会话遥测明细">
+					<div ref={hudRef} className="cc-telemetry-hud" data-tb-motif="37" role="region" aria-label="会话遥测明细">
 						<div className="cc-telemetry-head">
-							<strong>会话用量</strong>
-							{modelName && <span className="cc-source-tag">{modelName}</span>}
+							<strong style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+								<HoloScreenMotif />
+								<span>会话用量</span>
+							</strong>
+							<span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+								<DeepSeaGuardBadge active={deepSea} />
+								{modelName && <span className="cc-source-tag">{modelName}</span>}
+							</span>
 						</div>
 						<div className="cc-telemetry-meter">
 							<div className="cc-telemetry-meter-row">
@@ -361,7 +382,15 @@ export function StatusLine({
 						{snapshot.reservedCostUsd !== undefined && <p className="cc-telemetry-balance">
 							并发预留 {sessionDollars(snapshot.reservedCostUsd)}（未计入合计）
 						</p>}
-						{snapshot.recentRequests?.length ? <RequestHistory key={snapshot.active?.id} samples={snapshot.recentRequests} /> : null}
+						{snapshot.recentRequests?.length ? (
+							<RequestHistory
+								key={snapshot.active?.id}
+								samples={snapshot.recentRequests}
+								contextLabel={contextPct !== undefined ? `${Math.round(contextPct)}%` : contextPending ? "待更新" : "—"}
+								tokensLabel={noReceipt ? "—" : `${(tokens?.total ?? 0).toLocaleString()}`}
+								costLabel={stats || recordedCost > 0 ? sessionDollars(recordedCost) : "—"}
+							/>
+						) : null}
 						{balance && <p className="cc-telemetry-balance">{balance.title.replace(/^账户余额（[^）]+）\n?/, "")}</p>}
 						{(onOpenContext || onOpenStats || (onCompact && canCompact)) && (
 							<div className="cc-telemetry-actions">

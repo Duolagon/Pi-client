@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ChevronRight, Clock3, ShieldAlert } from "lucide-react";
+import { GravitationalWaveBeacon } from "./three-body-motifs.tsx";
 
 export interface AttentionItem {
 	id: string;
@@ -52,7 +53,7 @@ export function TaskAttention({ items, openAll }: { items: AttentionItem[]; open
 				return (
 					<div key={state} className="cc-attention-group" data-state={state}>
 						<h3>
-							<span className={`cc-attn-beacon is-${state}`} aria-hidden="true" />
+							<GravitationalWaveBeacon count={group.length} state={state} />
 							<Icon size={12} aria-hidden="true" />
 							{label}
 							<span className="cc-attention-count">{group.length}</span>

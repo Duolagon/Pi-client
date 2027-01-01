@@ -77,6 +77,7 @@ export async function verifyExecutionMotion({ page, project, application, snapsh
 	const retry = page.locator(".cc-retry-banner");
 	const ring = retry.locator(".cc-retry-orbit circle[stroke-dasharray]");
 	await ring.waitFor();
+	await retry.locator('[data-tb-motif="02"]').waitFor();
 	const fraction = () => ring.evaluate(el => parseFloat(el.getAttribute("stroke-dasharray")));
 	const before = await fraction();
 	assert.ok(before > 0 && before <= 1);
@@ -101,6 +102,7 @@ export async function verifyExecutionMotion({ page, project, application, snapsh
 	assert.equal(await page.locator(".cl-working three-body-loader:not([paused])").count(), 0);
 	await page.emulateMedia({ reducedMotion: "reduce" });
 	await ring.waitFor({ state: "hidden" });
+	await retry.locator('[data-tb-motif="02"]').waitFor({ state: "hidden" });
 	await retry.getByRole("timer").waitFor();
 	const cancel = retry.getByRole("button", { name: "取消重试" });
 	await cancel.press("Enter");
@@ -237,6 +239,36 @@ export async function verifyExecutionMotion({ page, project, application, snapsh
 	await group.press("Enter");
 	await long.waitFor({ state: "hidden" });
 	console.log("✓ 20 completed tools shown without height interpolation", height);
+
+	// Verify 4D Turn Diagnostics (05/12/24/42/48), Sandbox Black Domain (19), Telemetry HUD (13/26/37), and 48-Concept Atlas
+	const turnDiagBtn = page.locator('.cc-tb-diag-trigger[data-tb-motif="24"]').last();
+	await turnDiagBtn.click();
+	const turnDiagPanel = page.locator('.cc-tb-turn-diag-panel[data-tb-motif="24"]').last();
+	await turnDiagPanel.locator('[data-tb-motif="05"]').waitFor();
+	await turnDiagPanel.locator('[data-tb-motif="12"]').waitFor();
+	await shot("four-dim-diagnostics");
+	await turnDiagBtn.click();
+
+	const sandboxBtn = page.getByRole("button", { name: "命令沙箱设置", exact: true });
+	await sandboxBtn.click();
+	await page.locator(".cc-sandbox-popover").waitFor();
+	await page.keyboard.press("Escape");
+
+	await openMore("命令面板");
+	const paletteInput = page.locator(".cc-command-palette input");
+	await paletteInput.waitFor();
+	await paletteInput.fill("三体交互动效图鉴");
+	await page.keyboard.press("Enter");
+	const atlas = page.locator(".cc-tb-atlas");
+	await atlas.waitFor();
+	assert.equal(await atlas.locator(".cc-tb-atlas-card").count(), 48, "all 48 Three-Body concepts must be registered in the Atlas");
+	await atlas.getByRole("tab", { name: "原舍弃已融入 (17)" }).click();
+	assert.equal(await atlas.locator(".cc-tb-atlas-card").count(), 17, "all 17 previously discarded animations must be integrated");
+	await atlas.locator(".cc-tb-atlas-card").first().click();
+	await shot("three-body-atlas-48");
+	await page.keyboard.press("Escape");
+	await atlas.waitFor({ state: "detached" });
+	console.log("✓ all 48 Three-Body animations verified across functional surfaces and interactive Atlas");
 }
 
 export async function verifyReviewFocus(page) {

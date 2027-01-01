@@ -4,6 +4,7 @@ import { workspaceLineTarget } from "../src/editor-path.ts";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { dockPresentation, liveOutput, subscriptionWait } from "../src/renderer/run-status.ts";
 import { retryTick } from "../src/renderer/retry-tick.ts";
+import { renderThreeBodyScene, THREE_BODY_CATALOG } from "../src/renderer/three-body-catalog.ts";
 import { transcript } from "../src/transcript.ts";
 
 const progress = { start: 1000, activeAt: 2000, bodyAt: 2000, packetAt: 17000, bodyChars: 1,
@@ -55,4 +56,64 @@ test("line links stay inside their own project and ignore unusable destinations"
 		assert.equal(workspaceLineTarget("/work/repo", path, 7), undefined);
 	}
 	for (const line of [undefined, -1, 0, 1.2, Infinity]) assert.equal(workspaceLineTarget("/repo", "src/file", line), undefined);
+});
+
+test("all 48 Three-Body animations are cataloged across all four tiers and render cleanly across keyframe times", () => {
+	assert.equal(THREE_BODY_CATALOG.length, 48);
+	const ids = THREE_BODY_CATALOG.map((item) => item.id);
+	assert.deepEqual(ids, Array.from({ length: 48 }, (_, i) => String(i + 1).padStart(2, "0")));
+	assert.equal(THREE_BODY_CATALOG.filter((c) => c.originTier === "首批").length, 5);
+	assert.equal(THREE_BODY_CATALOG.filter((c) => c.originTier === "详情").length, 18);
+	assert.equal(THREE_BODY_CATALOG.filter((c) => c.originTier === "储备").length, 8);
+	assert.equal(THREE_BODY_CATALOG.filter((c) => c.originTier === "舍弃").length, 17);
+
+	let drawOps = 0;
+	const gradient = { addColorStop() {} };
+	const mockCtx = {
+		globalAlpha: 1,
+		lineWidth: 1,
+		strokeStyle: "",
+		fillStyle: "",
+		lineCap: "round",
+		lineJoin: "round",
+		font: "",
+		textAlign: "center",
+		resetTransform() {},
+		clearRect() {},
+		createRadialGradient: () => gradient,
+		createLinearGradient: () => gradient,
+		fillRect() { drawOps++; },
+		translate() {},
+		scale() {},
+		rotate() {},
+		save() {},
+		restore() {},
+		beginPath() {},
+		closePath() {},
+		moveTo() {},
+		lineTo() {},
+		bezierCurveTo() {},
+		arc() { drawOps++; },
+		ellipse() { drawOps++; },
+		roundRect() { drawOps++; },
+		clip() {},
+		fill() { drawOps++; },
+		stroke() { drawOps++; },
+		fillText() { drawOps++; },
+	};
+	const mockCanvas = {
+		width: 690,
+		height: 345,
+		getContext: () => mockCtx,
+	} as unknown as HTMLCanvasElement;
+
+	for (const concept of THREE_BODY_CATALOG) {
+		assert.ok(concept.thumbTime >= 0 && concept.thumbTime <= 6, `valid thumbTime for ${concept.id}`);
+		assert.ok(concept.surface.length > 2, `surface bound for ${concept.id}`);
+		for (const t of [0, concept.thumbTime, 6]) {
+			const before = drawOps;
+			renderThreeBodyScene(mockCanvas, concept.index, t);
+			assert.ok(drawOps > before, `scene ${concept.id} rendered draw operations at t=${t}`);
+		}
+	}
 });

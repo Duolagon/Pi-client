@@ -4,6 +4,7 @@ import { Modal } from "../prototype/ui.tsx";
 import { SlidingTabList } from "./SegmentedTabs.tsx";
 import type { CliSessionHistoryItem, Conversation, SessionTreeResult, Snapshot } from "../shared.ts";
 import type { ComposerDraft } from "../composer-draft.ts";
+import { DehydrateScrollMotif, StoneCarvingMotif, TidalBifurcationMotif } from "./three-body-motifs.tsx";
 
 type TreeNode = SessionTreeResult["tree"][number];
 
@@ -315,7 +316,12 @@ export function SessionsDialog({
 							<span>{info.badge}</span>
 						</span>
 						<span className="cc-tree-node-text" title={info.text}>{info.text}</span>
-						{splits && <span className="cc-source-tag">{children.length} 个分支</span>}
+						{splits && (
+							<span className="cc-source-tag" style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
+								<TidalBifurcationMotif branches={children.length} />
+								<span>{children.length} 个分支</span>
+							</span>
+						)}
 						{isLeaf && <span className="cc-source-tag cc-leaf-tag">当前位置</span>}
 						{!isLeaf && inLineage && <span className="cc-source-tag muted">当前主线</span>}
 						{info.time && <time className="cc-tree-node-time">{info.time}</time>}
@@ -391,6 +397,12 @@ export function SessionsDialog({
 							</button>
 						</div>
 					</div>
+					{previewId && !activeLineage.has(previewId) && (
+						<div className="cc-tb-divergence-bar">
+							<TidalBifurcationMotif branches={2} />
+							<span>正在预览与当前主线分离的分支路径（仅预览，点击节点右侧「跳转」或「分叉」才会切换）</span>
+						</div>
+					)}
 					<div className="cc-list-scroll cc-session-tree-list">
 						{treeLoading && !treeData ? (
 							<div className="cc-skeleton-stack" role="status">
@@ -409,6 +421,13 @@ export function SessionsDialog({
 
 			{tab === "cli" && (
 				<div className="cc-controls-body">
+					<div className="cc-rewind-head">
+						<span className="cc-tb-stone-chip">
+							<StoneCarvingMotif />
+							<span>本机 CLI 离线会话记录（可随时导入并恢复到桌面端继续协作）</span>
+						</span>
+						<DehydrateScrollMotif open={cliSessions.length > 0} />
+					</div>
 					<div className="cc-list-scroll">
 						{cliSessions.map((item) => (
 							<div key={item.token} className="cc-tool-ctrl-row">

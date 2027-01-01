@@ -4,6 +4,7 @@ import { Modal } from "../prototype/ui.tsx";
 import { UnifiedDiffView } from "./DiffView.tsx";
 import { SurfacePresence } from "./Presence.tsx";
 import type { GitCheckpoint, GitCheckpointDiff } from "../shared.ts";
+import { BunkerCoverageBar } from "./three-body-motifs.tsx";
 import "./checkpoints-dialog.css";
 
 function formatTime(ts: number): string {
@@ -180,18 +181,21 @@ export function CheckpointsDialog({
 							</div>
 						)}
 						{activeCp && (
-							<div className="cc-rewind-head">
-								<div>
-									<strong>{activeCp.label || "检查点"}</strong>
-									<span className="cc-rewind-sub"> · {activeCp.changes.length} 个文件</span>
-									{Boolean(activeCp.excludedFiles) && (
-										<p className="subtle-note">有 {activeCp.excludedFiles} 个路径未纳入快照。恢复时会保留嵌套仓库、特殊路径和超出容量的文件。</p>
-									)}
+							<>
+								<div className="cc-rewind-head">
+									<div>
+										<strong>{activeCp.label || "检查点"}</strong>
+										<span className="cc-rewind-sub"> · {activeCp.changes.length} 个文件</span>
+										{Boolean(activeCp.excludedFiles) && (
+											<p className="subtle-note">有 {activeCp.excludedFiles} 个路径未纳入快照。恢复时会保留嵌套仓库、特殊路径和超出容量的文件。</p>
+										)}
+									</div>
+									<button type="button" className="secondary-button" disabled={!canRestore} onClick={() => requestRestore()}>
+										<RotateCcw size={13} /> {activeCp.excludedFiles ? "恢复已记录的改动" : "全部恢复到此检查点"}
+									</button>
 								</div>
-								<button type="button" className="secondary-button" disabled={!canRestore} onClick={() => requestRestore()}>
-									<RotateCcw size={13} /> {activeCp.excludedFiles ? "恢复已记录的改动" : "全部恢复到此检查点"}
-								</button>
-							</div>
+								<BunkerCoverageBar coveredFiles={activeCp.changes.length} excludedFiles={activeCp.excludedFiles ?? 0} />
+							</>
 						)}
 						{activeCp?.status === "pending" && <p className="subtle-note">检查点仍在记录，任务结束后可查看。</p>}
 						{readOnly && activeCp && <p className="subtle-note">在可写模式下可以恢复工作区文件。</p>}

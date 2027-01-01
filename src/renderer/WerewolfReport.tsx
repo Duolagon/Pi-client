@@ -20,6 +20,7 @@ import {
 	werewolfMetrics,
 	type WerewolfClaimCategory,
 } from "./werewolf-view.ts";
+import { SophonColliderBadge, StarSpellCoordinateChip, SuspicionChainProvenance, WallbreakerFocusMotif } from "./three-body-motifs.tsx";
 import "./werewolf.css";
 
 const REVIEW_LABELS = {
@@ -635,6 +636,7 @@ export function WerewolfReportDialog({
 }) {
 	const [filter, setFilter] = useState<ClaimFilter>("all");
 	const [batchReplaySeq, setBatchReplaySeq] = useState(0);
+	const [focusedClaimId, setFocusedClaimId] = useState<string>();
 	const metrics = werewolfMetrics(review.claims, review.requests);
 	const tone = reviewTone(review);
 	const tarot = TAROT_ROLE[tone];
@@ -728,6 +730,21 @@ export function WerewolfReportDialog({
 					{replayableCount > 0 && <small>可重放 {replayableCount} 项证据，核对原始快照。</small>}
 				</div>
 				<ReceiptList review={review} />
+				{(() => {
+					const withSources = review.claims.filter((c) => Boolean(c.evidence?.source));
+					if (!withSources.length) return null;
+					const bySrc = new Map<string, number>();
+					for (const c of withSources) {
+						const key = c.evidence!.source!;
+						bySrc.set(key, (bySrc.get(key) ?? 0) + 1);
+					}
+					return (
+						<SuspicionChainProvenance
+							totalCitations={withSources.length}
+							sources={[...bySrc.entries()].map(([id, count]) => ({ id, label: id, count }))}
+						/>
+					);
+				})()}
 				{review.scopeIncomplete && <p className="subtle-note">需求或回复超过核验容量，以下仅覆盖部分内容。</p>}
 				{review.requests?.length ? (
 					<details className="cc-ww-coverage">
@@ -807,16 +824,20 @@ export function WerewolfReportDialog({
 							return (
 								<li
 									key={claim.id}
+									data-wallbreaker={focusedClaimId === claim.id ? "focused" : undefined}
 									className={`cc-ww-claim-card cat-${cat}`}
 									style={{ "--claim-i": index } as CSSProperties}
+									onClick={() => setFocusedClaimId(claim.id)}
+									onFocusCapture={() => setFocusedClaimId(claim.id)}
 								>
 									<div className="cc-ww-claim-head">
-										<h3>
+										<h3 style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+											<WallbreakerFocusMotif active={focusedClaimId === claim.id} />
 											<span className={`cc-ww-claim-pill ${cat} ${cat === "gap" ? "is-gap" : ""}`.trim()}>
 												{cat === "gap" ? "回复未提及" : CLAIM_LABELS[cat]}
 											</span>
 											{" · "}
-											{claim.description}
+											<span>{claim.description}</span>
 										</h3>
 										<div className="cc-ww-claim-actions">
 											{claim.quote && onJump && (
@@ -847,6 +868,7 @@ export function WerewolfReportDialog({
 										<div className="cc-ww-probe-formula" aria-label="可执行探针签名">
 											<span className="cc-ww-probe-kind">{probeInfo.badge}</span>
 											<code>{probeInfo.formula}</code>
+											<StarSpellCoordinateChip coordinate={`${review.revision?.slice(0, 12) ?? "HEAD"}:${probeInfo.formula}`} />
 										</div>
 									)}
 									<ClaimEvidence claim={claim} facts={review.facts} onOpenFile={onOpenFile} />
@@ -854,7 +876,13 @@ export function WerewolfReportDialog({
 										<DisputeControl reviewId={review.id} claim={claim} onDispute={onDispute} />
 									)}
 									{claim.recheck && <div className="cc-ww-recheck" role="status">
-										<strong>新版本复测 · {claim.recheck.status === "verified" ? "原用例通过" : claim.recheck.status === "contradicted" ? "仍失败" : "不可确认"}</strong>
+										<div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
+											<strong>新版本复测 · {claim.recheck.status === "verified" ? "原用例通过" : claim.recheck.status === "contradicted" ? "仍失败" : "不可确认"}</strong>
+											<SophonColliderBadge
+												consistent={claim.recheck.status === "verified"}
+												label={claim.recheck.status === "verified" ? "复测轨迹收敛" : "多次运行仍存差异"}
+											/>
+										</div>
 										<small>{new Date(claim.recheck.createdAt).toLocaleString()} · {claim.recheck.revision?.slice(0, 12) ?? "无版本"}</small>
 										<span>{claim.recheck.evidence.summary} {claim.recheck.evidence.actual !== undefined && `实测 ${claim.recheck.evidence.actual}`}</span>
 									</div>}

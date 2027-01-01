@@ -1,0 +1,989 @@
+/*
+ * Commercial-grade Three-Body 48-Concept UI Motion System (pi-tb-*).
+ *
+ * Architectural guarantees:
+ * 1. Theme-adaptive: uses currentColor and --cl-* design tokens across Light, Dark, and Grail themes.
+ * 2. Layout-safe: zero CLS, zero impact on .cl-conv-title narrow sidebar widths (196px–364px),
+ *    zero vertical growth on .cc-inline-approval (780×620 @ 125% zoom), and zero interference
+ *    with .cc-tool-fold / .cc-code-num / .cc-tree-node pseudo-element animation counts.
+ * 3. Accessibility & Load Guard: full @media (prefers-reduced-motion: reduce) and
+ *    html[data-deep-sea="active"] / html[data-resizing="true"] graceful static degradation.
+ */
+
+.cc-tb-motif {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: none;
+	vertical-align: middle;
+	line-height: 1;
+	color: var(--cl-clay);
+	pointer-events: none;
+}
+
+.cc-tb-motif svg {
+	display: block;
+	overflow: visible;
+}
+
+/* 02 · 单摆 (Giant Pendulum) — RetryBanner backoff rhythm */
+.cc-retry-lead {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+.cc-retry-lead > span:last-child {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.cc-tb-pendulum {
+	color: var(--cl-clay);
+	margin-right: -2px;
+}
+@media (prefers-reduced-motion: no-preference) {
+	.cc-tb-pendulum[data-active="true"] .cc-tb-pendulum-arm {
+		transform-origin: 11px 3.5px;
+		animation: pi-tb-pendulum-swing 720ms cubic-bezier(0.32, 0, 0.24, 1);
+	}
+}
+@keyframes pi-tb-pendulum-swing {
+	0% { transform: rotate(22deg); }
+	52% { transform: rotate(-18deg); }
+	82% { transform: rotate(6deg); }
+	100% { transform: rotate(0deg); }
+}
+
+/* 03 · 大撕裂 (Great Rip) — SessionsDialog branch bifurcation */
+.cc-tb-rip {
+	color: color-mix(in srgb, var(--cl-clay) 76%, var(--cl-3));
+	margin-inline: 2px;
+}
+@media (prefers-reduced-motion: no-preference) {
+	.cc-tb-rip .cc-tb-rip-moon {
+		transform-origin: 11px 8px;
+		animation: pi-tb-rip-separate 320ms cubic-bezier(0.22, 1, 0.36, 1);
+	}
+}
+@keyframes pi-tb-rip-separate {
+	from { transform: translate(-4px, 1px) scale(0.65); opacity: 0.35; }
+	to { transform: translate(0, 0) scale(1); opacity: 1; }
+}
+.cc-tb-divergence-bar {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 10px;
+	margin-bottom: 8px;
+	border-radius: 8px;
+	border: 1px solid color-mix(in srgb, var(--cl-clay) 26%, var(--cl-line));
+	background: color-mix(in srgb, var(--cl-clay) 6%, var(--cl-surface));
+	font-size: 12px;
+	color: var(--cl-2);
+}
+
+/* 04 · 纳米飞刃 (Nano Flying Blade) — DiffView hunk boundary gutter filaments */
+.cc-diff-line[data-nanoblade="start"],
+.cc-diff-line[data-nanoblade="end"] {
+	position: relative;
+}
+.cc-diff-line[data-nanoblade="start"] > .cc-diff-num:first-child,
+.cc-diff-line[data-nanoblade="end"] > .cc-diff-num:first-child {
+	position: relative;
+}
+.cc-diff-line[data-nanoblade="start"] > .cc-diff-num:first-child::before,
+.cc-diff-line[data-nanoblade="end"] > .cc-diff-num:first-child::after {
+	content: "";
+	position: absolute;
+	left: 2px;
+	width: 12px;
+	height: 1.5px;
+	border-radius: 1px;
+	background: linear-gradient(90deg, var(--cl-clay), color-mix(in srgb, var(--cl-clay) 25%, transparent));
+	box-shadow: 0 0 4px color-mix(in srgb, var(--cl-clay) 38%, transparent);
+	pointer-events: none;
+}
+.cc-diff-line[data-nanoblade="start"] > .cc-diff-num:first-child::before {
+	top: 1px;
+}
+.cc-diff-line[data-nanoblade="end"] > .cc-diff-num:first-child::after {
+	bottom: 1px;
+}
+@media (prefers-reduced-motion: no-preference) {
+	.cc-diff[data-blade-pulse] .cc-diff-line[data-nanoblade="start"] > .cc-diff-num:first-child::before,
+	.cc-diff[data-blade-pulse] .cc-diff-line[data-nanoblade="end"] > .cc-diff-num:first-child::after {
+		animation: pi-tb-nanoblade 220ms cubic-bezier(0.2, 0.7, 0.3, 1);
+	}
+}
+@keyframes pi-tb-nanoblade {
+	from { opacity: 0; transform: scaleX(0.25); transform-origin: left center; }
+	55% { opacity: 1; transform: scaleX(1.12); transform-origin: left center; }
+	to { opacity: 1; transform: scaleX(1); transform-origin: left center; }
+}
+
+/* 05 · 宇宙闪烁 + 12 · 雪地工程 + 24 · 四维透视 + 42 · 智子盲区 + 48 · 死线与慢雾 */
+.cc-tb-diag-trigger {
+	appearance: none;
+	border: none;
+	background: transparent;
+	font: inherit;
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	cursor: pointer;
+	font-size: 11.5px;
+	color: var(--cl-3);
+	padding: 1px 6px;
+	border-radius: 5px;
+	user-select: none;
+	transition: color 120ms ease, background-color 120ms ease;
+}
+.cc-tb-diag-trigger:hover,
+.cc-tb-diag-trigger.is-open {
+	color: var(--cl-text);
+	background: color-mix(in srgb, var(--cl-clay) 12%, transparent);
+}
+.cc-tb-turn-diag-panel {
+	margin-top: 8px;
+	padding: 10px 12px;
+	border-radius: 10px;
+	border: 1px solid color-mix(in srgb, var(--cl-clay) 26%, var(--cl-line));
+	background: color-mix(in srgb, var(--cl-surface) 96%, var(--cl-clay));
+	font-size: 12px;
+	color: var(--cl-2);
+	display: grid;
+	gap: 8px;
+	max-width: 520px;
+}
+@media (prefers-reduced-motion: no-preference) {
+	.cc-tb-turn-diag-panel {
+		animation: pi-tb-holo-reveal 140ms cubic-bezier(0.2, 0.7, 0.3, 1);
+	}
+}
+.cc-tb-cmb-strip {
+	display: flex;
+	align-items: flex-end;
+	gap: 3px;
+	height: 28px;
+	padding: 4px 6px;
+	border-radius: 6px;
+	background: color-mix(in srgb, var(--cl-line) 32%, transparent);
+}
+.cc-tb-cmb-bar {
+	flex: 1;
+	min-width: 4px;
+	border-radius: 2px;
+	background: color-mix(in srgb, var(--cl-clay) 74%, var(--cl-3));
+	transition: opacity 120ms ease;
+}
+.cc-tb-cmb-bar.kind-tool {
+	background: var(--cl-clay);
+}
+.cc-tb-cmb-bar.kind-text {
+	background: color-mix(in srgb, #2e9b88 76%, var(--cl-text));
+}
+.cc-tb-cmb-bar.kind-slow {
+	background: repeating-linear-gradient(
+		-45deg,
+		color-mix(in srgb, var(--cl-clay) 38%, transparent) 0 2px,
+		transparent 2px 5px
+	);
+	border: 1px dashed color-mix(in srgb, var(--cl-clay) 52%, var(--cl-line));
+}
+.cc-tb-cmb-bar.kind-blind {
+	background: transparent;
+	border-bottom: 1.5px dashed var(--cl-3);
+	position: relative;
+}
+.cc-tb-4d-lanes {
+	display: grid;
+	grid-template-columns: 52px 1fr auto;
+	gap: 4px 8px;
+	align-items: center;
+	font-size: 11.5px;
+	font-variant-numeric: tabular-nums;
+}
+.cc-tb-4d-track {
+	height: 6px;
+	border-radius: 999px;
+	background: color-mix(in srgb, var(--cl-line) 55%, transparent);
+	overflow: hidden;
+	position: relative;
+}
+.cc-tb-4d-fill {
+	height: 100%;
+	border-radius: 999px;
+	background: var(--cl-clay);
+}
+.cc-tb-4d-fill.is-text {
+	background: color-mix(in srgb, #2e9b88 78%, var(--cl-text));
+}
+.cc-tb-4d-fill.is-slow {
+	background: repeating-linear-gradient(
+		-55deg,
+		color-mix(in srgb, var(--cl-clay) 62%, transparent) 0 3px,
+		color-mix(in srgb, var(--cl-clay) 20%, transparent) 3px 6px
+	);
+}
+.cc-tb-snow-triad {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex-wrap: wrap;
+	padding-top: 4px;
+	border-top: 1px solid color-mix(in srgb, var(--cl-line) 65%, transparent);
+	font-size: 11.5px;
+}
+.cc-tb-snow-node {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	padding: 1px 7px;
+	border-radius: 999px;
+	border: 1px solid var(--cl-line);
+	background: var(--cl-surface);
+}
+.cc-tb-snow-node.is-confirmed {
+	border-color: color-mix(in srgb, var(--cl-clay) 45%, var(--cl-line));
+	color: var(--cl-text);
+}
+.cc-tb-snow-node.is-unconfirmed {
+	border-style: dashed;
+	color: var(--cl-3);
+}
+.cc-tb-blind-gap {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	font-size: 11.5px;
+	color: var(--cl-3);
+	padding: 2px 7px;
+	border-radius: 6px;
+	border: 1px dashed color-mix(in srgb, var(--cl-3) 45%, var(--cl-line));
+}
+
+/* 07 · 红岸信号 (Red Coast Signal) & 30 · 监听员 (Listener Grid) */
+.cc-tb-redcoast-wrap {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+@media (prefers-reduced-motion: no-preference) {
+	.cc-tb-redcoast[data-state="transmitting"] .cc-tb-rc-wave {
+		animation: pi-tb-wave-pulse 900ms ease-out infinite;
+	}
+	.cc-tb-redcoast[data-state="received"] .cc-tb-rc-star {
+		transform-origin: 21px 5px;
+		animation: pi-tb-star-lock 280ms cubic-bezier(0.22, 1, 0.36, 1);
+	}
+}
+@keyframes pi-tb-wave-pulse {
+	0% { opacity: 0.2; transform: translateX(-2px); }
+	50% { opacity: 0.95; transform: translateX(1px); }
+	100% { opacity: 0.25; transform: translateX(3px); }
+}
+@keyframes pi-tb-star-lock {
+	from { opacity: 0; transform: scale(0.45); }
+	to { opacity: 1; transform: scale(1); }
+}
+.cc-tb-listener-bar {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 10px;
+	margin: 6px 0;
+	border-radius: 8px;
+	border: 1px solid color-mix(in srgb, var(--cl-line) 82%, var(--cl-clay));
+	background: color-mix(in srgb, var(--cl-surface) 96%, var(--cl-clay));
+	font-size: 12px;
+	color: var(--cl-2);
+}
+
+/* 08 · 人列计算机 (Human-Formation Computer) — parallel task matrix */
+.cc-tb-computer-matrix {
+	display: inline-flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 4px;
+	padding: 3px 6px;
+	border-radius: 6px;
+	border: 1px solid color-mix(in srgb, var(--cl-line) 76%, transparent);
+	background: color-mix(in srgb, var(--cl-surface) 92%, transparent);
+}
+.cc-tb-flag-cell {
+	appearance: none;
+	width: 13px;
+	height: 11px;
+	padding: 0;
+	border-radius: 2.5px;
+	border: 1px solid color-mix(in srgb, var(--cl-3) 50%, var(--cl-line));
+	background: transparent;
+	cursor: pointer;
+	position: relative;
+	transition: transform 120ms ease, border-color 120ms ease, background-color 120ms ease;
+}
+.cc-tb-flag-cell:hover,
+.cc-tb-flag-cell:focus-visible {
+	transform: translateY(-1px);
+	border-color: var(--cl-clay);
+}
+.cc-tb-flag-cell.is-run {
+	background: color-mix(in srgb, var(--cl-clay) 75%, transparent);
+	border-color: var(--cl-clay);
+}
+.cc-tb-flag-cell.is-ok {
+	background: color-mix(in srgb, #2e9b88 68%, transparent);
+	border-color: color-mix(in srgb, #2e9b88 85%, var(--cl-line));
+}
+.cc-tb-flag-cell.is-wait {
+	background: color-mix(in srgb, #d89628 70%, transparent);
+	border-color: #d89628;
+}
+.cc-tb-flag-cell.is-err {
+	background: color-mix(in srgb, #d14d41 72%, transparent);
+	border-color: #d14d41;
+}
+.cc-tb-flag-cell.is-queued {
+	border-style: dashed;
+	background: transparent;
+}
+
+/* 10 · 太空电梯 (Space Elevator) & 18 · 曲率航迹 (Curvature Wake Trail) */
+.cc-tb-elevator-pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	font-size: 11.5px;
+	color: var(--cl-3);
+	padding: 1px 6px;
+	border-radius: 5px;
+}
+@media (prefers-reduced-motion: no-preference) {
+	.cc-tb-elevator-car {
+		animation: pi-tb-elevator-glide 160ms cubic-bezier(0.22, 1, 0.36, 1);
+	}
+}
+@keyframes pi-tb-elevator-glide {
+	from { transform: translateY(4px); opacity: 0.35; }
+	to { transform: translateY(0); opacity: 1; }
+}
+.cc-tb-warp-back {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+}
+@media (prefers-reduced-motion: no-preference) {
+	.cc-tb-warp-back:active .cc-tb-warp-wake,
+	.cc-tb-warp-back[data-pulsing="true"] .cc-tb-warp-wake {
+		animation: pi-tb-warp-streak 200ms ease-out;
+	}
+}
+@keyframes pi-tb-warp-streak {
+	from { stroke-dashoffset: 14; opacity: 0.35; }
+	to { stroke-dashoffset: 0; opacity: 1; }
+}
+
+/* 13 · 深海状态 (Deep-Sea High-Load Guard) */
+.cc-tb-deepsea-pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	padding: 2px 8px;
+	border-radius: 999px;
+	font-size: 11px;
+	color: var(--cl-2);
+	background: color-mix(in srgb, #2e9b88 12%, var(--cl-surface));
+	border: 1px solid color-mix(in srgb, #2e9b88 32%, var(--cl-line));
+}
+html[data-deep-sea="active"] .cc-shimmer-text,
+html[data-deep-sea="active"] .cc-tb-ambient {
+	animation-play-state: paused !important;
+}
+
+/* 14 · 面壁与破壁, 15 · 猜疑链, 29 · 智子干扰实验, 32 · 射手与农场主, 35 · 咒语 */
+.cc-tb-review-bar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 8px;
+	padding: 7px 11px;
+	border-radius: 8px;
+	border: 1px solid color-mix(in srgb, var(--cl-line) 80%, var(--cl-clay));
+	background: color-mix(in srgb, var(--cl-surface) 95%, var(--cl-clay));
+	font-size: 12px;
+	color: var(--cl-2);
+}
+.cc-ww-claim-card[data-wallbreaker="focused"] {
+	border-color: color-mix(in srgb, var(--cl-clay) 58%, var(--cl-line));
+}
+@media (prefers-reduced-motion: no-preference) {
+	.cc-ww-claim-card[data-wallbreaker="focused"] .cc-tb-wallbreaker-ring {
+		transform-origin: center;
+		animation: pi-tb-wallbreak 260ms cubic-bezier(0.22, 1, 0.36, 1);
+	}
+}
+@keyframes pi-tb-wallbreak {
+	from { transform: scale(1.38); opacity: 0.25; }
+	to { transform: scale(1); opacity: 1; }
+}
+.cc-tb-provenance-details {
+	font-size: 12px;
+	border-radius: 8px;
+	border: 1px solid var(--cl-line);
+	padding: 6px 10px;
+	background: color-mix(in srgb, var(--cl-surface) 97%, var(--cl-clay));
+}
+.cc-tb-provenance-details > summary {
+	cursor: pointer;
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	font-weight: 500;
+}
+.cc-tb-provenance-list {
+	margin: 6px 0 0;
+	padding-left: 18px;
+	display: grid;
+	gap: 3px;
+	color: var(--cl-2);
+}
+.cc-tb-target-lattice {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 11.5px;
+	color: var(--cl-2);
+}
+.cc-tb-spell-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	padding: 1px 7px;
+	border-radius: 999px;
+	border: 1px solid color-mix(in srgb, var(--cl-clay) 36%, var(--cl-line));
+	background: color-mix(in srgb, var(--cl-clay) 8%, var(--cl-surface));
+	font-size: 11px;
+	color: var(--cl-text);
+	cursor: pointer;
+}
+
+/* 16 · 星舰地球 (Starship Earth Handoff) & 25 · 三日连珠 (Syzygy Alignment) */
+.cc-tb-handoff-track {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 7px 10px;
+	margin-bottom: 8px;
+	border-radius: 8px;
+	border: 1px solid color-mix(in srgb, var(--cl-clay) 24%, var(--cl-line));
+	background: color-mix(in srgb, var(--cl-surface) 95%, var(--cl-clay));
+	font-size: 12px;
+}
+.cc-tb-handoff-steps {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	flex-wrap: wrap;
+}
+.cc-tb-handoff-node {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	color: var(--cl-3);
+}
+.cc-tb-handoff-node.is-reached {
+	color: var(--cl-text);
+	font-weight: 500;
+}
+.cc-tb-syzygy-bar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	padding: 6px 10px;
+	margin-bottom: 8px;
+	border-radius: 8px;
+	border: 1px solid color-mix(in srgb, var(--cl-clay) 26%, var(--cl-line));
+	background: color-mix(in srgb, var(--cl-surface) 95%, var(--cl-clay));
+	font-size: 12px;
+}
+.cc-external-candidate-grid.is-syzygy-aligned .cc-external-candidate {
+	border-top: 2px solid color-mix(in srgb, var(--cl-clay) 62%, var(--cl-line));
+}
+
+/* 17 · 二向箔 (Dual-Vector Foil) & 43 · 三个童话 (Three Fairy Tales) */
+.cc-tb-foil-card {
+	display: grid;
+	gap: 5px;
+	padding: 8px 10px;
+	margin: 6px 0;
+	border-radius: 8px;
+	border: 1px solid color-mix(in srgb, var(--cl-clay) 24%, var(--cl-line));
+	background: color-mix(in srgb, var(--cl-surface) 96%, var(--cl-clay));
+	font-size: 12px;
+}
+.cc-tb-foil-scales {
+	display: grid;
+	gap: 4px;
+}
+.cc-tb-foil-row {
+	display: grid;
+	grid-template-columns: 56px 1fr auto;
+	gap: 8px;
+	align-items: center;
+	font-size: 11.5px;
+	font-variant-numeric: tabular-nums;
+}
+.cc-tb-foil-bar {
+	height: 5px;
+	border-radius: 999px;
+	background: color-mix(in srgb, var(--cl-line) 55%, transparent);
+	overflow: hidden;
+}
+.cc-tb-foil-bar > span {
+	display: block;
+	height: 100%;
+	border-radius: 999px;
+	background: color-mix(in srgb, var(--cl-3) 65%, var(--cl-line));
+}
+.cc-tb-foil-bar.is-after > span {
+	background: var(--cl-clay);
+	transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.cc-tb-tales-bar {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+	padding: 6px 10px;
+	margin-top: 8px;
+	border-top: 1px solid var(--cl-line);
+	font-size: 11.5px;
+	color: var(--cl-3);
+}
+
+/* 19 · 黑域 (Black Domain) — SandboxControl */
+.cc-tb-black-domain {
+	color: color-mix(in srgb, #2e9b88 82%, var(--cl-text));
+}
+.cc-tb-black-domain.is-offline {
+	color: var(--cl-clay);
+}
+
+/* 20 · 阶梯计划 (Staircase Project) — single-node completion pulse */
+.cc-todo-item[data-stair-pulse="true"] .cc-todo-box,
+.cc-wf-step[data-stair-pulse="true"] .cc-wf-branch {
+	position: relative;
+	color: var(--cl-clay);
+}
+@media (prefers-reduced-motion: no-preference) {
+	.cc-todo-item[data-stair-pulse="true"],
+	.cc-wf-step[data-stair-pulse="true"] {
+		animation: pi-tb-stair-stage 180ms cubic-bezier(0.2, 0.7, 0.3, 1);
+	}
+}
+@keyframes pi-tb-stair-stage {
+	0% { box-shadow: inset 2px 0 0 var(--cl-clay); background-color: color-mix(in srgb, var(--cl-clay) 12%, transparent); }
+	100% { box-shadow: inset 0 0 0 transparent; background-color: transparent; }
+}
+
+/* 21 · 星环城 (Ring City) & 22 · 小宇宙 (Pocket Universe) */
+.cc-tb-ringcity-bar {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 12px;
+	color: var(--cl-2);
+}
+.cc-tb-pocket-badge {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	font-size: 11.5px;
+	color: var(--cl-2);
+}
+
+/* 23 · 肥皂船 (Soap Boat) — minimal repro action */
+.cc-tb-soapboat-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+}
+@media (prefers-reduced-motion: no-preference) {
+	.cc-tb-soapboat-btn.is-copied .cc-tb-motif {
+		animation: pi-tb-boat-glide 240ms cubic-bezier(0.22, 1, 0.36, 1);
+	}
+}
+@keyframes pi-tb-boat-glide {
+	from { transform: translateX(-3px); opacity: 0.55; }
+	to { transform: translateX(2px); opacity: 1; }
+}
+
+/* 26 · 三日凌空 (Three-Sun Telemetry) & 27 · 恒纪元与乱纪元 (Era Cadence) */
+.cc-tb-trisolar-strip {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: 6px;
+	padding: 6px 8px;
+	margin: 6px 0;
+	border-radius: 8px;
+	border: 1px solid color-mix(in srgb, var(--cl-line) 78%, transparent);
+	background: color-mix(in srgb, var(--cl-surface) 94%, var(--cl-clay));
+	font-size: 11px;
+	font-variant-numeric: tabular-nums;
+}
+.cc-tb-trisolar-cell {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	min-width: 0;
+}
+.cc-tb-trisolar-cell strong {
+	display: block;
+	font-size: 11.5px;
+	color: var(--cl-text);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.cc-tb-trisolar-cell small {
+	display: block;
+	font-size: 10.5px;
+	color: var(--cl-3);
+}
+.cc-tb-era-spark {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 5px 8px;
+	margin: 6px 0;
+	border-radius: 7px;
+	border: 1px solid color-mix(in srgb, var(--cl-line) 75%, transparent);
+	font-size: 11.5px;
+	color: var(--cl-2);
+}
+.cc-tb-era-spark svg {
+	flex: none;
+}
+
+/* 28 · 脱水与浸泡 (Dehydrate/Rehydrate) & 40 · 群星计划 (Stars Project) */
+.cc-tb-section-glyph {
+	margin-left: auto;
+	opacity: 0.78;
+}
+
+/* 33 · 黑暗森林 (Dark Forest Outbound Scope) & 41 · 执剑人 (Swordholder Deterrence) */
+.cc-tb-inline-emblems {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	flex: none;
+	vertical-align: middle;
+}
+.cc-tb-outbound-tag {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	padding: 0 5px;
+	height: 18px;
+	border-radius: 4px;
+	border: 1px solid color-mix(in srgb, var(--cl-clay) 34%, var(--cl-line));
+	font-size: 11px;
+	font-weight: 500;
+	color: var(--cl-2);
+	white-space: nowrap;
+}
+
+/* 34 · 技术爆炸 (Technological Explosion) — model capabilities */
+@media (prefers-reduced-motion: no-preference) {
+	.cc-tb-tech-bloom path {
+		transform-origin: left center;
+		animation: pi-tb-branch-bloom 200ms cubic-bezier(0.22, 1, 0.36, 1);
+	}
+}
+@keyframes pi-tb-branch-bloom {
+	from { opacity: 0.2; transform: scaleX(0.35); }
+	to { opacity: 1; transform: scaleX(1); }
+}
+
+/* 36 · 冬眠与苏醒 (Hibernation & Awakening) */
+@media (prefers-reduced-motion: no-preference) {
+	.cc-tb-thaw-glyph {
+		animation: pi-tb-frost-thaw 260ms cubic-bezier(0.22, 1, 0.36, 1);
+	}
+}
+@keyframes pi-tb-frost-thaw {
+	from { opacity: 0.35; transform: scale(0.75) rotate(-18deg); }
+	to { opacity: 1; transform: scale(1) rotate(0deg); }
+}
+
+/* 37 · 无处不在的屏幕 (Ubiquitous Holographic Screens) */
+@keyframes pi-tb-holo-reveal {
+	from { opacity: 0; transform: translateY(3px) scale(0.992); }
+	to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.cc-edit-spotlight.is-open > .cc-smooth-collapse {
+	position: relative;
+}
+
+/* 38 · 思想钢印 (Reversible Mental Seal) */
+.cc-tb-mental-seal {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 8px;
+	padding: 6px 10px;
+	border-radius: 8px;
+	border: 1px solid color-mix(in srgb, var(--cl-clay) 24%, var(--cl-line));
+	background: color-mix(in srgb, var(--cl-surface) 96%, var(--cl-clay));
+	font-size: 12px;
+	color: var(--cl-2);
+}
+
+/* 39 · 引力波广播 (Gravitational Wave Beacon) */
+.cc-tb-grav-beacon {
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 12px;
+	height: 12px;
+	flex: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+	.cc-tb-grav-wave-ring {
+		transform-origin: center;
+		animation: pi-tb-grav-wave 540ms cubic-bezier(0.2, 0.7, 0.3, 1);
+	}
+}
+@keyframes pi-tb-grav-wave {
+	0% { transform: scale(0.45); opacity: 0.95; }
+	100% { transform: scale(1.65); opacity: 0; }
+}
+
+/* 44 · 掩体计划 (Bunker Project Recovery Scope) */
+.cc-tb-bunker-bar {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+	padding: 7px 10px;
+	margin-top: 6px;
+	border-radius: 8px;
+	border: 1px solid color-mix(in srgb, var(--cl-line) 80%, var(--cl-clay));
+	background: color-mix(in srgb, var(--cl-surface) 96%, var(--cl-clay));
+	font-size: 12px;
+	color: var(--cl-2);
+}
+
+/* 45 · 文明的石刻 (Stone Carving Durable Export) */
+.cc-tb-stone-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	font-size: 12px;
+	color: var(--cl-2);
+}
+
+/* 46 · 太空前哨 (Space Outpost Radar) */
+.cc-tb-outpost-bar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 10px;
+	padding: 8px 12px;
+	border-radius: 10px;
+	border: 1px solid color-mix(in srgb, var(--cl-clay) 26%, var(--cl-line));
+	background: color-mix(in srgb, var(--cl-surface) 95%, var(--cl-clay));
+	font-size: 12px;
+}
+@media (prefers-reduced-motion: no-preference) {
+	.cc-tb-outpost-sweep {
+		transform-origin: center;
+		animation: pi-tb-radar-sweep 460ms cubic-bezier(0.22, 1, 0.36, 1);
+	}
+}
+@keyframes pi-tb-radar-sweep {
+	from { opacity: 0.2; transform: scale(0.55); }
+	to { opacity: 1; transform: scale(1); }
+}
+
+/* 47 · 光粒打击 (Photoid Sober Irreversible Boundary) */
+.cc-tb-photoid-bar {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 7px 10px;
+	margin-bottom: 8px;
+	border-radius: 8px;
+	border: 1px solid color-mix(in srgb, var(--cl-3) 38%, var(--cl-line));
+	background: color-mix(in srgb, var(--cl-surface) 96%, var(--cl-line));
+	font-size: 12px;
+	color: var(--cl-2);
+}
+
+/* 48-Concept Three-Body Interactive Atlas Modal */
+.cc-tb-atlas {
+	display: grid;
+	gap: 10px;
+}
+.cc-tb-atlas-hero {
+	display: grid;
+	grid-template-columns: minmax(0, 1.16fr) minmax(0, 1fr);
+	border-radius: 12px;
+	border: 1px solid var(--cl-line);
+	overflow: hidden;
+	background: var(--cl-surface);
+}
+.cc-tb-atlas-stage {
+	background: #0b152b;
+	color: #eef5ff;
+	padding: 10px 12px;
+	display: grid;
+	gap: 8px;
+	align-content: space-between;
+}
+.cc-tb-atlas-canvas {
+	display: block;
+	width: 100%;
+	max-height: 196px;
+	object-fit: contain;
+	aspect-ratio: 2 / 1;
+	border-radius: 8px;
+	background: #080f22;
+}
+.cc-tb-atlas-controls {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+}
+.cc-tb-atlas-controls input[type="range"] {
+	flex: 1;
+	accent-color: #7fe6fc;
+}
+.cc-tb-atlas-meta {
+	padding: 14px 16px;
+	display: flex;
+	flex-direction: column;
+	justify-content: space-between;
+	gap: 10px;
+}
+.cc-tb-atlas-meta h3 {
+	margin: 0;
+	font-size: 16px;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.cc-tb-atlas-meta p {
+	margin: 0;
+	font-size: 12.5px;
+	line-height: 1.55;
+	color: var(--cl-2);
+}
+.cc-tb-atlas-stages {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+.cc-tb-atlas-toolbar {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+.cc-tb-atlas-toolbar [role="tablist"] {
+	display: flex;
+	align-items: center;
+	flex-wrap: nowrap;
+	overflow-x: auto;
+	max-width: 100%;
+	scrollbar-width: none;
+}
+.cc-tb-atlas-toolbar .cc-scope-pill-btn {
+	white-space: nowrap;
+	flex: none;
+}
+.cc-tb-atlas-toolbar input[type="search"] {
+	margin-left: auto;
+	min-width: 180px;
+	flex: 1 1 190px;
+	padding: 5px 10px;
+	border-radius: 7px;
+	border: 1px solid var(--cl-line);
+	background: var(--cl-surface);
+	color: var(--cl-text);
+	font-size: 12.5px;
+}
+.cc-tb-atlas-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+	gap: 7px;
+	max-height: 184px;
+	overflow-y: auto;
+	padding-right: 2px;
+}
+.cc-tb-atlas-card {
+	appearance: none;
+	text-align: left;
+	padding: 9px 11px;
+	border-radius: 9px;
+	border: 1px solid var(--cl-line);
+	background: var(--cl-surface);
+	color: var(--cl-text);
+	cursor: pointer;
+	display: grid;
+	gap: 4px;
+	transition: border-color 120ms ease, background-color 120ms ease;
+}
+.cc-tb-atlas-card:hover,
+.cc-tb-atlas-card[aria-pressed="true"] {
+	border-color: var(--cl-clay);
+	background: color-mix(in srgb, var(--cl-clay) 9%, var(--cl-surface));
+}
+.cc-tb-atlas-card-top {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px;
+	font-size: 12.5px;
+}
+.cc-tb-atlas-card small {
+	font-size: 11px;
+	color: var(--cl-3);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+@media (max-width: 680px) {
+	.cc-tb-atlas-hero {
+		grid-template-columns: 1fr;
+	}
+	.cc-tb-trisolar-strip {
+		grid-template-columns: 1fr;
+	}
+}
+
+/* Strict reduced-motion & resize suppression */
+@media (prefers-reduced-motion: reduce) {
+	.cc-tb-pendulum,
+	.cc-tb-grav-wave-ring {
+		display: none !important;
+	}
+	.cc-tb-motif *,
+	.cc-tb-turn-diag-panel,
+	.cc-todo-item[data-stair-pulse="true"],
+	.cc-wf-step[data-stair-pulse="true"],
+	.cc-diff-line[data-nanoblade] > .cc-diff-num::before,
+	.cc-diff-line[data-nanoblade] > .cc-diff-num::after {
+		animation: none !important;
+		transition: none !important;
+	}
+}

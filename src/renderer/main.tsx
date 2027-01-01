@@ -137,6 +137,9 @@ import "./desktop-surface.css";
 import "./editor-surfaces.css";
 import "./ui-v2.css";
 import "./execution-motion.css";
+import "./three-body-motion.css";
+import { ThreeBodyAtlasDialog } from "./ThreeBodyAtlasDialog.tsx";
+import { HibernationThawMotif, StoneCarvingMotif } from "./three-body-motifs.tsx";
 import { ConversationHistory } from "./ConversationHistory.tsx";
 import { MoonWatchIcon } from "./WerewolfIcons.tsx";
 import type { GitCheckpoint } from "../git-types.ts";
@@ -172,7 +175,7 @@ function approvalActions(container: HTMLElement) {
 	return container.querySelector<HTMLElement>(".dialog-actions, .live-options button") ?? container;
 }
 
-function JumpLatestButton({ running, approval, onClick }: { running: boolean; approval?: boolean; onClick: () => void }) {
+function JumpLatestButton({ running, approval, hasUnread, onClick }: { running: boolean; approval?: boolean; hasUnread?: boolean; onClick: () => void }) {
 	const btnRef = useRef<HTMLButtonElement>(null);
 	useLayoutEffect(() => {
 		return () => {
@@ -181,7 +184,12 @@ function JumpLatestButton({ running, approval, onClick }: { running: boolean; ap
 	}, []);
 	return (
 		<button ref={btnRef} type="button" className="cc-jump-latest" onClick={onClick}>
-			{approval ? <ShieldAlert size={14} aria-hidden="true" /> : <ArrowDown size={14} aria-hidden="true" />}
+			{approval ? <ShieldAlert size={14} aria-hidden="true" /> : (
+				<>
+					<HibernationThawMotif hasUnread={hasUnread || running} />
+					<ArrowDown size={13} aria-hidden="true" />
+				</>
+			)}
 			{approval ? "待确认 · 跳至审批" : running ? "有新输出 · 跳到最新" : "跳到最新"}
 		</button>
 	);
@@ -202,6 +210,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 	const stopInProgress = useRef<string | undefined>(undefined);
 	const [stoppingRunId, setStoppingRunId] = useState<string>();
 	const [sidebar, setSidebar] = useState(true);
+	const [threeBodyAtlasOpen, setThreeBodyAtlasOpen] = useState(false);
 	const [historyScope, setHistoryScope] = useState<"all" | "project">("all");
 	const [returnToSettings, setReturnToSettings] = useState(false);
 	const sidebarScrollTop = useRef(0);
@@ -1855,6 +1864,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 		{ id: "fork", label: "创建当前会话副本 (/fork)", keywords: "fork clone duplicate 分叉 副本", disabled: !snapshot.active || blocked || changing, run: () => handleBuiltinSlash("fork") },
 		{ id: "rename", label: "重命名当前会话 (/rename)", keywords: "rename title 重命名", disabled: !snapshot.active, run: () => handleBuiltinSlash("rename") },
 		{ id: "doctor", label: "运行环境与依赖自检 (/doctor)", keywords: "doctor health check git ripgrep 自检 诊断", run: () => setDoctorOpen(true) },
+		{ id: "three-body", label: "三体交互动效图鉴 · 48 组全集 (/three-body)", keywords: "three body motion animation 三体 动效 动画 智子 水滴 二向箔 执剑人", run: () => setThreeBodyAtlasOpen(true) },
 		{ id: "stats", label: "查看 Token 用量与费用统计 (/stats)", keywords: "stats usage tokens cost 统计 费用 用量", run: () => setUsageOpen(true) },
 		{ id: "settings", label: "打开客户端与模型设置", shortcut: "⌘,", keywords: "settings model api key theme", run: () => setSettings(true) },
 	];
@@ -2203,7 +2213,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 				<SurfacePresence show={Boolean(flash)} direction="banner" group="flash">
 					{(flashRef) => (
 						<div ref={flashRef} className="cc-flash" role="status" aria-live="polite">
-							<Check size={14} />
+							{flash.includes("导出") || flash.includes("归档") ? <StoneCarvingMotif /> : <Check size={14} />}
 							<span>{flash}</span>
 						</div>
 					)}
@@ -2646,7 +2656,10 @@ function Desktop({ api }: { api: DesktopAPI }) {
 				<SurfacePresence show={Boolean(app.notice)} direction="banner" group="notice-banner">
 					{(noticeRef) => (
 						<div ref={noticeRef} className="cl-banner" role="status">
-							<span>{app.notice}</span>
+							<span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+								{app.notice.includes("导出") && <StoneCarvingMotif />}
+								<span>{app.notice}</span>
+							</span>
 							<button aria-label="关闭状态提示" onClick={() => app.setNotice("")}>
 								<X size={14} />
 							</button>
@@ -2976,7 +2989,7 @@ function Desktop({ api }: { api: DesktopAPI }) {
 									)}
 									{waitingForInput
 										? hiddenApproval === requestId && <JumpLatestButton running={running} approval onClick={openParentApproval} />
-										: showJump && <JumpLatestButton running={running} onClick={jumpToLatest} />}
+										: showJump && <JumpLatestButton running={running} hasUnread={Boolean(activeConversationId && app.reading.unread(activeConversationId))} onClick={jumpToLatest} />}
 								</div>
 						<div className="cc-composer-dock-stack">
 						<SurfacePresence show={Boolean(snapshot.state?.pendingMessageCount)} direction="up" group="queue">
@@ -3978,11 +3991,13 @@ function Desktop({ api }: { api: DesktopAPI }) {
 						await app.command({ type: "set_auto_retry", enabled });
 						await app.refresh();
 					}}
+					onOpenThreeBodyAtlas={() => setThreeBodyAtlasOpen(true)}
 					onNotice={(msg) => app.setNotice(msg)}
 					close={() => setMemoryTab(null)}
 					fail={app.fail}
 				/>
 			)}
+			{threeBodyAtlasOpen && <ThreeBodyAtlasDialog close={() => setThreeBodyAtlasOpen(false)} />}
 			{usageOpen && <UsageStatsDialog snapshot={snapshot} fees={usage.cost} account={subscriptionAccount} close={() => setUsageOpen(false)} />}
 			{grailEnabled && grailReportVerdict && grail && (
 				<GrailReportDialog

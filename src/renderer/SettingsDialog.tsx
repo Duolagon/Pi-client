@@ -3,6 +3,7 @@ import { useExitGuard } from "./useExitGuard.ts";
 import { ModelBudgetEditor } from "./ModelBudgetEditor.tsx";
 import { parseBudgets } from "../model-budget.ts";
 import { ChatGPTConnection } from "./ChatGPTConnection.tsx";
+import { TechExplosionMotif } from "./three-body-motifs.tsx";
 import { CHATGPT_PROVIDER } from "../chatgpt-types.ts";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { editorErrorMessage as settingsErrorMessage } from "./useEditorGuard.ts";
@@ -1044,7 +1045,15 @@ export function SettingsDialog({
 				</div>
 				{mode === "preset" ? (
 					<div className="live-provider-summary">
-						<strong>{preset.name} 官方接口已预设</strong>
+						<strong style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+							<TechExplosionMotif
+								key={modelId}
+								reasoning={Boolean(model?.reasoning)}
+								vision={Boolean(model?.input.includes("image"))}
+								largeWindow={(model?.contextWindow ?? 0) >= 128_000}
+							/>
+							<span>{preset.name} 官方接口已预设</span>
+						</strong>
 						{model && (
 							<span>
 								{model.reasoning ? "支持思考" : "通用对话"} · {model.input.includes("image") ? "支持图片" : "文本输入"}{" "}

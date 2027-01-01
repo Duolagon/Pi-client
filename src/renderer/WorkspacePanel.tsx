@@ -11,6 +11,7 @@ import { SurfacePresence, prefersReducedMotion } from "./Presence.tsx";
 import { SlidingTabList } from "./SegmentedTabs.tsx";
 import { AnimatedDetails, SmoothCollapse } from "./SmoothCollapse.tsx";
 import { formatReviewNotes, readReviewView, reviewLocation, reviewRevision, saveReviewView, type ReviewPosition, type ReviewView } from "./workspace-review-state.ts";
+import { NanoBladeMotif, PhotoidBoundaryBar, SpaceElevatorMotif, WarpTrailMotif } from "./three-body-motifs.tsx";
 import "./workspace-review.css";
 import "./workspace-panel.css";
 
@@ -187,6 +188,8 @@ export function WorkspacePanel({
 	const [discard, setDiscard] = useState<Change>();
 	const [discardVersion, setDiscardVersion] = useState<string>();
 	const [undo, setUndo] = useState<{ checkpoint: GitCheckpoint; path: string }>();
+	const [bladePulse, setBladePulse] = useState(false);
+	const [navTrail, setNavTrail] = useState<Array<{ viewKey: string; path: string; line?: number; top: number }>>([]);
 	const workspaceError = (discard ? "" : error) || listError;
 	const scroller = useRef<HTMLDivElement>(null);
 	// Only explicit destinations get a pulse. A refresh or restored scroll anchor must stay still.
@@ -294,9 +297,15 @@ export function WorkspacePanel({
 		setSubTreeEntries({});
 		setFileFilter("");
 		setTreeFocusPath(undefined);
+		setNavTrail([]);
 	}, [viewKey]);
 
-	const openFile = useCallback((path: string, jump?: number, alignDirectory = false) => {
+	const openFile = useCallback((path: string, jump?: number, alignDirectory = false, recordTrail = true) => {
+		const prev = readReviewView(viewKey).files;
+		if (recordTrail && prev.path && prev.path !== path) {
+			const prevTop = scroller.current?.scrollTop ?? prev.top;
+			setNavTrail((stack) => [...stack.slice(-11), { viewKey, path: prev.path!, line: prev.line, top: prevTop }]);
+		}
 		resetInspection();
 		setError("");
 		setFileFilter("");
@@ -314,7 +323,30 @@ export function WorkspacePanel({
 				top: 0,
 			},
 		}));
-	}, [resetInspection, updateView]);
+	}, [resetInspection, updateView, viewKey]);
+
+	const returnViaWarpTrail = useCallback(() => {
+		const last = [...navTrail].reverse().find((item) => item.viewKey === viewKey);
+		if (!last) return;
+		setNavTrail((stack) => stack.slice(0, Math.max(0, stack.lastIndexOf(last))));
+		resetInspection();
+		setError("");
+		setFileFilter("");
+		setDestination(last.line ? { viewKey, path: last.path, line: last.line } : undefined);
+		setLine(String(last.line ?? 1));
+		setColumn("1");
+		setTreeFocusPath(last.path);
+		updateView((current) => ({
+			...current,
+			files: {
+				directory: last.path.split("/").slice(0, -1).join("/"),
+				path: last.path,
+				lastPath: last.path,
+				line: last.line,
+				top: last.top,
+			},
+		}));
+	}, [navTrail, resetInspection, updateView, viewKey]);
 
 	useLayoutEffect(() => {
 		if (pane !== "files" || openFileRequest?.viewKey !== viewKey) return;
@@ -581,6 +613,8 @@ export function WorkspacePanel({
 				if (hunk.dataset.hunkFlash === "true") delete hunk.dataset.hunkFlash;
 			}, 950);
 		}
+		setBladePulse(true);
+		window.setTimeout(() => setBladePulse(false), 260);
 		setPosition({ ...position, hunk: index, top: scroller.current?.scrollTop ?? position.top });
 	};
 
@@ -941,6 +975,7 @@ export function WorkspacePanel({
 											<IconButton icon={ArrowRight} label="下个文件" disabled={fileIndex >= reviewPaths.length - 1} onClick={() => open(reviewPaths[fileIndex + 1])} />
 										</div>}
 										{hunkCount > 1 && <div className="workspace-review-stepper" role="group" aria-label="定位差异">
+											<NanoBladeMotif />
 											<IconButton icon={ChevronUp} label="上一处" disabled={activeHunk === 0} onClick={() => jumpToHunk(activeHunk - 1)} />
 											<span aria-live="polite">{activeHunk + 1} / {hunkCount}</span>
 											<IconButton icon={ChevronDown} label="下一处" disabled={activeHunk >= hunkCount - 1} onClick={() => jumpToHunk(activeHunk + 1)} />
@@ -960,7 +995,7 @@ export function WorkspacePanel({
 									</div>
 								</div>
 								<div className="live-file-content live-diff workspace-review-diff" tabIndex={0} role="region" aria-label="文件差异" ref={scroller} onScroll={saveScroll}>
-									{content ? <UnifiedDiffView diff={content.text} filePath={selectedPath} mode={view.diffMode} hideFileHeader onReview={onSendReview && !sending ? (anchor) => void addReview(anchor) : undefined} />
+									{content ? <UnifiedDiffView diff={content.text} filePath={selectedPath} mode={view.diffMode} hideFileHeader activeHunk={hunkCount > 0 ? activeHunk : undefined} bladePulse={bladePulse} onReview={onSendReview && !sending ? (anchor) => void addReview(anchor) : undefined} />
 										: contentError?.requestId === requestId ? <p className="subtle-note" role="alert">{contentError.message}</p>
 											: <p className="subtle-note" role="status">正在读取文件差异…</p>}
 								</div>
@@ -1018,6 +1053,13 @@ export function WorkspacePanel({
 								<button type="button" onClick={() => openDirectory(view.files.directory)}>
 									<ArrowLeft size={14} /> 返回
 								</button>
+								{navTrail.some((item) => item.viewKey === viewKey) && (
+									<button type="button" className="cc-mini-btn cc-tb-warp-back" title="沿曲率航迹返回上一个检视文件及位置" onClick={returnViaWarpTrail}>
+										<WarpTrailMotif />
+										<span>返回原处</span>
+									</button>
+								)}
+								<SpaceElevatorMotif depth={selectedPath.split("/").length - 1} />
 								<div className="workspace-review-path" title={selectedPath}>
 									<WorkspacePath path={selectedPath} />
 									<WorkspaceCopy text={selectedPath} path />
@@ -1087,6 +1129,7 @@ export function WorkspacePanel({
 										<ArrowLeft size={14} /> 上一级
 									</button>
 								) : null}
+								<SpaceElevatorMotif depth={view.files.directory ? view.files.directory.split("/").length : 0} />
 								<span title={view.files.directory || "项目根目录"}>{view.files.directory || "项目根目录"}</span>
 							</div>
 							{conversationId && (
@@ -1152,6 +1195,10 @@ export function WorkspacePanel({
 			{discard && (
 				<Modal title={discard.status === "??" ? "将未跟踪文件移到废纸篓" : "还原未暂存修改"} close={() => { if (!mutating) setDiscard(undefined); }}>
 					<div className="simple-dialog workspace-review-discard">
+						<PhotoidBoundaryBar
+							scopeLabel={discard.status === "??" ? "移除未跟踪文件" : "还原工作区修改"}
+							recoverability={discard.status === "??" ? "可在系统废纸篓找回" : "当前内容会先存入本地撤销检查点"}
+						/>
 						<p><code>{discard.path}</code></p>
 						<p>{discard.status === "??" ? "可在系统废纸篓中找回此文件。" : "文件将恢复到 Git 暂存区的版本。当前内容会保存在撤销检查点中。"}</p>
 						{error ? <div className="live-error" role="alert">{error}</div>

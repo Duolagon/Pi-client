@@ -4,6 +4,7 @@ import { externalExecutorDefinitions } from "../external-registry.ts";
 import type { ExternalApprovalRequest, ExternalApprovalResponse, ExternalTask } from "../external-types.ts";
 import { externalQuestionFields } from "./external-questions.ts";
 import { SelectPopover } from "./SelectPopover.tsx";
+import { DarkForestScopeBadge, SwordholderSealMotif } from "./three-body-motifs.tsx";
 import "./external-approval.css";
 
 const EXECUTOR_LABELS: Record<string, string> = {
@@ -62,9 +63,10 @@ export function ExternalApprovalCard({
 		<section className="cc-inline-approval cc-external-approval" aria-label={question ? "外部 Agent 提问" : "外部 Agent 审批"}>
 			<div className="cc-inline-approval-head">
 				<span className="cc-inline-approval-icon" aria-hidden="true">
-					{question ? <HelpCircle size={15} /> : <Bot size={15} />}
+					{question ? <HelpCircle size={15} /> : <SwordholderSealMotif />}
 				</span>
 				<h3>{EXECUTOR_LABELS[task.executor] ?? task.executor} · {task.title} · {question ? "需要回答" : request.toolName}</h3>
+				{!question && <DarkForestScopeBadge target={EXECUTOR_LABELS[task.executor] ?? task.executor} />}
 			</div>
 			{request.description && <p className="subtle-note">{request.description}</p>}
 			{detailText && <pre className="permission-detail cc-bash-out">{detailText}</pre>}

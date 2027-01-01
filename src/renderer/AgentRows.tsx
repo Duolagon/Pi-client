@@ -7,6 +7,7 @@ import { SmoothCollapse } from "./SmoothCollapse.tsx";
 import { ArchivedToolOutput } from "./ArchivedToolOutput.tsx";
 import { toolOutputReference } from "../tool-output-types.ts";
 import { agentGroupTitle, agentRowState, agentRowMetrics, agentRowStatusLine, isActiveTask, type AgentRowState } from "./agent-row.ts";
+import { HumanComputerMatrix } from "./three-body-motifs.tsx";
 
 export interface AgentCall {
 	id: string;
@@ -162,6 +163,21 @@ export function AgentRows({ calls, ...handlers }: { calls: AgentCall[] } & Handl
 					<span className={`cc-dot ${state}`} aria-hidden="true" />
 					<span className="cc-subagent-run-verb">Agent</span>
 					<span className="cc-subagent-run-desc">{agentGroupTitle(states)}</span>
+					<HumanComputerMatrix
+						cells={calls.map((c, idx) => {
+							const st = states[idx];
+							const desc = typeof record(c.args).description === "string" ? String(record(c.args).description) : `任务 ${idx + 1}`;
+							return {
+								id: c.task?.id ?? c.id,
+								label: `${desc} · ${st === "run" ? "运行中" : st === "waiting" ? "待确认" : st === "queued" ? "排队中" : st === "err" ? "失败" : "已完成"}`,
+								state: st === "waiting" ? "wait" : st,
+							};
+						})}
+						onSelect={(id) => {
+							const matched = calls.find((c) => (c.task?.id ?? c.id) === id);
+							if (matched?.task && handlers.onOpenTask) handlers.onOpenTask(matched.task.id);
+						}}
+					/>
 				</div>
 			)}
 			{calls.map((call, index) => (

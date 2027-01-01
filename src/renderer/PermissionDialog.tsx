@@ -4,6 +4,7 @@ import { Modal } from "../prototype/ui.tsx";
 import { CodeLines, InlineEditDiff } from "./DiffView.tsx";
 import { inferLangFromPath } from "./highlight.tsx";
 import type { DesktopAPI, RpcExtensionUIRequest, TaskPendingApproval } from "../shared.ts";
+import { DarkForestScopeBadge, SwordholderSealMotif } from "./three-body-motifs.tsx";
 
 type Response = Parameters<DesktopAPI["respond"]>[0];
 export interface SubagentApprovalSource {
@@ -214,6 +215,17 @@ export function PermissionDialog({
 	const confirmedPath = parsedConfirm?.input.path;
 	const filePath = typeof confirmedPath === "string" ? confirmedPath : undefined;
 	const childDecision = inline && subagentSource && request.method === "confirm";
+	const outboundTarget = useMemo(() => {
+		if (inferredTool === "WebFetch" && parsedConfirm?.input.url) {
+			try {
+				return new URL(String(parsedConfirm.input.url)).hostname;
+			} catch {
+				return "外部网络";
+			}
+		}
+		if (singleUse) return title.includes("远端写入") ? "远端写入" : "沙箱外";
+		return undefined;
+	}, [inferredTool, parsedConfirm, singleUse, title]);
 	const fileReason = parsedConfirm && <p className="cc-perm-reason">
 		{detailReason && <span>{detailReason}{!inline && " · "}</span>}
 		{inline && subagentSource && filePath
@@ -227,12 +239,13 @@ export function PermissionDialog({
 			)}
 			<div className="simple-dialog permission-dialog">
 				{!inline && <div className="live-permission-note">
-					<ShieldCheck size={17} />
+					{request.method === "confirm" ? <SwordholderSealMotif /> : <ShieldCheck size={17} />}
 					<span>
 						{subagentLabel
 							? `此请求来自 ${subagentLabel}；按 Esc 仅拒绝本次调用，不会停止子 Agent。`
 							: "此操作正在等待你决定。"}
 					</span>
+					{outboundTarget && <DarkForestScopeBadge target={outboundTarget} />}
 				</div>}
 				{request.method === "confirm" && (
 					<>
@@ -456,9 +469,10 @@ export function PermissionDialog({
 			<section className={`cc-inline-approval ${isAskQuestions ? "is-question" : ""}`.trim()} role="region" aria-label={modalTitle} tabIndex={-1}>
 				<div className="cc-inline-approval-head">
 					<span className="cc-inline-approval-icon" aria-hidden="true">
-						<HeaderIcon size={15} />
+						{!isAskQuestions && request.method === "confirm" && !childDecision ? <SwordholderSealMotif /> : <HeaderIcon size={15} />}
 					</span>
 					<h3>{childDecision ? actionTitle + queueTag : modalTitle}</h3>
+					{!childDecision && outboundTarget && <DarkForestScopeBadge target={outboundTarget} />}
 					{childDecision && (
 						<>
 							<span className="cc-approval-source" title={subagentLabel}>{subagentLabel}</span>

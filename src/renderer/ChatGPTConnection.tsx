@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
 import { subscriptionWindow, subscriptionWindowOptions, withWindowPreference, type SubscriptionModel, type SubscriptionTransport, type SubscriptionStatus } from "../chatgpt-types.ts";
 import { SelectPopover } from "./SelectPopover.tsx";
+import { ListenerGridBar, RedCoastSignalMotif } from "./three-body-motifs.tsx";
 
 const notices = {
 	missing: "未找到 Codex CLI。请先安装 Codex CLI，再刷新状态。",
@@ -95,12 +96,16 @@ export function ChatGPTConnection({ connected, active, current, savedModels, act
 		<div className="live-settings-intro">
 			<p className="subtle-note">{direct ? "在浏览器中授权 Pi 使用 ChatGPT 套餐。无需 API Key，不影响 Codex 登录。"
 				: "沿用本机 Codex 登录。订阅失败时不会自动切换到计费 API。"}</p>
+			<ListenerGridBar scopeText={direct ? "授权边界：独立 OAuth 令牌仅由主进程保管，渲染端与模型均不可读，可随时撤销" : "授权边界：复用本机 Codex CLI 会话并强制只读隔离，不改写其他应用登录态"} />
 		</div>
 		<div className="cc-sub-account">
 			<div className="cc-sub-row">
-				<span role="status">{loading === "login" ? "请在浏览器中完成授权…" : loading ? "正在检查连接…" :
-					direct ? ready ? "已授权" + (status.label ? " · " + status.label : "") : status?.state === "unavailable" ? "无法连接 ChatGPT" : "等待授权"
-					: status && notices[status.state]}</span>
+				<span className="cc-tb-redcoast-wrap">
+					<RedCoastSignalMotif state={loading ? "transmitting" : ready ? "received" : status?.state === "unavailable" ? "lost" : "idle"} />
+					<span role="status">{loading === "login" ? "请在浏览器中完成授权…" : loading ? "正在检查连接…" :
+						direct ? ready ? "已授权" + (status.label ? " · " + status.label : "") : status?.state === "unavailable" ? "无法连接 ChatGPT" : "等待授权"
+						: status && notices[status.state]}</span>
+				</span>
 				{direct && (ready || status?.pendingGrant) && (!connected || active !== "direct") &&
 					<button type="button" className="cc-mini-btn" disabled={!!blocked || !!loading} onClick={() => save(null, undefined, "direct")}>撤销未应用的授权</button>}
 				{connected && active === transport &&

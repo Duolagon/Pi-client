@@ -7,6 +7,7 @@ import { sidebarProjectHistory, projectLabels, type SidebarConversationGroups } 
 import { SmoothCollapse } from "./SmoothCollapse.tsx";
 import { useSidebarLayout } from "./useSidebarLayout.ts";
 import { historyTime, isVerificationProject } from "./sidebar-navigation.ts";
+import { DehydrateScrollMotif, PhotoidBoundaryBar, StarsConstellationMotif } from "./three-body-motifs.tsx";
 import "./conversation-history.css";
 
 const fullDate = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
@@ -337,7 +338,7 @@ export function ConversationHistory({
 				</div>}
 			</div>
 			{!foldAll && pinned.length > 0 && <section className="history-pinned" aria-label="已置顶">
-				<h3 className="cl-group-label"><Pin size={12} aria-hidden />已置顶</h3>
+				<h3 className="cl-group-label"><Pin size={12} aria-hidden />已置顶<StarsConstellationMotif count={pinned.length} /></h3>
 				{pinned.map(item => row(item))}
 			</section>}
 			{!foldAll && tree.map(projectRow)}
@@ -373,7 +374,7 @@ export function ConversationHistory({
 						setArchiveOpen(!archiveOpen);
 						if (archiveOpen && !selecting) toggle.current?.focus();
 					}}>
-					<span>已归档 ({archived.length})</span><ChevronRight size={13} className="cl-conv-fold-icon" aria-hidden />
+					<span>已归档 ({archived.length})</span><DehydrateScrollMotif open={archiveOpen} /><ChevronRight size={13} className="cl-conv-fold-icon" aria-hidden />
 				</button>
 				<div id="sidebar-archived-conversations">
 					<SmoothCollapse open={archiveOpen}>
@@ -383,6 +384,10 @@ export function ConversationHistory({
 			</section>}
 			{pending && <Modal title={"删除 " + pending.length + " 个会话？"} close={() => { if (!changing) setPending(undefined); }}>
 				<div className="simple-dialog cc-confirmation">
+					<PhotoidBoundaryBar
+						scopeLabel={`批量移除 ${pending.length} 个会话`}
+						recoverability="记录将移入系统废纸篓，未删除成功项将保留选中供逐条核查"
+					/>
 					<p>会话记录将移到废纸篓，草稿将清除。项目文件不受影响。</p>
 					<ul className="history-preview">{pending.map(item => <li key={item.id}>
 						<strong>{item.title}</strong>
