@@ -65,6 +65,9 @@ export function SwarmHexGlyph({ active = false, size = 13 }: { active?: boolean;
 	);
 }
 
+/** How often the demo graph (node states, KPIs) is rebuilt while the canvas animates per frame. */
+const SWARM_GRAPH_COMMIT_MS = 250;
+
 const STATUS_TEXT: Record<SwarmNodeStatus, string> = {
 	running: "运行中",
 	waiting: "待确认",
@@ -85,11 +88,14 @@ function dotClassForStatus(st: SwarmNodeStatus): string {
 export function SwarmHoneycombStage({
 	graph,
 	timeSec,
+	clock,
 	playing,
 	onOpenTask,
 }: {
 	graph: SwarmGraphSnapshot;
 	timeSec: number;
+	/** Per-frame clock. When given, the canvas animates itself without re-rendering React. */
+	clock?: { readonly current: { sec: number } };
 	playing: boolean;
 	onOpenTask?: (taskId: string, isExternal?: boolean) => void;
 }) {
@@ -107,6 +113,7 @@ export function SwarmHoneycombStage({
 	}, [graph.nodes, selectedId]);
 
 	const activeFocusId = hoveredId ?? (selectedId !== "coordinator" ? selectedId : null);
+	const drawRef = useRef<(t: number) => void>(() => {});
 
 	const connectedIds = useMemo(() => {
 		if (!activeFocusId) return null;
@@ -144,15 +151,28 @@ export function SwarmHoneycombStage({
 				reducedMotion: reduced || !playing,
 			});
 		};
-		draw(timeSec);
+		drawRef.current = draw;
+		const now = () => clock?.current.sec ?? timeSec;
+		draw(now());
 
 		const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => {
 			syncCanvasSize();
-			draw(timeSec);
+			draw(now());
 		}) : null;
 		ro?.observe(viewport);
 		return () => ro?.disconnect();
-	}, [graph, timeSec, activeFocusId, reduced, playing]);
+	}, [graph, timeSec, clock, activeFocusId, reduced, playing]);
+
+	useEffect(() => {
+		if (!clock || !playing || reduced) return;
+		let raf = 0;
+		const frame = () => {
+			drawRef.current(clock.current.sec);
+			raf = requestAnimationFrame(frame);
+		};
+		raf = requestAnimationFrame(frame);
+		return () => cancelAnimationFrame(raf);
+	}, [clock, playing, reduced]);
 
 	const selectedNode: SwarmNode =
 		graph.nodes.find((n) => n.id === selectedId) ?? graph.nodes[0];
@@ -384,7 +404,9 @@ export function SwarmCommandDeckDialog({
 	const hasLiveSwarm = liveGraph.telemetry.totalWorkers > 0 || Boolean(team);
 	const [viewMode, setViewMode] = useState<"live" | "demo">(hasLiveSwarm ? "live" : "demo");
 	const [playing, setPlaying] = useState(true);
-	const [clockSec, setClockSec] = useState(3.4);
+	// The canvas reads clockRef every frame; React only sees graphSec, committed a few times a second.
+	const clockRef = useRef({ sec: 3.4 });
+	const [graphSec, setGraphSec] = useState(3.4);
 	const deepSea = useDeepSeaActive();
 
 	useEffect(() => {
@@ -395,19 +417,24 @@ export function SwarmCommandDeckDialog({
 		if (!playing || prefersReducedMotion() || deepSea) return;
 		let raf = 0;
 		let last = 0;
+		let committed = -Infinity;
 		const step = (ts: number) => {
 			const dt = last > 0 ? Math.min(0.064, (ts - last) / 1000) : 1 / 60;
 			last = ts;
-			setClockSec((prev) => (prev + dt) % 120);
+			clockRef.current.sec = (clockRef.current.sec + dt) % 120;
+			if (viewMode === "demo" && ts - committed >= SWARM_GRAPH_COMMIT_MS) {
+				committed = ts;
+				setGraphSec(clockRef.current.sec);
+			}
 			raf = requestAnimationFrame(step);
 		};
 		raf = requestAnimationFrame(step);
 		return () => cancelAnimationFrame(raf);
-	}, [playing, deepSea]);
+	}, [playing, deepSea, viewMode]);
 
 	const activeGraph = useMemo(
-		() => (viewMode === "demo" ? buildDemoSwarmGraph(clockSec % 12, tier === "standard" ? "ultracode" : tier) : liveGraph),
-		[viewMode, clockSec, tier, liveGraph],
+		() => (viewMode === "demo" ? buildDemoSwarmGraph(graphSec % 12, tier === "standard" ? "ultracode" : tier) : liveGraph),
+		[viewMode, graphSec, tier, liveGraph],
 	);
 
 	const kpi = activeGraph.telemetry;
@@ -522,7 +549,8 @@ export function SwarmCommandDeckDialog({
 
 				<SwarmHoneycombStage
 					graph={activeGraph}
-					timeSec={clockSec}
+					timeSec={graphSec}
+					clock={clockRef}
 					playing={playing}
 					onOpenTask={(taskId, isExt) => {
 						close();
