@@ -288,3 +288,53 @@ test("listing a git repo with no commits returns an empty array", { timeout: 300
 		assert.deepEqual(await service.list(repo), []);
 	} finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test("pruning removes a worktree only when its edits already sit in the main checkout", { timeout: 30000 }, async () => {
+	const data = await fixture();
+	const service = new WorktreeService({ dataDir: data.dataDir, env });
+	try {
+		// Uncommitted edit and new file, re-applied by the parent to the main checkout.
+		const applied = await service.create({ project: data.project });
+		await writeFile(join(applied.path, "seed.txt"), "fixed\n");
+		await writeFile(join(applied.path, "new.txt"), "added\n");
+		await writeFile(join(applied.path, "ignored.txt"), "build output\n");
+		await writeFile(join(data.project, "seed.txt"), "fixed\n");
+		await writeFile(join(data.project, "new.txt"), "added\n");
+		// A different edit in another worktree stays for review.
+		const pending = await service.create({ project: data.project });
+		await writeFile(join(pending.path, "seed.txt"), "other fix\n");
+		// A commit that is not in the target's history stays too.
+		const committed = await service.create({ project: data.project });
+		await writeFile(join(committed.path, "seed.txt"), "fixed\n");
+		await git(committed.path, "add", "seed.txt");
+		await commit(committed.path, "fix: seed");
+		assert.deepEqual(await service.pruneIfApplied(applied.id), { removed: true });
+		await assert.rejects(access(applied.path));
+		assert.equal(await git(data.project, "branch", "--list", applied.branch), "");
+		assert.deepEqual(await service.pruneIfApplied(pending.id), { removed: false, reason: "unapplied" });
+		assert.equal(await readFile(join(pending.path, "seed.txt"), "utf8"), "other fix\n");
+		assert.deepEqual(await service.pruneIfApplied(committed.id), { removed: false, reason: "unmerged-commits" });
+		assert.deepEqual((await service.list()).map((item) => item.id).sort(), [pending.id, committed.id].sort());
+		assert.equal(await readFile(join(data.project, "seed.txt"), "utf8"), "fixed\n");
+		// An untouched worktree has nothing to lose.
+		const idle = await service.create({ project: data.project });
+		assert.deepEqual(await service.pruneIfApplied(idle.id), { removed: true });
+		assert.deepEqual(await service.pruneIfApplied(idle.id), { removed: false, reason: "missing" });
+	} finally {
+		await data.cleanup();
+	}
+});
+
+test("pruning keeps a worktree that the host reports as active", { timeout: 30000 }, async () => {
+	const data = await fixture();
+	let active = true;
+	const service = new WorktreeService({ dataDir: data.dataDir, env, isActive: () => active });
+	try {
+		const tree = await service.create({ project: data.project });
+		assert.deepEqual(await service.pruneIfApplied(tree.id), { removed: false, reason: "active" });
+		active = false;
+		assert.deepEqual(await service.pruneIfApplied(tree.id), { removed: true });
+	} finally {
+		await data.cleanup();
+	}
+});

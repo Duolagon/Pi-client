@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readFile, realpath, rename, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { managedDirectory } from "./managed-path.ts";
@@ -156,6 +156,54 @@ export class WorktreeService {
 			this.records = this.records.filter((item) => item.id !== id);
 			await this.persist();
 			return { worktreeId: id, branch: record.branch, branchRetained, ...(retainedIgnoredPath ? { retainedIgnoredPath } : {}) };
+		});
+	}
+
+	/**
+	 * Remove a worktree whose work already reached its repository, and its branch. "Reached" means
+	 * no commits beyond the target's HEAD and every changed or new file (tracked or untracked,
+	 * ignored excluded) has identical content in the main checkout. Anything else is kept and the
+	 * reason returned, so unmerged work is never lost. Ignored files move to the recovery directory.
+	 */
+	pruneIfApplied(id: string): Promise<{ removed: true } | { removed: false; reason: string }> {
+		return this.serialize(async () => {
+			await this.load();
+			const record = this.records.find((item) => item.id === id);
+			if (!record) return { removed: false, reason: "missing" };
+			const keep = (reason: string) => ({ removed: false as const, reason });
+			try {
+				await this.verify(record);
+			} catch {
+				return keep("unverified");
+			}
+			if (await this.options.isActive?.(await this.info(record))) return keep("active");
+			const head = (await this.git(record.path, ["rev-parse", "HEAD"])).trim();
+			const target = (await this.git(record.repository, ["rev-parse", "HEAD"])).trim();
+			if (!(await this.isAncestor(record.repository, head, target))) return keep("unmerged-commits");
+			const changed = new Set((await this.git(record.path, ["diff", "--name-only", "-z", head, "--"])).split("\0").filter(Boolean));
+			for (const file of (await this.git(record.path, ["ls-files", "--others", "--exclude-standard", "-z"])).split("\0").filter(Boolean))
+				changed.add(file);
+			for (const file of changed) {
+				const source = resolve(record.path, file);
+				const destination = resolve(record.repository, file);
+				if (!source.startsWith(record.path + sep) || !destination.startsWith(record.repository + sep)) return keep("path");
+				const [a, b] = await Promise.all([readFile(source).catch(() => undefined), readFile(destination).catch(() => undefined)]);
+				if (a === undefined && b === undefined) continue;
+				if (!a || !b || !a.equals(b)) return keep("unapplied");
+			}
+			// Content is in the main checkout; discard the duplicate tree without force on anything else.
+			if (changed.size) await this.git(record.path, ["checkout", "--", "."]);
+			for (const file of (await this.git(record.path, ["ls-files", "--others", "--exclude-standard", "-z"])).split("\0").filter(Boolean))
+				await rm(resolve(record.path, file), { force: true });
+			if (await this.status(record.path)) return keep("dirty");
+			// Ignored files (build output, local env) are moved to the recovery directory, as in remove().
+			if (await this.status(record.path, ["--ignored=matching"])) await this.retainIgnoredFiles(record);
+			if (await this.status(record.path, ["--ignored=matching"])) return keep("dirty");
+			await this.git(record.repository, ["worktree", "remove", record.path]);
+			await this.deleteMergedBranch(record);
+			this.records = this.records.filter((item) => item.id !== id);
+			await this.persist();
+			return { removed: true as const };
 		});
 	}
 

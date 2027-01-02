@@ -281,3 +281,36 @@ test("read mode rejects isolated task creation before any Worktree is created", 
 		await data.cleanup();
 	}
 });
+
+test("stale finished children's worktrees are pruned once their edits are in the main checkout", { timeout: 30000 }, async () => {
+	const data = await setup();
+	try {
+		const service = data.service as unknown as {
+			store: { tasks: Array<Record<string, unknown>> };
+			worktrees: { create(input: { project: string }): Promise<{ id: string; path: string }>; list(): Promise<Array<{ id: string }>> };
+			pruneAppliedWorktrees(parentId?: string): Promise<void>;
+		};
+		const parent = (await data.service.snapshot()).active!.id;
+		const day = 24 * 60 * 60 * 1000;
+		const child = async (status: string, age: number, edit?: string) => {
+			const tree = await service.worktrees.create({ project: data.project });
+			if (edit !== undefined) await writeFile(join(tree.path, "seed.txt"), edit);
+			service.store.tasks.push({ id: tree.id, conversationId: tree.id, parentConversationId: parent, worktreeId: tree.id,
+				workingDirectory: tree.path, project: data.project, status, createdAt: Date.now() - age, updatedAt: Date.now() - age });
+			return tree.id;
+		};
+		const applied = await child("completed", 2 * day, "fixed\n");
+		await writeFile(join(data.project, "seed.txt"), "fixed\n");
+		const recent = await child("completed", 60_000, "fixed\n");
+		const differing = await child("completed", 2 * day, "other\n");
+		const running = await child("running", 2 * day);
+		await service.pruneAppliedWorktrees();
+		const left = new Set((await service.worktrees.list()).map((item) => item.id));
+		assert.equal(left.has(applied), false);
+		assert.equal(left.has(recent), true);
+		assert.equal(left.has(differing), true);
+		assert.equal(left.has(running), true);
+	} finally {
+		await data.cleanup();
+	}
+});

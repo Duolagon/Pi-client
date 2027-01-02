@@ -246,6 +246,8 @@ import type { ExternalNotification } from "./external-agents.ts";
 import type { RpcExtensionUIResponse, SessionStats } from "@earendil-works/pi-coding-agent";
 import type { SlashCommand } from "./shared.ts";
 
+/** A finished child's worktree with already-applied edits is kept this long for follow-ups. */
+const STALE_WORKTREE_MS = 24 * 60 * 60 * 1000;
 const exec = promisify(execFile);
 const DOCTOR_CHECK_TIMEOUT_MS = 4000;
 const providers: Provider[] = ["anthropic", "openai", "google", "openrouter", "deepseek"];
@@ -649,6 +651,7 @@ export class DesktopService {
 	/** Running preview dev servers started via PreviewCheck(start_server), keyed by monitor shell ID. */
 	private previewServers = new Map<string, { serverId: string; name: string; url?: string; rootConversationId: string }>();
 	private reapTimer?: NodeJS.Timeout;
+	private worktreePruneTimer?: NodeJS.Timeout;
 
 	constructor(options: ServiceOptions) {
 		this.options = options;
@@ -1089,6 +1092,13 @@ export class DesktopService {
 		if (reapInterval > 0 && !this.reapTimer) {
 			this.reapTimer = setInterval(() => { void this.reapIdleRuntimes().catch(() => {}); }, reapInterval);
 			this.reapTimer.unref?.();
+		}
+		// Finished children's worktrees were never cleaned; drop stale ones whose edits are applied.
+		// Follows the idle reaper: tests that disable the timer call pruneAppliedWorktrees directly.
+		if (reapInterval > 0) {
+			this.worktreePruneTimer = setInterval(() => void this.pruneAppliedWorktrees(), 60 * 60 * 1000);
+			this.worktreePruneTimer.unref?.();
+			setTimeout(() => void this.pruneAppliedWorktrees(), 3000).unref?.();
 		}
 		if (this.options.initialProject) {
 			const snapshot = await this.selectProject(this.options.initialProject);
@@ -8932,6 +8942,7 @@ export class DesktopService {
 		this.agentWatcher?.stop();
 		this.agentWatcher = undefined;
 		if (this.reapTimer) clearInterval(this.reapTimer);
+		if (this.worktreePruneTimer) clearInterval(this.worktreePruneTimer);
 		this.reapTimer = undefined;
 		this.delegation.dispose();
 		this.waiters.close();
@@ -9055,6 +9066,28 @@ export class DesktopService {
 		this.delegation.observeTask(task);
 		this.external?.pump();
 	}
+	/**
+	 * Remove finished children's worktrees once they are stale (not continued for a day) and hold
+	 * nothing the main checkout lacks: no edits, or edits already merged or re-applied there.
+	 * Unmerged or differing work is never removed. Recent children keep theirs for SendMessage.
+	 */
+	private async pruneAppliedWorktrees(parentId?: string): Promise<void> {
+		const now = Date.now();
+		const tasks = this.store.tasks.filter((task) => task.worktreeId && task.parentConversationId &&
+			(!parentId || this.rootConversationId(task.parentConversationId, false) === parentId) &&
+			!["queued", "running", "waiting_for_input"].includes(task.status) &&
+			now - (task.updatedAt ?? task.createdAt) > STALE_WORKTREE_MS);
+		for (const task of tasks) {
+			if (this.closed) return;
+			if (this.store.tasks.some((other) => other !== task && other.worktreeId === task.worktreeId &&
+				(["queued", "running", "waiting_for_input"].includes(other.status) || now - (other.updatedAt ?? other.createdAt) <= STALE_WORKTREE_MS))) continue;
+			const result = await this.worktrees.pruneIfApplied(task.worktreeId!)
+				.catch((error: unknown) => ({ removed: false as const, reason: error instanceof Error ? error.message : String(error) }));
+			if (!result.removed && !["missing", "active", "unapplied", "unmerged-commits", "dirty"].includes(result.reason))
+				this.diagnostic("warn", "worktree.prune.failed", task.id, result.reason);
+		}
+	}
+
 	private pathActive(path: string, exceptId?: string): boolean {
 		return (
 			Boolean(this.external?.activeInPath(path)) ||
