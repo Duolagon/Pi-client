@@ -1,4 +1,5 @@
 import { subscriptionId } from "../subscription-trace.ts";
+import { isReadOnlyProbe } from "../verification-command.ts";
 import { CHATGPT_PROVIDER } from "../chatgpt-types.ts";
 import { executionNotice, foregroundNotice, type ExecutionNotice } from "./execution-notice.ts";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
@@ -1342,6 +1343,7 @@ function turnItems({
 				description: typeof description === "string" ? description : undefined,
 				background,
 				outcome,
+				...(isProbeCall(block.name, block.arguments) ? { probe: true } : {}),
 				waiting: block.id === waitingToolId,
 				startedAt: progress?.startedAt,
 				result,
@@ -1577,7 +1579,7 @@ function ToolGroup({
 	forceExpand?: boolean;
 	children: ReactNode;
 }) {
-	const { summary, metrics, running, waiting, failed, incomplete, backgroundLabel } = header;
+	const { summary, metrics, running, waiting, failed, incomplete, backgroundLabel, recovered } = header;
 	const [open, setOpen] = useDisclosure(disclosureId, false);
 	const isOpen = Boolean(open || forceExpand);
 	const completeCounts = editSpotlights.every((item) => item.kind === "edit" && item.diffStat !== undefined);
@@ -1593,7 +1595,8 @@ function ToolGroup({
 					<span className="cc-tool-verb cc-tool-group-summary" title={summary}>{summary}</span>
 				</span>
 				{failed ? <span className="cc-tool-error-label">{backgroundLabel ?? "有失败步骤"}</span>
-					: (incomplete || backgroundLabel) && <span className="cc-tool-badge">{backgroundLabel ?? "结果不全"}</span>}
+					: (incomplete || backgroundLabel) ? <span className="cc-tool-badge">{backgroundLabel ?? "结果不全"}</span>
+					: recovered ? <span className="cc-tool-badge cc-tool-recovered" title="查看类命令失败后，后续步骤已换方式完成">{recovered} 次查看失败已绕过</span> : null}
 				{metrics && (
 					<span className="cc-step-metrics" aria-hidden="true"
 						title={waiting ? "本组执行步骤" : running ? "当前工具步骤" : "从首个工具开始到最后一个工具结束，含步骤间等待"}>
@@ -1646,6 +1649,13 @@ function toolGlyph(name: string): ReactNode {
 	if (name === "TodoWrite" || name.startsWith("Todo")) return <ListChecks size={11.5} />;
 	if (name === "Agent" || name === "AgentSend" || name === "SendMessage") return <Bot size={11.5} />;
 	return <Sparkles size={11.5} />;
+}
+
+/** Read, search and directory lookups, plus read-only shell lookups such as `rg` or `cat`. */
+function isProbeCall(name: string, args: unknown): boolean {
+	if (name === "read" || name === "grep" || name === "find" || name === "ls") return true;
+	const command = name === "bash" ? asRecord(args).command : undefined;
+	return typeof command === "string" && isReadOnlyProbe(command);
 }
 
 function asRecord(args: unknown): Record<string, unknown> {

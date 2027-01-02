@@ -337,3 +337,24 @@ test("a filtered reporter error remains visible without claiming that the test f
 	assert.equal(result.signals.toolErrors, 1);
 	assert.equal(result.signals.verifyPassed, false);
 });
+
+test("a failed read-only lookup that a later step works around is not an unresolved error", () => {
+	const recovered = scoreTurn([
+		assistant(null, { tools: [bash("rg", "rg -n sum src")] }), toolResult("rg", true, { exitCode: 127 }),
+		assistant(null, { tools: [bash("grep", "grep -rn sum src")] }), toolResult("grep", false),
+		assistant(null, { tools: [edit()] }), toolResult("e1", false),
+		assistant(null, { tools: [bash("test", "npm test")] }), toolResult("test", false),
+	]);
+	assert.equal(recovered.signals.toolErrors, 0);
+	assert.equal(recovered.omen, "verified");
+	const last = scoreTurn([
+		assistant(null, { tools: [edit()] }), toolResult("e1", false),
+		assistant(null, { tools: [bash("rg", "rg -n sum src")] }), toolResult("rg", true, { exitCode: 127 }),
+	]);
+	assert.equal(last.signals.toolErrors, 1);
+	const writer = scoreTurn([
+		assistant(null, { tools: [bash("mv", "mv a.js b.js")] }), toolResult("mv", true),
+		assistant(null, { tools: [bash("grep", "grep -rn sum src")] }), toolResult("grep", false),
+	]);
+	assert.equal(writer.signals.toolErrors, 1);
+});

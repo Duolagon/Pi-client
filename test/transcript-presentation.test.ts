@@ -206,3 +206,21 @@ test("goal display keeps the real objective and hides only the protocol on goal 
 	assert.equal(shown[4], done);
 	assert.match(JSON.stringify(native[2]), /goal-achieved/);
 });
+
+test("a failed lookup followed by a successful step is recovered, other failures stay red", () => {
+	const rg: ExecutionStep = { name: "bash", outcome: "error", probe: true };
+	const grep: ExecutionStep = { name: "bash", outcome: "done", probe: true };
+	assert.equal(summarizeSteps([rg, grep]).failed, false);
+	assert.equal(summarizeSteps([rg, grep]).recovered, 1);
+	assert.equal(summarizeSteps([grep, rg]).failed, true);
+	assert.equal(summarizeSteps([grep, rg]).recovered, undefined);
+	assert.equal(summarizeSteps([{ name: "bash", outcome: "error" }, grep]).failed, true);
+	assert.equal(summarizeSteps([rg, grep, { name: "edit", outcome: "error" }]).recovered, undefined);
+});
+
+test("a lookup failure is recovered by a later step even when that step needs checking", () => {
+	const header = summarizeSteps([{ name: "bash", outcome: "error", probe: true }, { name: "bash", outcome: "unknown" }]);
+	assert.equal(header.failed, false);
+	assert.equal(header.incomplete, true);
+	assert.equal(header.recovered, 1);
+});

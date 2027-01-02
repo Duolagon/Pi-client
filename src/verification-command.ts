@@ -43,6 +43,16 @@ function shellWrites(command: string, inScript: boolean): boolean {
 	});
 }
 
+/** A lookup that only reads (ls, cat, rg, grep, git status...). When it fails, nothing changed,
+ * so a later successful step in the same turn means the agent already worked around it. */
+export function isReadOnlyProbe(command: string): boolean {
+	if (shellWrites(command, false)) return false;
+	const text = command.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, literal => literal.replace(/[<>;&|]/g, " "))
+		.replace(/\s*[12]?>&[12]|\s*[12]?>>?\s*\/dev\/null/g, " ");
+	const parts = text.split(/&&|\|\||[;|\n]/).map(part => part.trim()).filter(Boolean);
+	return parts.length > 0 && parts.every(part => READ_ONLY_COMMAND.test(part) && !WRITING_OPTION.test(part));
+}
+
 const packageCommand = /^(npm|pnpm|yarn|bun|deno)\s+(?:run\s+)?([\w:-]+)(?:\s|$)/i;
 const printedScript = /^>[ \t]+(?:\S+@\S*[ \t]+)?([\w:-]+)(?:[ \t]+[^\r\n]*)?\r?\n>[ \t]+([^\r\n]+)/gm;
 

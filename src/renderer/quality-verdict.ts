@@ -1,6 +1,6 @@
 import { executionNotice, foregroundNotice, type ExecutionNotice } from "./execution-notice.ts";
 import type { Message, MonitorRecord } from "../shared.ts";
-import { isVerifyCommand, shellMayWrite } from "../verification-command.ts";
+import { isReadOnlyProbe, isVerifyCommand, shellMayWrite } from "../verification-command.ts";
 import { checkUncertainty, parseTestSummary, shortenedOutput } from "../verification-observation.ts";
 export { isVerifyCommand } from "../verification-command.ts";
 
@@ -95,6 +95,15 @@ function possibleWrite(call: ToolCall, result: ToolResult | undefined): boolean 
 
 function resultIndex(messages: readonly Message[]): Map<string, ToolResult> {
 	return new Map(messages.flatMap((message) => message.role === "toolResult" ? [[message.toolCallId, message]] : []));
+}
+
+const PROBE_TOOLS = new Set(["read", "grep", "find", "ls"]);
+
+function probeKey(key: string): boolean {
+	const split = key.indexOf(":");
+	if (split < 0) return false;
+	const name = key.slice(0, split);
+	return PROBE_TOOLS.has(name) || (name === "bash" && isReadOnlyProbe(key.slice(split + 1)));
 }
 
 function toolAttemptKey(call: ToolCall): string {
@@ -200,9 +209,19 @@ export function scoreTurn(
 	const attempts = new Map<string, string>();
 	const commands = new Map<string, string>();
 	const uncertainSteps = new Map<string, string>();
-	function recordStep(key: string, failed: boolean, notice?: ExecutionNotice) {
-		if (failed || notice?.outcome === "error") toolErrors.add(key);
-		else if (!notice) toolErrors.delete(key);
+	// A failed lookup changed nothing. Any later successful step shows the agent moved on.
+	const probeFailures = new Map<string, number>();
+	let resultSeq = 0;
+	let lastSuccess = -1;
+	function recordStep(key: string, failed: boolean, notice?: ExecutionNotice, probe = false) {
+		if (failed || notice?.outcome === "error") {
+			toolErrors.add(key);
+			if (probe) probeFailures.set(key, resultSeq);
+			else probeFailures.delete(key);
+		} else if (!notice) {
+			toolErrors.delete(key);
+			probeFailures.delete(key);
+		}
 		if (notice?.outcome === "unknown") uncertainSteps.set(key, notice.reason);
 		else uncertainSteps.delete(key);
 	}
@@ -252,11 +271,13 @@ export function scoreTurn(
 				break;
 			}
 			case "toolResult": {
+				resultSeq++;
+				if (!message.isError && !isUserDenial(message)) lastSuccess = resultSeq;
 				const entry = runningChecks.get(message.toolCallId);
 				const issue = foregroundNotice(commands.get(message.toolCallId), message);
 				if (!entry) {
 					const key = attempts.get(message.toolCallId) ?? message.toolCallId;
-					if (!isUserDenial(message)) recordStep(key, message.isError, issue);
+					if (!isUserDenial(message)) recordStep(key, message.isError, issue, probeKey(key));
 				}
 				if (writes.has(message.toolCallId)) latestWriteEnd = Math.max(latestWriteEnd, message.timestamp);
 				if (entry) {
@@ -275,6 +296,8 @@ export function scoreTurn(
 				break;
 			}
 			case "bashExecution": {
+				resultSeq++;
+				if (!message.cancelled && message.exitCode === 0) lastSuccess = resultSeq;
 				if (shellMayWrite(message.command, message.output, message.truncated)) {
 					editVersion++;
 					latestWriteEnd = Math.max(latestWriteEnd, message.timestamp);
@@ -282,7 +305,7 @@ export function scoreTurn(
 				const issue = message.cancelled ? undefined : executionNotice(message, message.exitCode, message.command, message.output);
 				if (!isVerifyCommand(message.command)) {
 					if (!message.cancelled && message.exitCode != null)
-						recordStep("bash:" + message.command.trim(), message.exitCode !== 0, issue);
+						recordStep("bash:" + message.command.trim(), message.exitCode !== 0, issue, isReadOnlyProbe(message.command));
 					break;
 				}
 				const id = `shell-${message.timestamp}-${runningChecks.size}`;
@@ -320,6 +343,7 @@ export function scoreTurn(
 		return check;
 	});
 	const verifyPassed = checks.some((check) => check.status === "passed");
+	for (const [key, seq] of probeFailures) if (lastSuccess > seq) toolErrors.delete(key);
 	const unresolvedErrors = toolErrors.size;
 	const signals = { edited, verifyRan: checks.length > 0, verifyPassed, toolErrors: unresolvedErrors, modelError, aborted };
 	const result = (omen: QualityOmen, label: string, reason: string): QualityVerdict => ({ omen, label, reason, signals, checks });

@@ -379,6 +379,11 @@ export default function uiProvider(pi) {
 					: fauxAssistantMessage(fauxToolCall("bash", { command: "test -s rigor-example.txt && echo verified" }), { stopReason: "toolUse" }))
 					: results.length ? fauxAssistantMessage("已完成。")
 					: fauxAssistantMessage(fauxToolCall("write", { path: "rigor-example.txt", content: "ok\\n" }), { stopReason: "toolUse" });
+			} else if (prompt === "查看命令失败后绕过验证") {
+				// rg fails (missing, exit 127, or bad flag), the model retries with grep and finishes.
+				response = results.length >= 2 ? fauxAssistantMessage("已找到 sum 的定义。")
+					: results.length ? fauxAssistantMessage(fauxToolCall("bash", { command: "ls" }), { stopReason: "toolUse" })
+					: fauxAssistantMessage(fauxToolCall("bash", { command: "rg --pi-no-such-flag -n sum ." }), { stopReason: "toolUse" });
 			} else if (prompt.includes("单文件恢复验证")) {
 				response = results.length ? fauxAssistantMessage("已写入回滚样例。")
 					: fauxAssistantMessage(fauxToolCall("write", { path: "restore-example.txt", content: "fixture\\n" }), { stopReason: "toolUse" });

@@ -105,6 +105,8 @@ export interface ExecutionStep {
 	description?: string;
 	background?: ReturnType<typeof backgroundRead>;
 	waiting?: boolean;
+	/** A read-only lookup. Its failure changed nothing, so a later success in the group supersedes it. */
+	probe?: boolean;
 	startedAt?: number;
 	result?: { timestamp: number; durationMs?: number };
 }
@@ -148,10 +150,23 @@ function backgroundSummary(steps: readonly ExecutionStep[], failed: boolean, inc
 
 /** Derive the group from receipts, without a clock or a timer. Parallel calls overlap, so
  * measure from the first start to the last result, including waits between calls. */
-export function summarizeSteps(steps: readonly ExecutionStep[]) {
+export interface StepSummary {
+	summary: string;
+	metrics: string;
+	running: boolean;
+	failed: boolean;
+	incomplete: boolean;
+	waiting?: boolean;
+	backgroundLabel?: string;
+	/** Failed lookups that a later step in the group worked around. */
+	recovered?: number;
+}
+
+export function summarizeSteps(steps: readonly ExecutionStep[]): StepSummary {
 	const counts = { bash: 0, process: 0, background: 0, read: 0, search: 0, edit: 0, web: 0 };
 	let active = -1;
 	let failed = false;
+	let recovered = 0;
 	let incomplete = false;
 	let start = Infinity;
 	let end = -Infinity;
@@ -164,7 +179,10 @@ export function summarizeSteps(steps: readonly ExecutionStep[]) {
 			if (!prior || step.waiting || (!prior.waiting && (step.startedAt ?? 0) >= (prior.startedAt ?? 0))) active = index;
 			continue;
 		}
-		if (step.outcome === "error") failed = true;
+		if (step.outcome === "error") {
+			if (step.probe && steps.slice(index + 1).some(later => later.outcome === "done" || later.outcome === "unknown")) recovered++;
+			else failed = true;
+		}
 		if (step.outcome === "unknown") incomplete = true;
 		const result = step.result;
 		if (!result || result.durationMs === undefined || !Number.isFinite(result.timestamp) ||
@@ -200,7 +218,7 @@ export function summarizeSteps(steps: readonly ExecutionStep[]) {
 	if (!current && counts.background) {
 		return { summary, metrics, backgroundLabel: backgroundSummary(steps, failed, incomplete), running: false, failed, incomplete };
 	}
-	return { summary, metrics, running: Boolean(current), failed, incomplete };
+	return { summary, metrics, running: Boolean(current), failed, incomplete, ...(recovered && !failed && !current ? { recovered } : {}) };
 }
 
 interface TurnMessage {
