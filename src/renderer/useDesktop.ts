@@ -248,6 +248,7 @@ export function useDesktop(api: DesktopAPI) {
 		await acknowledge(id, transferId);
 		return activeId.current === id;
 	};
+	const latestSnapshot = useRef<Snapshot | undefined>(undefined);
 	const apply = useCallback((next: Snapshot) => {
 		const id = next.active?.id;
 		const sequence = next.eventSequence ?? 0;
@@ -261,6 +262,7 @@ export function useDesktop(api: DesktopAPI) {
 		const keepHistory = !changed && id && (next.snapshotWarning === "messages" ||
 			(next.engineStatus === "error" && !next.messages.length));
 		activeId.current = next.active?.id;
+		latestSnapshot.current = next;
 		appliedSequence.current = keepHistory ? Math.max(sequence, appliedSequence.current) : sequence;
 		setSnapshot(next);
 		setActivity(next.activity ?? {});
@@ -533,8 +535,22 @@ export function useDesktop(api: DesktopAPI) {
 		const owner = activeId.current;
 		setError("");
 		try {
-			await api.command(value, owner);
+			const result = await api.command(value, owner);
 			await refresh();
+			if (value.type === "set_model" && owner) {
+				// The click must visibly land. Compare what the backend reports and what the window now shows.
+				const landed = (item?: { provider?: string; id?: string }) => item?.provider === value.provider && item?.id === value.modelId;
+				const reported = result as { provider?: string; id?: string } | undefined;
+				const shown = latestSnapshot.current;
+				if (shown?.active?.id !== owner) {
+					// The window followed the backend to another conversation that still uses its old model.
+					if (shown?.active && !landed(shown.state?.model)) setError("模型没有切换：窗口显示的会话已变化，请重新选择模型。");
+					return;
+				}
+				const model = shown.state?.model;
+				if (!landed(reported) || !landed(model))
+					setError("模型没有切换，当前仍是" + (model?.name || model?.id || "原来的模型") + "。请重试，或刷新窗口后再选。");
+			}
 		} catch (cause) {
 			if (owner !== activeId.current) return;
 			fail(cause);
