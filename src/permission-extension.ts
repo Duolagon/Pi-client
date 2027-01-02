@@ -38,6 +38,7 @@ import { executionConflict } from "./verification-observation.ts";
 import { isVerifyCommand } from "./verification-command.ts";
 import { ESCALATION_MESSAGE_TYPE, FALLBACK_MESSAGE_TYPE, sanitizeFallbackModel } from "./model-routing.ts";
 import { CODING_TIER_SECTION, type CodingTierRuntimeConfig } from "./coding-tier.ts";
+import { RIGOR_MAX_NUDGES, RIGOR_PROMPT, RIGOR_SECTION, rigorGate, type RigorRunState } from "./rigor.ts";
 import { readToolOutputPage, ToolOutputBudget } from "./tool-output-archive.ts";
 import { modelOutputPageBytes, toolOutputIdPattern, toolOutputReference } from "./tool-output-types.ts";
 export { ESCALATION_MESSAGE_TYPE, FALLBACK_MESSAGE_TYPE } from "./model-routing.ts";
@@ -1027,10 +1028,16 @@ export default function permissions(pi: ExtensionAPI) {
 	let turnCount = 0;
 	let stopHookActive = false;
 	let maxTurnsStopped = false;
+	// Rigor mode: what this run did, for the completion gate. Reset at every run start.
+	let rigorOn = false;
+	let rigorNudges = 0;
+	let rigorRun: RigorRunState = { tools: [] };
 
 	pi.on("before_agent_start", (event) => {
 		turnCount = 0;
 		stopHookActive = false;
+		rigorNudges = 0;
+		rigorRun = { tools: [] };
 		maxTurnsStopped = false;
 		const options = event?.systemPromptOptions;
 		if (!testingConnection && options) {
@@ -1123,7 +1130,7 @@ export default function permissions(pi: ExtensionAPI) {
 			}
 		}
 	}, supportsEscalation ? (routes, prompt, images, ctx) =>
-		turnRouter.activate(routes, prompt, images, ctx, switchTemporarily) : undefined);
+		turnRouter.activate(routes, prompt, images, ctx, switchTemporarily) : undefined, (enabled) => { rigorOn = enabled; });
 	if (fallback || escalationFile || escalations.length || codingTierFile) {
 		pi.on("agent_settled", async (_event, ctx) => {
 			const prior = temporaryModel;
@@ -1321,6 +1328,25 @@ export default function permissions(pi: ExtensionAPI) {
 				],
 			};
 		}
+		// The note below is appended as a user turn, which is what lets the run continue; the
+		// pre-append canContinue only describes the context before it.
+		if (rigorOn && !isChild && rigorNudges < RIGOR_MAX_NUDGES) {
+			const reason = rigorGate(rigorRun, lastAssistantMessage);
+			if (reason) {
+				rigorNudges++;
+				return {
+					continue: true,
+					entries: [
+						{
+							type: "custom_message",
+							customType: "desktop_rigor_gate",
+							content: `[严谨模式] 结束前的验收未通过（第 ${rigorNudges}/${RIGOR_MAX_NUDGES} 次补充）：\n${reason}`,
+							display: true,
+						},
+					],
+				};
+			}
+		}
 	});
 	pi.on("tool_call", async (event, ctx) => {
 		try {
@@ -1480,6 +1506,26 @@ export default function permissions(pi: ExtensionAPI) {
 			return { block: true, reason: `无法验证工具权限：${error instanceof Error ? error.message : String(error)}` };
 		}
 	});
+	pi.on("tool_result", (event) => {
+		if (!rigorOn) return;
+		const input = (event.input ?? {}) as Record<string, unknown>;
+		const structured = event.structuredContent as { exit_code?: unknown } | undefined;
+		const exit = typeof structured?.exit_code === "number" ? structured.exit_code
+			: typeof (event.details as { exitCode?: unknown } | undefined)?.exitCode === "number" ? (event.details as { exitCode: number }).exitCode : undefined;
+		rigorRun.tools.push({
+			toolName: event.toolName,
+			isError: Boolean(event.isError),
+			...(exit !== undefined ? { exitCode: exit } : event.toolName === "bash" && event.isError ? { exitCode: 1 } : event.toolName === "bash" && input.run_in_background !== true ? { exitCode: 0 } : {}),
+			...(typeof input.command === "string" ? { command: input.command } : {}),
+			...(input.run_in_background === true ? { background: true } : {}),
+		});
+		if (rigorRun.tools.length > 500) rigorRun.tools.splice(0, rigorRun.tools.length - 500);
+		if (event.toolName === "TodoWrite" && !event.isError) {
+			const todos = (event.details as { todos?: unknown } | undefined)?.todos;
+			if (Array.isArray(todos)) rigorRun.todos = todos.filter((t): t is { content: string; status: string } =>
+				Boolean(t) && typeof t.content === "string" && typeof t.status === "string");
+		}
+	});
 	pi.on("tool_result", async (event) => {
 		const bashExitCode = event.toolName === "bash" && event.structuredContent &&
 			typeof event.structuredContent === "object" && "exit_code" in event.structuredContent
@@ -1611,6 +1657,7 @@ export function registerCodingTier(
 	file: string | undefined,
 	applyController?: (controller: NonNullable<CodingTierRuntimeConfig["controller"]>, ctx: ExtensionContext) => Promise<void>,
 	applyRouter?: (routes: NonNullable<CodingTierRuntimeConfig["routes"]>, prompt: string, images: boolean, ctx: ExtensionContext) => Promise<void>,
+	onRigor?: (enabled: boolean) => void,
 ): void {
 	if (!file) return;
 	pi.on("before_agent_start", async (event, ctx) => {
@@ -1622,7 +1669,10 @@ export function registerCodingTier(
 			const text = typeof config?.prompt === "string" ? config.prompt.trim() : "";
 			if (text) sections[CODING_TIER_SECTION] = text.slice(0, 16 * 1024);
 			else delete sections[CODING_TIER_SECTION];
+			if (config?.rigor === true) sections[RIGOR_SECTION] = RIGOR_PROMPT;
+			else delete sections[RIGOR_SECTION];
 		}
+		onRigor?.(config?.rigor === true);
 		if (config?.controller) await applyController?.(config.controller, ctx);
 		else if (config?.routes && event.messageType === "user")
 			await applyRouter?.(config.routes, event.prompt, Boolean(event.images?.length), ctx);

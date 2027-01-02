@@ -16,7 +16,7 @@ import { TranscriptWindow, useDisclosure, type TranscriptNavigation } from "./Tr
 import "./transcript.css";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { ArrowDownToLine, Bot, Check, CircleAlert, ChevronRight, Copy, ExternalLink, Eye, FilePen, FileText, GitFork, Globe, ListChecks, RotateCcw, Search, Sparkles, Square, Terminal as TerminalIcon } from "lucide-react";
+import { ArrowDownToLine, Bot, Check, CircleAlert, ChevronRight, Copy, ExternalLink, Eye, FilePen, FileText, GitFork, Globe, ListChecks, RotateCcw, Search, ShieldCheck, Sparkles, Square, Terminal as TerminalIcon } from "lucide-react";
 import { Modal } from "../prototype/ui.tsx";
 import { AnimatedDetails, SmoothCollapse } from "./SmoothCollapse.tsx";
 import { formatCompactDuration, formatCompactTokens, formatTaskProgressSummary } from "../delegation-format.ts";
@@ -732,6 +732,19 @@ export function TranscriptView({
 											<TranscriptCopy kind="query" text={suggestion} />
 										</div>
 									)}
+								</div>
+							</aside>
+						);
+					}
+					if (message.role === "custom" && message.customType === "desktop_rigor_gate") {
+						const body = typeof message.content === "string" ? message.content : message.content.filter((b) => b.type === "text").map((b) => b.text).join("\n");
+						const [head, ...rest] = body.replace(/^\[严谨模式\]\s*/, "").split("\n");
+						return (
+							<aside className="cc-rigor-gate" aria-label="严谨模式验收">
+								<ShieldCheck size={14} aria-hidden="true" />
+								<div>
+									<strong>严谨模式 · {head}</strong>
+									{rest.filter(Boolean).map((line, i) => <p key={i}>{line}</p>)}
 								</div>
 							</aside>
 						);

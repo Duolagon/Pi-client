@@ -8,6 +8,8 @@ export interface CodingTierRuntimeConfig {
 	prompt: string;
 	controller?: MultiAgentSettings["controller"];
 	routes?: import("./agent-types.ts").ModelRouting;
+	/** Rigor mode: verification rules each turn and the completion gate. */
+	rigor?: boolean;
 }
 
 /**

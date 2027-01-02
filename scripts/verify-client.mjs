@@ -2853,6 +2853,32 @@ async function verifyClient() {
 	await idle();
 	checks.push("background verification stays pending until the same real shell exits successfully");
 
+	// Rigor mode off: an unverified edit ends as before. On: the completion gate sends it back once.
+	await newChat();
+	await setPermissionMode("auto");
+	await submit("严谨模式验收验证");
+	await page.getByText("已完成。", { exact: true }).last().waitFor();
+	await idle();
+	assert.equal(await page.locator(".cc-rigor-gate").count(), 0, "Rigor gate must stay silent while the setting is off");
+	await page.evaluate(async () => {
+		const { settings } = await window.pi.snapshot();
+		await window.pi.saveSettings({ permission: settings.permission, theme: settings.theme, rigorEnabled: true });
+	});
+	await newChat();
+	await setPermissionMode("auto");
+	await submit("严谨模式验收验证");
+	const gate = page.locator(".cc-rigor-gate");
+	await gate.waitFor();
+	assert.match(await gate.innerText(), /没有运行任何验证命令/);
+	await page.getByText("已写入并验证：", { exact: false }).last().waitFor();
+	await idle();
+	assert.equal(await gate.count(), 1, "One verification pass satisfies the gate");
+	await page.evaluate(async () => {
+		const { settings } = await window.pi.snapshot();
+		await window.pi.saveSettings({ permission: settings.permission, theme: settings.theme, rigorEnabled: false });
+	});
+	checks.push("rigor mode gate sends an unverified edit back for one check only when enabled");
+
 	await newChat();
 	await setPermissionMode("auto");
 	await submit("验证运行中工具折叠和 Markdown 表格");

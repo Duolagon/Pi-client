@@ -246,6 +246,7 @@ export function SettingsDialog({
 	const [fallbackModel, setFallbackModel] = useState(initialFallback);
 	const [grailEnabled, setGrailEnabled] = useState(settings.grailEnabled === true);
 	const [werewolfEnabled, setWerewolfEnabled] = useState(settings.werewolfEnabled === true);
+	const [rigorEnabled, setRigorEnabled] = useState(settings.rigorEnabled === true);
 	const initialGrailModel = settings.grailModel ? `${settings.grailModel.provider}/${settings.grailModel.id}` : "";
 	const [grailModel, setGrailModel] = useState(initialGrailModel);
 	const initialGrailCost = settings.grailMaxCost !== undefined ? String(settings.grailMaxCost) : "";
@@ -355,7 +356,7 @@ export function SettingsDialog({
 			cronEnabled !== (settings.cronEnabled !== false) ||
 			agentTeams !== (settings.agentTeams === true) ||
 			disableAllHooks !== (settings.disableAllHooks === true),
-		routing: grailEnabled !== Boolean(settings.grailEnabled) || werewolfEnabled !== Boolean(settings.werewolfEnabled) ||
+		routing: grailEnabled !== Boolean(settings.grailEnabled) || werewolfEnabled !== Boolean(settings.werewolfEnabled) || rigorEnabled !== Boolean(settings.rigorEnabled) ||
 			autoRoute !== Boolean(settings.autoRoute) || MODEL_ROUTING_ROLES.some((role) => routing[role] !== initialRouting[role]) ||
 			fallbackModel !== initialFallback ||
 			grailModel !== initialGrailModel ||
@@ -655,6 +656,7 @@ export function SettingsDialog({
 			if (fallbackModel !== initialFallback) update.fallbackModel = parseRoutingKey(fallbackModel) ?? null;
 			if (grailEnabled !== Boolean(settings.grailEnabled)) update.grailEnabled = grailEnabled;
 			if (werewolfEnabled !== Boolean(settings.werewolfEnabled)) update.werewolfEnabled = werewolfEnabled;
+			if (rigorEnabled !== Boolean(settings.rigorEnabled)) update.rigorEnabled = rigorEnabled;
 			if (grailEnabled && grailModel !== initialGrailModel) update.grailModel = parseRoutingKey(grailModel) ?? null;
 			if (grailEnabled && grailCostText.trim() !== initialGrailCost) update.grailMaxCost = grailCost;
 			if (grailEnabled && grailTimeoutText.trim() !== initialGrailTimeout) update.grailTimeoutSec = grailTimeout;
@@ -1692,6 +1694,14 @@ export function SettingsDialog({
 						</div>
 						<fieldset className="live-routing">
 							<legend>代码质量评审</legend>
+							<div className="field-label">
+								<label className="live-setting-toggle">
+									<input type="checkbox" aria-label="严谨模式 · Claude Code 式验收" checked={rigorEnabled}
+										disabled={pending} onChange={event => setRigorEnabled(event.target.checked)} />
+									<span>严谨模式 · Claude Code 式验收</span>
+								</label>
+								<small>开启后，每轮按 Claude Code 的工作守则执行：先读项目说明，改完必须运行检查并如实汇报。结束前客户端按真实退出码验收，改了文件却没验证、检查失败却说通过、任务清单未完成时，会让模型补充（每轮最多 2 次）。关闭时与原来一致。</small>
+							</div>
 							<div className="field-label">
 								<label className="live-setting-toggle">
 									<input type="checkbox" aria-label="狼人杀 · 自动核验" checked={werewolfEnabled}

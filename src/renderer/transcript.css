@@ -454,3 +454,21 @@
 	line-height: var(--lh-body);
 	overflow-wrap: anywhere;
 }
+
+/* Rigor mode sent the model back before it stopped: a quiet, readable reason. */
+.cl-transcript .cc-rigor-gate {
+	display: grid;
+	grid-template-columns: 16px minmax(0, 1fr);
+	gap: 8px;
+	width: var(--chat-width, 100%);
+	margin: 4px auto 10px;
+	padding: 8px 12px;
+	border-radius: 10px;
+	background: color-mix(in srgb, var(--cl-clay) 6%, transparent);
+	color: var(--cl-2);
+	font-size: 12.5px;
+	line-height: 1.55;
+}
+.cl-transcript .cc-rigor-gate > svg { margin-top: 2px; color: var(--cl-clay); }
+.cl-transcript .cc-rigor-gate strong { display: block; font-weight: 600; color: var(--cl-1); }
+.cl-transcript .cc-rigor-gate p { margin: 2px 0 0; }

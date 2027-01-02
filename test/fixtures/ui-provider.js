@@ -371,6 +371,14 @@ export default function uiProvider(pi) {
 			} else if (prompt.startsWith("并行展示子任务：")) {
 				response = results.length ? fauxAssistantMessage(`已读完${prompt.slice(8)}。`)
 					: fauxAssistantMessage(fauxToolCall("read", { path: "src/greeting.mjs" }), { stopReason: "toolUse" });
+			} else if (prompt === "严谨模式验收验证" || prompt.startsWith("[严谨模式]")) {
+				// The first run claims done without checking. With rigor on, the gate's note arrives as the
+				// latest user message; the model then runs one check and reports it.
+				const gated = prompt.startsWith("[严谨模式]");
+				response = gated ? (results.length ? fauxAssistantMessage("已写入并验证：`test -s rigor-example.txt` 通过。")
+					: fauxAssistantMessage(fauxToolCall("bash", { command: "test -s rigor-example.txt && echo verified" }), { stopReason: "toolUse" }))
+					: results.length ? fauxAssistantMessage("已完成。")
+					: fauxAssistantMessage(fauxToolCall("write", { path: "rigor-example.txt", content: "ok\\n" }), { stopReason: "toolUse" });
 			} else if (prompt.includes("单文件恢复验证")) {
 				response = results.length ? fauxAssistantMessage("已写入回滚样例。")
 					: fauxAssistantMessage(fauxToolCall("write", { path: "restore-example.txt", content: "fixture\\n" }), { stopReason: "toolUse" });

@@ -380,6 +380,8 @@ export interface Settings {
 	/** Independent opt-ins. Missing flags (including legacy installs) never enable evaluation. */
 	grailEnabled?: boolean;
 	werewolfEnabled?: boolean;
+	/** Claude Code style rigor: verification rules each turn and a completion gate; absent means off. */
+	rigorEnabled?: boolean;
 	/** Reviewer model for Grail judgements; absent means the conversation's current model. */
 	grailModel?: { provider: string; id: string };
 	/** Spend cap in US dollars for one Grail judgement; absent means 2. */
@@ -1042,6 +1044,7 @@ export interface DesktopAPI {
 		/** null clears; the conversation model is used then. */
 		grailEnabled?: boolean;
 		werewolfEnabled?: boolean;
+		rigorEnabled?: boolean;
 		grailModel?: { provider: string; id: string } | null;
 		/** null resets to the default. */
 		grailMaxCost?: number | null;

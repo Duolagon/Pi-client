@@ -1815,6 +1815,7 @@ export class DesktopService {
 				prompt: codingTierPromptSection(tier, tier === "ultracode" && standing !== tier, multi),
 				controller: multi?.settings?.controller,
 				routes: tier === "standard" && this.store.settings.autoRoute ? this.store.settings.modelRouting : undefined,
+				...(this.store.settings.rigorEnabled ? { rigor: true } : {}),
 			};
 			await this.atomicJson(file, config);
 		});
@@ -5558,6 +5559,7 @@ export class DesktopService {
 		minBalance?: number | null;
 		grailEnabled?: boolean;
 		werewolfEnabled?: boolean;
+		rigorEnabled?: boolean;
 		grailModel?: { provider: string; id: string } | null;
 		grailMaxCost?: number | null;
 		grailTimeoutSec?: number | null;
@@ -5723,7 +5725,7 @@ export class DesktopService {
 					throw new Error("余额底线需为 0.01–1000000。");
 				else next.settings.minBalance = Math.round(value * 100) / 100;
 			}
-			for (const key of ["grailEnabled", "werewolfEnabled"] as const) {
+			for (const key of ["grailEnabled", "werewolfEnabled", "rigorEnabled"] as const) {
 				if (settings[key] === undefined) continue;
 				if (typeof settings[key] !== "boolean") throw new Error("质量评测开关无效。");
 				next.settings[key] = settings[key];
@@ -5931,7 +5933,7 @@ export class DesktopService {
 			if (styleChanged && !needsRestart)
 				for (const runtime of this.runtimes.values()) await this.writeOutputStyle(runtime).catch(() => {});
 			if (settings.multiAgent !== undefined && !needsRestart) await this.refreshMultiTierFiles();
-			if (!needsRestart && (settings.modelRouting !== undefined || settings.autoRoute !== undefined)) {
+			if (!needsRestart && (settings.modelRouting !== undefined || settings.autoRoute !== undefined || settings.rigorEnabled !== undefined)) {
 				for (const runtime of this.runtimes.values())
 					if (runtime.codingTierFile && !runtime.stopping) await this.writeCodingTier(runtime);
 			}
@@ -10948,6 +10950,7 @@ function validateStore(input: unknown, promptDir?: string): { state: StoredState
 					: undefined,
 			grailEnabled: value.settings.grailEnabled === true,
 			werewolfEnabled: value.settings.werewolfEnabled === true,
+			rigorEnabled: value.settings.rigorEnabled === true ? true : undefined,
 			grailModel: sanitizeFallbackModel(value.settings.grailModel),
 			grailMaxCost: validGrailMaxCost(value.settings.grailMaxCost) ? value.settings.grailMaxCost : undefined,
 			grailTimeoutSec: validGrailTimeout(value.settings.grailTimeoutSec) ? value.settings.grailTimeoutSec : undefined,
